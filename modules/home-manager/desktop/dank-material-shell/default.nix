@@ -9,9 +9,10 @@
     systemd.enable = true;
   };
 
-  # Home Manager removes the previous generation's links before we seed local files.
+  # DMS 2 moves the settings to dms and leaves DankMaterialShell as a link.
+  # Wait for Home Manager to remove links belonging to the previous generation.
   home.activation.dankMaterialSettings = config.lib.dag.entryAfter [ "linkGeneration" ] ''
     $DRY_RUN_CMD ${pkgs.python3}/bin/python3 -I ${./seed.py} ${./defaults} \
-      ${lib.escapeShellArg "${config.xdg.configHome}/DankMaterialShell"}
+      ${lib.escapeShellArg "${config.xdg.configHome}/dms"}
   '';
 }

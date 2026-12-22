@@ -156,8 +156,9 @@
     local dir="$1"
     local msgfile="$2"
     local subs=()
-    local sub
-    local pathspecs
+    local sub path
+    local exclude=(Commit.md commit.md commit-changes.md)
+    local pathspecs=(".")
     while IFS= read -r sub; do
       [ -z "$sub" ] && continue
       subs+=("$sub")
@@ -169,17 +170,23 @@
       done
     fi
 
-    # Leave local drafts out of a manual commit, even in other projects that
-    # have no ignore rule for them.
-    pathspecs=("." ":(exclude)Commit.md" ":(exclude)commit.md" ":(exclude)commit-changes.md")
     for sub in "''${subs[@]}"; do
       if ! ( cd "$dir" && git submodule status -- "$sub" >/dev/null 2>&1 ); then
-        pathspecs+=(":(exclude)$sub")
+        exclude+=("$sub")
       fi
     done
 
     # So a submodule's commit lands on its branch, not on no branch.
     ( cd "$dir" && _pm_attach_head ) || return 1
+
+    # Git rejects an explicitly named ignored file even in an exclusion.
+    # Let Git skip ignored paths itself and exclude only the remaining ones.
+    for path in "''${exclude[@]}"; do
+      [[ -e "$dir/$path" || -L "$dir/$path" ]] || continue
+      if ! git -C "$dir" check-ignore --quiet -- "$path"; then
+        pathspecs+=(":(exclude,literal)$path")
+      fi
+    done
     ( cd "$dir" && git add -A -- "''${pathspecs[@]}" ) || return 1
 
     if ( cd "$dir" && git diff --cached --quiet ); then
@@ -672,6 +679,11 @@
       ;;
 
     c)
+      # Older callers used 0 when there was no issue. Keep the draft's
+      # actual titles, including any numbered entries alongside those.
+      if [[ "''${1:-}" =~ ^#?0$ && ( $# == 1 || "''${2:-}" == --dry-run ) ]]; then
+        shift
+      fi
       case "''${1:-}" in
         ""|--*)
           exec python3 -I "$PM_COMMIT_HELPER" "''${verbose_flag[@]}" "$@"

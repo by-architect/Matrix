@@ -29,6 +29,10 @@ v = types.ModuleType("vault")
 exec(compile(evaluate(f"import {TOOL} {{ }}"), TOOL, "exec"), v.__dict__)
 
 
+DESKTOP = ROOT / "modules/home-manager/desktop/dank-material-shell"
+seed_desktop = runpy.run_path(str(DESKTOP / "seed.py"))["seed"]
+
+
 class VaultNames(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
@@ -229,20 +233,76 @@ class VaultNames(unittest.TestCase):
              "ok"
         """
         self.assertEqual(evaluate(expr, self.cache), "ok")
-        shell = ROOT / "modules/home-manager/desktop/dank-material-shell"
-        seed = runpy.run_path(str(shell / "seed.py"))["seed"]
-        local = self.cache.parent / "desktop"
-        seed(shell / "defaults", local, self.cache)
+        local = self.cache.parent / "dms"
+        seed_desktop(DESKTOP / "defaults", local, self.cache)
         plugins = local / "plugin_settings.json"
         self.assertEqual(plugins.stat().st_mode & 0o777, 0o600)
         self.assertEqual(json.loads(plugins.read_text())["sshManager"]["hosts"][0]["host"], "192.0.2.1")
         plugins.write_text("{}")
-        seed(shell / "defaults", local, self.cache)
+        seed_desktop(DESKTOP / "defaults", local, self.cache)
         self.assertEqual(plugins.read_text(), "{}")
         plugins.unlink()
-        plugins.symlink_to(shell / "defaults" / "plugin_settings.json")
+        plugins.symlink_to(DESKTOP / "defaults" / "plugin_settings.json")
         with self.assertRaises(SystemExit):
-            seed(shell / "defaults", local, self.cache)
+            seed_desktop(DESKTOP / "defaults", local, self.cache)
+
+    def test_desktop_activation_uses_the_migrated_directory(self):
+        command = evaluate("""
+          let module = import ./modules/home-manager/desktop/dank-material-shell {
+            config = { lib.dag.entryAfter = _: text: text; xdg.configHome = "/test/config"; };
+            inputs = {};
+            pkgs.python3 = "/test";
+            lib.escapeShellArg = arg: arg;
+          };
+          in module.home.activation.dankMaterialSettings
+        """)
+        root = self.cache.parent
+        current = root / "dms"
+        legacy = root / "DankMaterialShell"
+        current.mkdir()
+        legacy.symlink_to("dms")
+        settings = current / "settings.json"
+        settings.write_text('{"custom": true}')
+        self.cli("import-settings", "--apply", stdin=self.settings())
+
+        destination = root / Path(command.split()[-1]).relative_to("/test/config")
+        seed_desktop(DESKTOP / "defaults", destination, self.cache)
+        self.assertEqual(destination, current)
+        self.assertTrue(legacy.is_symlink())
+        self.assertEqual(settings.read_text(), '{"custom": true}')
+        plugins = current / "plugin_settings.json"
+        self.assertEqual(plugins.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(plugins.read_text())["sshManager"]["hosts"][0]["host"], "192.0.2.1")
+        seed_desktop(DESKTOP / "defaults", destination, root / "no-vault")
+
+    def test_desktop_before_migration_and_with_reverse_compatibility_link(self):
+        current = self.cache.parent / "dms"
+        legacy = self.cache.parent / "DankMaterialShell"
+        legacy.mkdir()
+        (legacy / "settings.json").write_text('{"custom": true}')
+        (legacy / "plugin_settings.json").write_text("{}")
+        seed_desktop(DESKTOP / "defaults", current, self.cache)
+        self.assertFalse(current.exists())
+        self.assertTrue((legacy / "monitors.json").is_file())
+        current.symlink_to("DankMaterialShell")
+        seed_desktop(DESKTOP / "defaults", current, self.cache)
+        self.assertTrue(current.is_symlink())
+        self.assertEqual((legacy / "settings.json").read_text(), '{"custom": true}')
+
+    def test_desktop_rejects_unexpected_directory_links(self):
+        current = self.cache.parent / "dms"
+        outside = self.cache.parent / "other"
+        outside.mkdir()
+        self.cli("import-settings", "--apply", stdin=self.settings())
+        current.symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            seed_desktop(DESKTOP / "defaults", current, self.cache)
+        current.unlink()
+        current.symlink_to("DankMaterialShell")
+        (self.cache.parent / "DankMaterialShell").symlink_to(outside)
+        with self.assertRaises(SystemExit):
+            seed_desktop(DESKTOP / "defaults", current, self.cache)
+        self.assertEqual(list(outside.iterdir()), [])
 
     def test_preview_apply_and_repeat(self):
         wifi = self.add("wifi")

@@ -111,6 +111,11 @@ let
       ${network.networkExports project}
       port=${toString cfg.port}
       wanted=${wantedSettings}
+    '' + lib.optionalString (!project) ''
+      # Project shells get the host's rules. The main T3 server has its own homes.
+      ${pkgs.python3}/bin/python3 -I ${../../home-manager/apps/codex/merge-instructions.py} \
+        ${../../../matrix/home/project-manager/agent-workflow.md} \
+        "$CLAUDE_CONFIG_DIR/CLAUDE.md" "$CODEX_HOME/AGENTS.md"
     '' + lib.optionalString project ''
       port="''${1:?missing T3 port}"
       # With the host share removed the project is an empty private directory.
