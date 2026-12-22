@@ -347,6 +347,8 @@ in
   #     path = null;                                      # Where to write this target, as JSON records
   #     selector = …;                                     # journalctl selector, e.g. "-t matrix-sync-backup-manager"
   # services.matrix.monitor.enable = true;                # Build matrix monitor, the live screen, and the agent it starts here
+  # services.matrix.securityUpdates.calendar = "*-*-* *:40:00";  # When to check for security fixes, in systemd calendar format
+  # services.matrix.securityUpdates.enable = false;       # Run automatic security updates as the main user
 
   # ---- matrix/system/nx-vault ------------------------------------------
   # programs.nx-vault.keyMakers = { };                    # Keys matrix vault create-key <name> makes and puts into the vault by…

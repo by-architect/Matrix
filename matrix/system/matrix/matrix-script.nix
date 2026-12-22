@@ -158,11 +158,11 @@
   fi
 
   case "''${1:-}" in
-    build | clean | update) cmd_build "$@" ;;
+    build | clean | update | security-update) cmd_build "$@" ;;
     --on-host)
       # Check the destination before touching the checkout. Never forward
       # the command again if an address points at the wrong machine.
-      if [[ $# != 3 || $2 != "$CURRENT_HOST" || ! $3 =~ ^(build|clean|update)$ ]]; then
+      if [[ $# != 3 || $2 != "$CURRENT_HOST" || ! $3 =~ ^(build|clean|update|security-update)$ ]]; then
         fail "Invalid Matrix request for $CURRENT_HOST."
         exit 2
       fi
