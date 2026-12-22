@@ -44,6 +44,8 @@ let
                 && lib.hasInfix "etc/codex/config.toml" args.extraCommands
                 && lib.hasInfix "etc/openshell/merge-codex" args.extraCommands
                 && lib.hasInfix "install -d -m700 sandbox/.codex" args.extraCommands
+                && lib.hasInfix "sandbox/.codex/AGENTS.md" args.extraCommands
+                && !(lib.hasInfix "sandbox/.claude/CLAUDE.md" args.extraCommands)
                 && lib.elem "CODEX_HOME=/sandbox/.codex" args.config.Env
                 && lib.elem (final.callPackage ../modules/home-manager/apps/codex/package.nix { }) args.contents
                 && lib.all (name: lib.hasInfix "etc/openshell/${name}" args.extraCommands) [ "gh" "glab" ]
@@ -52,7 +54,8 @@ let
                 && lib.hasInfix "chown -R 1001:1000 sandbox" args.fakeRootCommands
               );
               assert !(lib.elem args.name [ "localhost/matrix-shell-custom" "localhost/matrix-shell-shared" ])
-                || !(lib.hasInfix "merge-codex" args.extraCommands);
+                || (!(lib.hasInfix "merge-codex" args.extraCommands)
+                    && !(lib.hasInfix "sandbox/.codex/AGENTS.md" args.extraCommands));
               prev.dockerTools.streamLayeredImage args;
           };
         }) ];

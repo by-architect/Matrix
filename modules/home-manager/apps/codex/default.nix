@@ -21,8 +21,9 @@
 #   5. On each switch, from-claude.jq imports Vim mode, fullscreen, notifications
 #      and effort from ~/.claude/settings.json. The launcher reads the editor at
 #      startup. The shared shortcuts are in claude-defaults.toml.
-#   6. ~/.codex/AGENTS.md links to ~/.claude/CLAUDE.md unless you keep your
-#      own file there. Codex reads a project's CLAUDE.md when it has no AGENTS.md.
+#   6. Claude and Codex share the pm issue and Commit.md workflow. A separate
+#      ~/.codex/AGENTS.md keeps its other rules, otherwise it links to
+#      ~/.claude/CLAUDE.md. Codex also reads a project's CLAUDE.md when it has no AGENTS.md.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/apps/codex ];
 # Settings:    cliproxyapi.apiKey, in the host file from the vault; cliproxyapi.url, where
@@ -139,10 +140,10 @@ in
         ${./claude-defaults.toml} "$imported" ${wanted}
       rm -f "$imported"
 
-      # Claude Code's global instructions as Codex's; an AGENTS.md of your own stays.
-      if [ -e "$claude_home/CLAUDE.md" ] && { [ -L "$codex_home/AGENTS.md" ] || [ ! -e "$codex_home/AGENTS.md" ]; }; then
-        $DRY_RUN_CMD ln -sfn "$claude_home/CLAUDE.md" "$codex_home/AGENTS.md"
-      fi
+      # pm shell uploads these two files to the project's own agent homes.
+      $DRY_RUN_CMD ${python}/bin/python3 -I ${./merge-instructions.py} \
+        ${../../../../matrix/home/project-manager/agent-workflow.md} \
+        "$claude_home/CLAUDE.md" "$codex_home/AGENTS.md"
     '';
 
     warnings = lib.optional (!hasKey) ''
