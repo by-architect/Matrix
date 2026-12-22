@@ -18,16 +18,17 @@ the tokens the index took, the context window and the model's size, and those
 are shown whenever the answer has them. Image, video, speech and music models
 come with their arena score, for the lists named in `media`.
 
-One-directional, like the RSS bridge: there is no /sync loop, and nothing said
-in the room is read. A check fetches a whole list and posts the models it has
-not seen. The very first check of a list only records what is there; for the
-language models it also posts the newest few, so the room shows it works.
+The bridge never reads the room. Each check fetches a whole list and posts
+new models. The first language check posts the newest few and one summary
+of the ten fastest, cheapest, best value and most intelligent models. An
+existing room gets the summary once too. After that only entries into a top
+ten mention the owners, including older models with new measurements.
 
 The settings of one model ("(High)", "(Low)", ...) are one message: the best
 setting's numbers, and the other settings' scores on one line. A message is
 edited for `followDays` while Artificial Analysis fills in what it did not
-have yet, and a language model with no Intelligence score waits up to
-`scoreWaitHours` for one before it is posted anyway.
+have yet. A language model without an Intelligence score waits up to
+`scoreWaitHours` unless it already ranks for speed or price.
 
 The free key allows 100 requests a day (one per 200 language models, one per
 media list), so the time of each list's last check is kept in the state, and a
@@ -39,6 +40,7 @@ import asyncio
 import bisect
 import json
 import logging
+import math
 import os
 import re
 import sqlite3
@@ -47,6 +49,7 @@ import time
 import urllib.parse
 
 from html import escape
+from typing import NamedTuple
 
 import aiohttp
 
@@ -314,23 +317,27 @@ class Bot(Matrix):
             "PUT", f"rooms/{urllib.parse.quote(room_id)}/state/m.room.topic/",
             json_body={"topic": topic})
 
-    async def edit_html(self, room_id, event_id, body, formatted):
-        """Replace a message's text: clients show the new one, marked edited.
-
-        Edits do not notify, so the numbers filling in later stay quiet.
-        """
-        new = {"msgtype": "m.text", "body": body,
-               "format": "org.matrix.custom.html", "formatted_body": formatted}
-        return await self._request(
-            "PUT", f"rooms/{urllib.parse.quote(room_id)}/send/m.room.message/{self.next_txn()}",
-            json_body={
-                **new,
+    async def message(self, room_id, body, formatted, *, quiet=False, mentions=(), edit=None):
+        """Only new alerts mention owners. Replacing a message stays quiet."""
+        content = {
+            "msgtype": "m.notice" if quiet else "m.text",
+            "body": body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": formatted,
+            "m.mentions": {"user_ids": mentions} if mentions and not edit else {},
+        }
+        if edit:
+            content = {
+                **content,
                 # What a client without edits shows: the new text, starred.
                 "body": "* " + body,
                 "formatted_body": "* " + formatted,
-                "m.new_content": new,
-                "m.relates_to": {"rel_type": "m.replace", "event_id": event_id},
-            })
+                "m.new_content": content,
+                "m.relates_to": {"rel_type": "m.replace", "event_id": edit},
+            }
+        return await self._request(
+            "PUT", f"rooms/{urllib.parse.quote(room_id)}/send/m.room.message/{self.next_txn()}",
+            json_body=content)
 
 
 async def connect(session, cfg, state):
@@ -458,8 +465,35 @@ def group_key(source, model):
 def best(members):
     scored = [m for m in members if intelligence(m) is not None]
     if scored:
-        return max(scored, key=intelligence)
-    return min(members, key=lambda m: len(m["name"]))
+        return min(scored, key=lambda m: (-intelligence(m), m["id"]))
+    return min(members, key=lambda m: (len(m["name"]), m["id"]))
+
+
+def output_speed(model):
+    speed = (model.get("performance_v3") or {}).get("mean_output_tokens_per_second")
+    if speed is None:
+        speed = (model.get("performance") or {}).get("median_output_tokens_per_second")
+    return speed
+
+
+def blended_price(model):
+    """Dollars per million tokens at Artificial Analysis's 3:1 input/output mix."""
+    pricing = model.get("pricing") or {}
+    price = pricing.get("price_1m_blended_3_to_1")
+    if price is not None:
+        return price
+    # Free keys only get the two separate prices.
+    incoming = pricing.get("price_1m_input_tokens")
+    outgoing = pricing.get("price_1m_output_tokens")
+    if incoming is not None and outgoing is not None and min(incoming, outgoing) >= 0:
+        return (3 * incoming + outgoing) / 4
+
+
+def price_performance(model):
+    score, price = intelligence(model), blended_price(model)
+    # Free models compete on price, but have no meaningful score per dollar.
+    if score is not None and price is not None and price > 0:
+        return score / price
 
 
 def price_text(pricing):
@@ -493,11 +527,68 @@ def tokens_text(model):
     return text
 
 
-def speed_text(performance):
-    value = performance.get("median_output_tokens_per_second")
+def speed_text(value):
     if value is None:
         return None
     return (f"{value:.0f}" if value >= 10 else f"{value:.1f}") + " tokens/s"
+
+
+TOP_N = 10
+INTELLIGENCE = "Most intelligent"
+
+# Label, colour, measure, whether lower is better, and how to show the result.
+CATEGORIES = {
+    "Fastest": ("#2684df", output_speed, False, speed_text),
+    "Cheapest": ("#159455", blended_price, True, lambda v: money(v) + " per 1M tokens"),
+    "Best price/performance": ("#d17a10", price_performance, False, lambda v: figure(v) + " points/$"),
+    INTELLIGENCE: ("#a36be0", intelligence, False, number),
+}
+
+
+class Standing(NamedTuple):
+    category: str
+    place: int
+    model: dict
+    value: str
+
+
+class LanguageRanks:
+    """Rank each model once per list, using its best setting for that measure."""
+
+    def __init__(self, models):
+        self.groups = {}
+        for model in models:
+            self.groups.setdefault(group_key(LANGUAGE, model), []).append(model)
+
+        self.places, self.leaders = {}, {}
+        for category, (_, measure, lower, display) in CATEGORIES.items():
+            for place, (value, key, model) in enumerate(self.ranked(measure, lower), 1):
+                if category == INTELLIGENCE:
+                    self.places[key] = place
+                if place <= TOP_N:
+                    entry = Standing(category, place, model, display(value))
+                    self.leaders.setdefault(key, []).append(entry)
+
+    def ranked(self, measure, lower):
+        # Break ties by model key and setting ID, independent of API page order.
+        def order(row):
+            value, identifier, _ = row
+            return (value if lower else -value, identifier)
+
+        rows = []
+        for key, members in self.groups.items():
+            choices = []
+            for model in members:
+                value = measure(model)
+                if value is not None and math.isfinite(value) and value >= 0:
+                    choices.append((value, model["id"], model))
+            if choices:
+                value, _, winner = min(choices, key=order)
+                rows.append((value, key, winner))
+        return sorted(rows, key=order)
+
+    def membership(self, key):
+        return [entry.category for entry in self.leaders[key]]
 
 
 def latency_text(performance):
@@ -562,8 +653,9 @@ def others_text(members, main):
     return " · ".join(parts) or None
 
 
-def render_language(members, scores, version):
+def render_language(key, ranks, version):
     """(plain text, HTML) of one message: the best setting, and the others' scores."""
+    members = ranks.groups[key]
     main = best(members)
     evaluations = main.get("evaluations") or {}
     performance = main.get("performance") or {}
@@ -574,16 +666,15 @@ def render_language(members, scores, version):
             lines.append((label, text, strong))
 
     score = intelligence(main)
-    if score is None:
+    if score is None or key not in ranks.places:
         add("intelligence", "not scored yet")
     else:
-        place, out_of = rank_of(score, scores)
-        add("intelligence", f"{number(score)} (#{place} of {out_of})", strong=True)
-    for label, key in INDEXES:
-        add(label, number(evaluations.get(key)))
+        add("intelligence", f"{number(score)} (#{ranks.places[key]} of {len(ranks.places)})", strong=True)
+    for label, index in INDEXES:
+        add(label, number(evaluations.get(index)))
     add("cost", price_text(main.get("pricing") or {}))
     add("index cost", index_cost_text(main))
-    add("speed", speed_text(performance))
+    add("speed", speed_text(output_speed(main)))
     add("latency", latency_text(performance))
     add("tokens", tokens_text(main))
     add("hallucination", hallucination_text(main))
@@ -602,7 +693,16 @@ def render_language(members, scores, version):
     link = SITE + "/models/" + urllib.parse.quote(main["slug"]) if main.get("slug") else None
     creator = (main.get("model_creator") or {}).get("name")
     note = f"Intelligence Index v{version}" if version else None
-    return compose(main["name"], creator, link, lines, note)
+    highlights = []
+    for entry in ranks.leaders.get(key, []):
+        label = f"{entry.category} #{entry.place}"
+        if entry.model["id"] != main["id"]:
+            variant = setting(entry.model["name"]) or entry.model["name"]
+            label += f" ({variant}, {entry.value})"
+        elif entry.category not in ("Fastest", INTELLIGENCE):
+            label += f" ({entry.value})"
+        highlights.append((entry.category, label))
+    return compose(main["name"], creator, link, lines, note, highlights)
 
 
 # --------------------------------------------------------------------------- media models
@@ -645,10 +745,42 @@ def render_media(source, model, scores):
 # --------------------------------------------------------------------------- messages
 
 
-def compose(title, creator, link, lines, note):
+def colored(category, text):
+    color = CATEGORIES[category][0]
+    return f'<font data-mx-color="{color}" color="{color}"><b>{escape(text)}</b></font>'
+
+
+def render_leaders(entries, initial):
+    """One alert for the first lists or for entries without a new model post."""
+    title = f"AI models · Top {TOP_N}" if initial else f"New in the top {TOP_N}"
+    body, html = [title], [f"<b>{title}</b>"]
+    for category in CATEGORIES:
+        rows = [entry for entry in entries if entry.category == category]
+        if not rows:
+            continue
+        body.extend(["", category])
+        html.extend(["", colored(category, category)])
+        for entry in sorted(rows, key=lambda row: row.place):
+            name = f"#{entry.place} {entry.model['name']}"
+            body.append(f"  {name} · {entry.value}")
+            html.append(f"{colored(category, name)} · {escape(entry.value)}")
+    if any(entry.category in ("Cheapest", "Best price/performance") for entry in entries):
+        note = ("Prices assume three input tokens per output token. "
+                "Price/performance measures Intelligence points per dollar at one million tokens.")
+        body.extend(["", note])
+        html.extend(["", f"<i>{note}</i>"])
+    body.append("Data: Artificial Analysis " + SITE + "/")
+    html.append(f'<i>Data: <a href="{SITE}/">Artificial Analysis</a></i>')
+    return "\n".join(body), "<br/>".join(html)
+
+
+def compose(title, creator, link, lines, note, highlights=()):
     """The plain text (like the example: a name, then label: value lines) and its HTML."""
     head = title + (" · " + creator if creator else "")
-    body = [head] + [f"  {label}: {text}" for label, text, _ in lines]
+    body = [head]
+    if highlights:
+        body.append("  " + " · ".join(text for _, text in highlights))
+    body.extend(f"  {label}: {text}" for label, text, _ in lines)
     if link:
         body.append("  " + link)
     body.append("Data: Artificial Analysis" + (" · " + note if note else ""))
@@ -657,6 +789,8 @@ def compose(title, creator, link, lines, note):
     if link:
         name = f'<a href="{escape(link)}">{name}</a>'
     html = [f"<b>{name}</b>" + (" · " + escape(creator) if creator else "")]
+    if highlights:
+        html.append(" · ".join(colored(category, text) for category, text in highlights))
     for label, text, strong in lines:
         value = f"<b>{escape(text)}</b>" if strong else escape(text)
         html.append(f"{escape(label)}: {value}")
@@ -677,6 +811,8 @@ class Bridge:
         self.version = None
         self.lists = {}
         self.scores = {}
+        self.ranks = None
+        self.previous = None
 
     def sources(self):
         return [(LANGUAGE, self.cfg["intervalSeconds"])] + [
@@ -690,8 +826,8 @@ class Bridge:
         self.state.set("room_id", room_id)
         try:
             await self.matrix.set_topic(
-                room_id, "Every new AI model on Artificial Analysis, one message each: "
-                         "scores, prices, speed. Data: " + SITE + "/")
+                room_id, "New AI models and top 10 alerts for speed, price, price/performance "
+                         "and intelligence. Data: " + SITE + "/")
         except Exception as error:
             log.warning("could not set the room topic: %s", error)
         log.info("created %s (%s)", self.cfg["roomName"], room_id)
@@ -750,21 +886,24 @@ class Bridge:
             self.state.set("checked:" + source, int(time.time()) - interval + wait)
             raise
         self.state.set("checked:" + source, int(time.time()))
-        by_id = {m["id"]: m for m in models}
-        if source == LANGUAGE:
-            values = [intelligence(m) for m in models]
-        else:
-            values = [media_score(source, m) for m in models]
-        self.lists[source] = by_id
-        self.scores[source] = sorted(v for v in values if v is not None)
-
         if not models:
             log.warning("%s: the list came back empty", source)
             return
+        by_id = {m["id"]: m for m in models}
+        self.lists[source] = by_id
+        if source == LANGUAGE:
+            self.ranks = LanguageRanks(by_id.values())
+            self.previous = json.loads(self.state.get("top_ten", "null"))
+        else:
+            values = [media_score(source, m) for m in models]
+            self.scores[source] = sorted(v for v in values if v is not None)
+
         if not self.state.known(source):
             await self.first_check(source, models)
         else:
             await self.update(source, by_id)
+        if source == LANGUAGE:
+            await self.report_leaders()
         await self.refresh(source)
 
         left = f", {self.api.remaining} requests left today" if self.api.remaining else ""
@@ -818,7 +957,8 @@ class Bridge:
                 self.state.update_post(post["event_id"], ids=post["model_ids"] + ids)
                 self.state.attach(source, ids, post["event_id"])
                 continue
-            if source == LANGUAGE and not any(intelligence(m) is not None for m in members):
+            if (source == LANGUAGE and key not in self.ranks.leaders
+                    and not any(intelligence(m) is not None for m in members)):
                 waited = now - min(pending[i] for i in ids)
                 if waited < self.cfg["scoreWaitHours"] * 3600:
                     continue
@@ -829,13 +969,40 @@ class Bridge:
         if not members:
             return None
         if source == LANGUAGE:
-            return render_language(members, self.scores[source], self.version)
+            # Include settings that predate the post so its scores match its ranks.
+            return render_language(group_key(source, members[0]), self.ranks, self.version)
         return render_media(source, members[0], self.scores[source])
+
+    def new_entries(self, key):
+        previous = (self.previous or {}).get(key, [])
+        return [entry for entry in self.ranks.leaders.get(key, []) if entry.category not in previous]
+
+    async def report_leaders(self):
+        """Summarize once, then alert on entries not covered by a new post.
+
+        This includes older models and measurements that arrived after the
+        model was posted. An edit alone would not notify the owners.
+        """
+        entries = [entry for key in self.ranks.leaders for entry in self.new_entries(key)]
+        if entries:
+            body, html = render_leaders(entries, initial=self.previous is None)
+            await self.matrix.message(await self.room(), body, html, mentions=self.cfg["owners"])
+        current = {key: self.ranks.membership(key) for key in self.ranks.leaders}
+        self.state.set("top_ten", json.dumps(current))
 
     async def post(self, source, key, ids):
         body, html = self.render(source, ids)
         room_id = await self.room()
-        event_id = (await self.matrix.send_html(room_id, body, html))["event_id"]
+        # The first summary covers all four lists in a single notification.
+        notify = source == LANGUAGE and self.previous is not None and bool(self.new_entries(key))
+        result = await self.matrix.message(
+            room_id, body, html, quiet=source == LANGUAGE and not notify,
+            mentions=self.cfg["owners"] if notify else ())
+        event_id = result["event_id"]
+        if notify:
+            # Remember delivered alerts even if a later send in this check fails.
+            self.previous[key] = self.ranks.membership(key)
+            self.state.set("top_ten", json.dumps(self.previous))
         self.state.add_post(event_id, room_id, source, key, ids, body)
         self.state.attach(source, ids, event_id)
         log.info("%s: posted %s", source, body.splitlines()[0])
@@ -847,7 +1014,8 @@ class Bridge:
             if rendered is None or PLACE.sub("", rendered[0]) == PLACE.sub("", post["body"]):
                 continue
             body, html = rendered
-            await self.matrix.edit_html(post["room_id"], post["event_id"], body, html)
+            await self.matrix.message(post["room_id"], body, html, edit=post["event_id"],
+                                      quiet=source == LANGUAGE)
             self.state.update_post(post["event_id"], body=body)
             log.info("%s: updated %s", source, body.splitlines()[0])
 
