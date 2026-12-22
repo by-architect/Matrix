@@ -76,6 +76,12 @@
 <details>
 <summary><h3>git-sync</h3></summary>
 
+`mjolnir` and `nebuchadnezzar` keep the `main` branch of [Matrix](https://github.com/by-architect/Matrix) in `~/Matrix`. The `git-sync-Matrix` timer checks every 30 minutes. It skips other branches and stops if updating would require merging local commits.
+
+`nx-rebuild-main` and `nx-update` use the same source and folder. Both clone a missing checkout. `nx-update` also updates `flake.lock` and leaves the change for review. Use `nx-rebuild-here` to build from your current folder.
+
+If `~/Matrix` still contains a previous repository with unrelated history, keep that folder as a private backup under another name. The next sync or rebuild can then clone Matrix into `~/Matrix`.
+
 </details>
 
 <details>
@@ -1088,7 +1094,7 @@ Press Enter for a local preview. Answer **yes** to import the three notes into t
 | `matrix-system-services` | Repository addresses, watched projects, feeds, calendars, room identifiers and storage locations |
 | `matrix-desktop-settings` | Private desktop preferences, coordinates, connection profiles and device identifiers |
 
-The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. To change the synced repository, update `gitUrl` in `matrix-system-services`. A first install without a local vault copy takes its clone address from `MATRIX_REPO_URL`.
+The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. The Matrix repository address comes from the host files. The installer defaults to [Matrix on GitHub](https://github.com/by-architect/Matrix) and accepts `MATRIX_REPO_URL` as an override. Older vault notes can keep their unused `gitUrl` field.
 
 Desktop activation combines [public defaults](modules/home-manager/desktop/dank-material-shell/defaults) with the local vault copy when a settings file is missing. Existing files in `~/.config/DankMaterialShell/` keep local edits. To restore a file from the vault, move the local file aside and activate the desktop again. Android Studio workspaces and Deemix queues stay local.
 

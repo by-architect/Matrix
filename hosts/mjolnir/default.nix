@@ -1128,8 +1128,10 @@ in
     # Kept cloned and pulled, every 30 minutes: this flake's own repository.
     services.git-sync.repos = [
       {
-        name = "MatrixProject";
-        url = private.services.gitUrl;
+        name = "Matrix";
+        url = "https://github.com/by-architect/Matrix";
+        branch = "main";
+        fastForwardOnly = true;
         path = "${home}/Matrix";
         interval = "30min";
       }

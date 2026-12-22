@@ -1492,7 +1492,7 @@ in
 
     # ---- matrix/home/zsh -----------------------------------------------
     # programs.zsh.machines = { };                        # Every machine, by name, as matrix/helpers/host-data.nix gives them from…
-    # programs.zsh.mainCheckout = "${config.home.projectsDirectory}/MatrixProject/branches/main";  # Path of this host's checkout of the repository's main branch.…
+    # programs.zsh.mainCheckout = "${config.home.homeDirectory}/Matrix";  # Main checkout used by nx-rebuild-main.
 
     # ---- modules/home-manager/apps/anythingllm -------------------------
     # programs.anythingllm.package = <the AnythingLLM AppImage, wrapped to run on NixOS>;  # The AnythingLLM build; a host may set a copy that uses the DPI proxy

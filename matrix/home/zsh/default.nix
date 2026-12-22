@@ -167,10 +167,28 @@ let
     )
     otherConfigs);
 
-  # Update only the main checkout. The vault is fetched separately for each build.
+  # Use the same source as the timer, even before its first run. A checkout
+  # without a git-sync entry keeps its own upstream.
+  mainRepo = lib.findFirst
+    (repo: repo.path == cfg.mainCheckout && repo.branch != "")
+    null (config.services.git-sync.repos or [ ]);
   nxPullMain = ''
     _nx_pull_main() {
-      git -C '${cfg.mainCheckout}' -c submodule.recurse=false pull --ff-only
+      local repo=${lib.escapeShellArg cfg.mainCheckout}
+      ${if mainRepo == null then ''
+      git -C "$repo" -c submodule.recurse=false pull --ff-only
+      '' else ''
+      local url=${lib.escapeShellArg mainRepo.url} branch=${lib.escapeShellArg mainRepo.branch}
+      if [ ! -e "$repo" ]; then
+        git clone --branch "$branch" -- "$url" "$repo"
+        return
+      fi
+      if [ ! -e "$repo/.git" ] || [ "$(git -C "$repo" branch --show-current)" != "$branch" ]; then
+        echo "Expected a checkout of $branch at $repo. Check that folder before rebuilding." >&2
+        return 1
+      fi
+      git -C "$repo" -c submodule.recurse=false pull --ff-only "$url" "$branch"
+      ''}
     }
   '';
 
@@ -224,12 +242,21 @@ let
     }
   '';
 
-  # Pull the checkout, refresh the vault and build the main branch.
+  # Update the inputs in the same checkout we build. Leave commits to the user.
   nxRebuildMain = ''
-    nx-rebuild-main() {
-      _nx_pull_main || return
+    _nx_switch_main() {
       _nx_vault '${cfg.mainCheckout}' || return
       sudo nixos-rebuild switch --flake '${cfg.mainCheckout}#${hostName}' --impure
+    }
+
+    nx-rebuild-main() {
+      _nx_pull_main && _nx_switch_main
+    }
+
+    nx-update() {
+      _nx_pull_main || return
+      nix flake update --flake '${cfg.mainCheckout}' || return
+      _nx_switch_main
     }
   '';
 
@@ -392,16 +419,16 @@ in
 
   options.programs.zsh.mainCheckout = lib.mkOption {
     type = lib.types.str;
-    default = "${config.home.projectsDirectory}/MatrixProject/branches/main";
-    defaultText = lib.literalExpression ''"''${config.home.projectsDirectory}/MatrixProject/branches/main"'';
+    default = "${config.home.homeDirectory}/Matrix";
+    defaultText = lib.literalExpression ''"''${config.home.homeDirectory}/Matrix"'';
     example = "/home/riley/Matrix";
     description = ''
       Path of this host's checkout of the repository's main branch.
 
-      nx-rebuild-main and nx-rebuild-<phone> pull this checkout
-      (fast-forward only), then build from it. By default the main
-      branch in the projects folder (home.projectsDirectory), where pm keeps
-      it; empty leaves those commands out.
+      nx-rebuild-main, nx-update and the phone and server builds pull
+      this checkout (fast-forward only), then build from it. A matching
+      git-sync entry with a branch supplies the clone and pull source.
+      An empty path leaves those commands out.
     '';
   };
 
@@ -443,7 +470,6 @@ in
         nx-clean = "sudo nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system && sudo nix-collect-garbage -d && nix-collect-garbage -d";
         nx-gen = "sudo nix-env --list-generations --profile /nix/var/nix/profiles/system";
         nx-rebuild-here = "_nx_vault && sudo nixos-rebuild switch --flake '.#${hostName}' --impure";
-        nx-update = "nix flake update && git -C ~/Matrix add . ; git -C ~/Matrix commit -m \"ok\" ; _nx_vault ~/Matrix && sudo nixos-rebuild switch --flake '~/Matrix#${hostName}' --impure";
         sl-cp-here-from-trash = "cp -rf $(fd . ~/.local/share/Trash | fzf) ./";
         nx-lock-screen = "hyprctl --instance 0 \'keyword misc:allow_session_lock_restore 1\' && hyprctl --instance 0 \'dispatch exec hyprlock\'";
       };
