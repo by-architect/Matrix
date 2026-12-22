@@ -122,11 +122,13 @@ Run these commands from any folder. Leave off the host name to work on the curre
 | `matrix update [host]` | Pull `main`, run `nix flake update`, commit changes to `flake.lock` alone and push to the configured repository. Then refresh the vault and build. |
 | `matrix clean [host]` | Delete old system and user generations and collect unused Nix files. This can remove rollback options. |
 
-For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. Enter the sudo password if prompted. Once the log appears, **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of the three commands for the same host while it is busy shows the running log. The second command is never queued.
+For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of the three commands for the same host while it is busy shows the running log. The second command is never queued.
+
+All three commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
 Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. A failed pull, update, commit or push stops the build.
 
-Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. The installer pulls and rebuilds the checkout without updating the flake inputs.
+Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands and permissions, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. This first rebuild may ask for the current sudo password. The installer pulls and rebuilds the checkout without updating the flake inputs.
 
 For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. Use `matrix build samsung adb` for a USB cable.
 
@@ -521,6 +523,12 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 
 <details>
 <summary><h3>synapse</h3></summary>
+
+#### GitHub
+
+On `mjolnir`, the **GitHub** room also shows issue comments for repositories already on the watch list under your GitHub accounts. The [bridge](modules/server/synapse/github.nix) matches repository owners against `issueCommentOwners`, which uses `githubOwners` from your private settings or your GitHub login when that list is empty.
+
+Each post shows the author, issue number, title when available, a comment excerpt and a link to the comment. The existing `comments = true` setting still includes pull request conversations. An issue followed individually through `follow` sends its comments once through its own timeline.
 
 #### AI models
 

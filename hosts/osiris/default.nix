@@ -51,7 +51,7 @@ in
     ./disk.nix                                   # its partitions (instead of hardware-configuration.nix)
 
     # ── Every machine ───────────────────────────────────────────────────────
-    ../../modules/system/rules/sudo-rules.nix    # passwordless sudo: no rules until services.sudo.rules names sets
+    ../../modules/system/rules/sudo-rules.nix    # optional command sets from the vault
     ../../matrix/system/nx-vault                 # the vault, fetched before every build (vault.<item> above)
     ../../matrix/system/machine.nix              # what kind of machine this is (matrix.machine below)
 
@@ -127,7 +127,7 @@ in
     hashedPassword = vault."matrix-login-osiris".hashedPassword;
     openssh.authorizedKeys.keyFiles = [ authorizedKeys ];   # who may log in (SSH, below)
   };
-  services.sudo.user = user;   # whose passwordless sudo rules they are (none here)
+  services.sudo.user = user;   # Matrix grants its own switch and cleanup commands separately
   programs.zsh.enable = true;   # the user's shell, enabled system-wide too
 
   # Time, language, keyboard: menus and messages in English; dates, numbers,

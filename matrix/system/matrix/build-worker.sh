@@ -2,19 +2,17 @@
 # shellcheck shell=bash
 set -euo pipefail
 umask 077
-action=$1 host=$2 phone=$3 log=$4 mode=$5
+action=$1 host=$2 phone=$3 log=$4
 repo="$HOME/Matrix"
 tool=""
-refresh=""
 # Keep the worker's terminal open for the lifetime of the job. Closing all
 # three standard streams otherwise tells tmux the pane has gone away.
-exec 3>&1 >>"$log" 2>&1
+exec 3>&1 </dev/null >>"$log" 2>&1
 
 finish() {
   local rc=$? dir=${log%/*} keep=3
   local -a logs
   trap - EXIT
-  if [[ -n $refresh ]]; then kill "$refresh" 2>/dev/null || true; fi
   if [[ -n $tool ]]; then rm -f -- "$tool"; fi
   # UTC names sort in start order. Only the worker rotates, even if
   # everybody disconnected. Clean has its own log outside the three.
@@ -37,19 +35,8 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 printf 'matrix %s %s started at %s\n' "$action" "$host" "$(date -Is)"
 
-if [[ $mode == interactive ]]; then
-  # sudo timestamps are terminal-specific. Authenticate on this terminal
-  # before detaching, never ask for a password through a log or a pipe.
-  sudo -v >&3 2>&1
-  tmux detach-client -s matrix
-  (while sleep 60; do sudo -n -v || break; done) &
-  refresh=$!
-fi
-exec </dev/null
-
 if [[ $action == clean ]]; then
-  sudo -n nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system
-  sudo -n nix-collect-garbage -d
+  sudo -n "$MATRIX_SYSTEM_JOB" clean
   nix-collect-garbage -d
   exit 0
 fi
@@ -109,5 +96,5 @@ fi
 if [[ -n $phone ]]; then
   pmc limited nix run "$repo#nixup-rebuild" -- switch --flake "$repo#$host" --target-host "$phone"
 else
-  pmc limited sudo -n nixos-rebuild switch --flake "$repo#$host" --impure
+  pmc limited sudo -n "$MATRIX_SYSTEM_JOB" switch
 fi

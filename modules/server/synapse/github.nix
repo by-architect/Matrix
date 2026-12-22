@@ -9,7 +9,8 @@
 #   2. Each repository says what to watch with switches: releases, tags,
 #      commits, issues, pulls, merges, comments, reviews, stars (true/false;
 #      commits can also name a branch). What it leaves out comes from
-#      `defaults`.
+#      `defaults`. Repositories already watched under `issueCommentOwners`
+#      also post issue comments.
 #   3. GitLab projects go in `gitlab.projects`, each its own user
 #      (@gitlab_<group>_<project>): merge requests, their pipelines and
 #      comments, issues, a branch's pipelines. `author` narrows a project to
@@ -303,7 +304,7 @@ let
 
   parsed = lib.concatMap parseRepo cfg.repos ++ map parseLink cfg.links;
   badEntries = lib.filter (watch: watch.error != null) parsed;
-  watches = lib.filter (watch: watch.error == null) parsed;
+  listedWatches = lib.filter (watch: watch.error == null) parsed;
 
   repeated = values: lib.unique (lib.filter (value: lib.count (other: other == value) values > 1) values);
   repeatedWatches = repeated (map (watch: watch.key) watches);
@@ -318,7 +319,7 @@ let
     in if named != null then named.name else null;
   users = map
     (repoKey:
-      let watch = lib.findFirst (w: w.repoKey == repoKey) null watches;
+      let watch = lib.findFirst (w: w.repoKey == repoKey) null listedWatches;
       in {
         localpart = "${cfg.userPrefix}${lib.replaceStrings [ "/" ] [ "_" ] repoKey}";
         name = let named = nameOf repoKey; in if named != null then named else watch.repo;
@@ -326,7 +327,19 @@ let
         inherit (watch) owner repo;
         key = repoKey;
       })
-    (lib.unique (map (watch: watch.repoKey) watches));
+    (lib.unique (map (watch: watch.repoKey) listedWatches));
+
+  # Only listed repositories get an extra watch. The regular comments watch
+  # already reads the same feed, including pull request conversations.
+  issueCommentOwners = map lib.toLower cfg.issueCommentOwners;
+  watches = listedWatches ++ lib.concatMap
+    (user:
+      let watch = mkWatch { inherit (user) owner repo; kind = "comments"; };
+      in lib.optional
+        (builtins.elem (lib.toLower user.owner) issueCommentOwners
+          && !(lib.any (w: w.key == watch.key) listedWatches))
+        (watch // { issuesOnly = true; label = "${user.owner}/${user.repo} issue comments"; }))
+    users;
 
   # --- GitLab ----------------------------------------------------------------
 
@@ -507,7 +520,7 @@ let
         inherit (watch) key url owner repo kind branch label;
         site = "github";
         user = "${cfg.userPrefix}${lib.replaceStrings [ "/" ] [ "_" ] watch.repoKey}";
-      })
+      } // lib.optionalAttrs (watch.kind == "comments") { issuesOnly = watch.issuesOnly or false; })
       watches
     ++ map
       (watch: {
@@ -605,6 +618,18 @@ in
 
         User names only, without "@" or the server. The bot makes the room
         itself and cannot add people to it later, so this must not be empty.
+      '';
+    };
+
+    issueCommentOwners = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      description = ''
+        GitHub accounts whose watched repositories also post issue comments.
+
+        Only repositories listed in `repos` or `links` qualify. Account names
+        ignore case. An existing `comments` watch still covers both issues
+        and pull requests with a single request.
       '';
     };
 

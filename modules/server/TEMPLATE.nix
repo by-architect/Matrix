@@ -609,6 +609,7 @@ in
 # services.synapse.bridges.github.gitlab.userPrefix = "gitlab_";  # Start of every GitLab project's Matrix user name
 # services.synapse.bridges.github.initialItems = 1;       # How many existing items to post for a newly switched-on item
 # services.synapse.bridges.github.intervalSeconds = 900;  # How often each switched-on item is checked, in seconds
+# services.synapse.bridges.github.issueCommentOwners = [ ];  # GitHub accounts whose watched repositories also post issue comments
 # services.synapse.bridges.github.links = [ ];            # Old format: one GitHub page link per thing watched
 #   each entry has:
 #     url = …;                                            # Address of the GitHub page to watch
