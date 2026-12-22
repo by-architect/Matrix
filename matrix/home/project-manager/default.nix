@@ -49,7 +49,7 @@ let
     projectShell = !sandbox && (osConfig.services.t3code.projectHosts or [ ]) != [ ];
     # A local sandbox must never shadow an existing project action.
     projectActions = [ "list" "open" "claude" "resume" "codex" "t3" "pair" "add" "stop"
-      "config" "package" "path" "env" "catalog" "live" "health" "connect" "pair-running" ];
+      "config" "package" "skill" "path" "env" "catalog" "live" "health" "connect" "pair-running" ];
     localShells = if sandbox then [ ] else lib.subtractLists (lib.optionals projectShell projectActions)
       (map (shell: shell.name) (osConfig.services.openshell.shells or [ ]));
   in printer.mkApp {
@@ -69,11 +69,13 @@ let
           { action = "shell <name> [command ...]"; desc = "Open a local OpenShell sandbox or run a command in it. Choose one with matrix shell --pick"; }
         ++ lib.optionals projectShell [
           { action = "shell"; desc = "Open this folder in the project's one OpenShell sandbox and connect T3 at the project root"; }
-          { action = "shell config [--project <name>]"; desc = "Show network, packages, variables and access. Stop and reopen the project after changes"; }
+          { action = "shell config [--project <name>]"; desc = "Show network, packages, skills, variables and access"; }
           { action = "shell config network on|off"; desc = "Off keeps Claude and Codex model access and blocks the web, GitHub, GitLab and Android devices"; }
           { action = "shell config adb on|off"; desc = "Allow or disable the direct connection to Android devices when networking is on"; }
           { action = "shell package add|remove|reset <name>…"; desc = "Change project packages, including defaults, on the selected machine"; }
           { action = "shell package list [--project <name>]"; desc = "Show required, default, added and removed packages"; }
+          { action = "shell skill [--project <name>]"; desc = "Choose skills with fzf once and load them on every project opening"; }
+          { action = "shell skill list|reset"; desc = "Show available and selected skills or clear the saved selection"; }
           { action = "shell path add a+r[wx] <source> [target]"; desc = "Share a file or folder with project shells. Use a-w to drop write access"; }
           { action = "shell path list|remove|reset [source]"; desc = "Show, remove or restore host shares, including the project itself"; }
           { action = "shell env set NAME=VALUE…"; desc = "Set non-secret project variables. Use env add NAME to copy a host value"; }

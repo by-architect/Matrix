@@ -1,0 +1,30 @@
+---
+name: matrix
+description: Work on the Matrix Nix configuration repository. Use when adding, fixing or reviewing its modules, host settings, templates, Vaultwarden integration, project shells or commands such as matrix, pm and pmc.
+---
+
+# Working on Matrix
+
+## Keep modules portable
+
+- Start with the nearest `TEMPLATE.nix` and a similar module. Put reusable server, system, Home Manager and Android modules under `modules/`. Keep Matrix-specific integration in `matrix/system`, `matrix/home` and `matrix/helpers`.
+- Make one import work from another repository. Import required modules directly and reuse helpers as needed. Guard optional integrations and document any required inputs. Avoid assumptions about Matrix's flake, host list, checkout location or private vault.
+- In Matrix, importing a module turns it on. Avoid a second top-level enable switch. Keep the header's `Use it:` import example accurate so the template generator can find the module.
+- Give each module a small set of clearly named, typed options under its own namespace. Reuse existing NixOS or Home Manager options. Give each setting a short, plain first sentence and a safe default when possible.
+- Read those options in the implementation and set the values in each relevant `hosts/<name>/default.nix`. Keep machine choices there. For example, declare a port with `lib.types.port`, use `cfg.port` in the service and set `services.example.port = 8020;` in the host.
+- Use the host's Home Manager imports for user apps and user services. Derive paths from Home Manager or the configured projects root. For a new host, set `matrix.machine` in its host file. The flake discovers host folders through `matrix/helpers/machines.nix`.
+
+## Keep files reproducible and private
+
+- Prefer Nix for scripts, executables and generated files. Use `pkgs.writeShellApplication` with explicit `runtimeInputs`, `pkgs.writeText` or Home Manager file options. Package existing source through Nix. Never copy a live application profile into the tree.
+- For Matrix commands, use `mkApp` from `matrix/helpers/printer-helper.nix`. Update the command's help and the matching README example together.
+- For server containers, pin the image version, use the `matrix-server-<app>` name and keep persistent data under a configurable path. Use `lib.mkMerge` when combining overlapping service settings.
+- Store private data in Vaultwarden. Resolve it at the host boundary with `matrix/helpers/vault.nix` and the existing `nx-vault` workflow. Prefer a runtime secret file when available. Keep private values out of Git, the Nix store, logs, examples, tests and commit drafts. Use fictional values such as `example.invalid` in examples.
+
+## Finish each change
+
+1. For every feature, add a minimal example and a short explanation to the relevant template. Keep hand-written examples outside generated sections. For generated host examples, update the source in `scripts/template/`. Run `pmc limited scripts/gen-template.sh` when the local vault and Nix inputs are available. Check the public output for private data.
+2. Check the module with only its declared dependencies and test the affected host settings. Run builds and tests through `pmc`, including `pmc limited` for Nix evaluations. Leave memory and swap settings alone. Report any checks you could not run.
+3. Keep repeatable project commands in the project's `scripts/` beside `branches/`. Follow `Common/docs/project-scripts.md` and its templates. Keep build output in `builds/`.
+4. Follow `matrix/home/project-manager/agent-workflow.md`. Only handle issues named by the user. Without one, skip the tracker and use an unnumbered title. Update the root `Commit.md` with one entry per planned commit and exact paths. Check preview support with `pm c -h` first. Leave Git writes to the user.
+5. Report changes and checks in short, plain bullets. End with `User Todo` only when the user has steps left to perform.

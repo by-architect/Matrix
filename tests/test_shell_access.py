@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -43,6 +45,155 @@ class AccessTest(unittest.TestCase):
 
     def command(self, *args):
         shell.main(self.cfg, list(args))
+
+    def test_skill_picker_saves_per_machine_and_project_without_restarting(self):
+        self.cfg["skillPool"] = str(Path(__file__).resolve().parents[1] / "matrix/skills")
+        common = self.root / "Common/skills"
+        for name in ["example", "matrix", "third"]:
+            (common / name).mkdir(parents=True)
+            (common / name / "SKILL.md").write_text(name)
+        (common / "linked").symlink_to(common / "example")
+        (self.folder / "skills/checkout").mkdir(parents=True)
+        (self.folder / "skills/checkout/SKILL.md").write_text("checkout")
+        first = self.session()
+        with patch.object(shell.sp, "run") as pick:
+            pick.return_value = subprocess.CompletedProcess([], 0, "matrix\nexample\n")
+            self.command("skill")
+            self.assertIn("--multi", pick.call_args.args[0])
+            self.assertEqual(pick.call_args.kwargs["input"].splitlines(), ["example", "matrix", "third"])
+            pick.return_value = subprocess.CompletedProcess([], 130, "")
+            self.command("config", "skill", "--project", "Sample")
+            self.assertIn("load:pos(1)+select+pos(2)+select+first", pick.call_args.args[0])
+            self.command("skill", "list")
+            self.assertEqual(pick.call_count, 2)
+        self.assertIn("Selected: example, matrix", self.out.getvalue())
+        (self.root / "Sample/branches/second").mkdir()
+        sibling = self.session("Sample/branches/second")
+        self.assertEqual(sibling.skills.names(), {"matrix", "example"})
+        self.assertEqual(sibling.skills.record.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(sibling.revision(), first.revision())
+        self.assertEqual(sibling.skills.available()["matrix"], Path(self.cfg["skillPool"]) / "matrix")
+        self.assertFalse(self.session("Other").skills.names())
+        remote = shell.Gateway(dict(self.cfg, gateway="two"))
+        self.assertFalse(shell.Session(remote, "Sample").skills.names())
+
+    def test_remote_skill_picker_runs_on_the_selected_machine(self):
+        with patch.object(os, "execvp", side_effect=SystemExit) as execute, \
+                patch.object(sys.stdin, "isatty", return_value=True), self.assertRaises(SystemExit):
+            self.command("skill", "--host", "two")
+        args = execute.call_args.args[1]
+        self.assertIn("-t", args)
+        self.assertEqual(shlex.split(args[-1]), ["matrix-project-shell", "skill", "--host", "two",
+                                                  "--project", "Sample", "--", "pick"])
+
+    def test_only_real_skills_can_be_selected(self):
+        pool = self.root / "Common/skills"
+        (pool / "broken").mkdir(parents=True)
+        (pool / "broken/SKILL.md").symlink_to(self.folder / "SKILL.md")
+        (self.folder / "SKILL.md").write_text("outside")
+        with patch.object(shell.sp, "run") as picker, self.assertRaisesRegex(ValueError, "No skills"):
+            self.command("skill")
+        picker.assert_not_called()
+        (pool / "safe").mkdir()
+        (pool / "safe/SKILL.md").write_text("safe")
+        with patch.object(shell.sp, "run", return_value=subprocess.CompletedProcess([], 0, "../outside\n")), \
+                self.assertRaisesRegex(ValueError, "Invalid skill selection"):
+            self.command("skill")
+        self.assertFalse(self.session().skills.record.exists())
+
+    def local_skill_session(self):
+        # Use the real Nix-generated installer with local files in place of OpenShell.
+        data = self.home / "project data"
+        self.cfg.update(dataPath=str(data), syncSkills=subprocess.check_output(
+            ["nix-instantiate", "--eval", "--raw", "--expr", "import ./modules/server/t3code/sync-skills.nix"],
+            cwd=Path(__file__).resolve().parents[1], text=True))
+        agents = [("codex", "AGENTS.md"), ("claude", "CLAUDE.md")]
+        for agent, rules in agents:
+            source = self.home / ("." + agent) / rules
+            source.parent.mkdir()
+            source.write_text(agent + " rules\n")
+            (data / agent / "skills/.system").mkdir(parents=True)
+        real_run = subprocess.run
+
+        def local(command, **kwargs):
+            if "upload" in command:
+                shutil.copyfile(*command[-2:])
+            else:
+                self.assertIn("--no-tty", command)
+                return real_run(command[command.index("--") + 1:], **kwargs)
+
+        def reopen():
+            with patch.object(shell.sp, "run", side_effect=local):
+                self.session().instructions()
+
+        return data, agents, reopen
+
+    def test_linked_skill_folder_is_left_to_its_owner(self):
+        data, _, reopen = self.local_skill_session()
+        skill = self.root / "Common/skills/demo"
+        skill.mkdir(parents=True)
+        (skill / "SKILL.md").write_text("demo")
+        external = self.home / "personal"
+        directory = data / "claude/skills"
+        directory.rename(external)
+        directory.symlink_to(external)
+        self.session().skills.record.write_text("demo\n")
+        reopen()
+        self.assertEqual([p.name for p in external.iterdir()], [".system"])
+        self.assertEqual((data / "claude/CLAUDE.md").read_text(), "claude rules\n")
+        self.assertEqual((data / "codex/skills/demo/SKILL.md").read_text(), "demo")
+
+    def test_skill_refresh_updates_both_agents_and_preserves_their_own_files(self):
+        data, agents, reopen = self.local_skill_session()
+        own = data / "codex/skills/other"
+        own.mkdir()
+        (own / "SKILL.md").write_text("manually installed")
+        common = self.root / "Common/skills"
+        for name in ("demo", "other", "unused"):
+            (common / name).mkdir(parents=True)
+            (common / name / "SKILL.md").write_text(name)
+        skill = common / "demo"
+        (skill / "scripts").mkdir()
+        script = skill / "scripts/tool with spaces"
+        script.write_bytes(b"demo\x00data\n")
+        script.chmod(0o755)
+        (skill / "scripts/.env").write_text("hidden")
+        (skill / "scripts/secrets").mkdir()
+        (skill / "scripts/secrets/value").write_text("excluded")
+        (skill / "scripts/link").symlink_to(self.folder)
+        (skill / "scripts/file-link").symlink_to(self.home / ".codex/AGENTS.md")
+        (skill / "private.txt").write_text("outside the resource folders")
+        self.session().skills.record.write_text("demo\nother\n")
+        reopen()
+        for agent, rules in agents:
+            directory = data / agent / "skills"
+            installed = directory / "demo"
+            self.assertEqual((installed / "SKILL.md").read_text(), "demo")
+            self.assertEqual([p.name for p in (installed / "scripts").iterdir()], [script.name])
+            self.assertEqual((installed / "scripts" / script.name).read_bytes(), script.read_bytes())
+            self.assertTrue(os.access(installed / "scripts" / script.name, os.X_OK))
+            self.assertFalse((installed / "private.txt").exists())
+            self.assertFalse((directory / "unused").exists())
+            self.assertIn(str(installed / "SKILL.md"), (data / agent / rules).read_text())
+        self.assertEqual((own / "SKILL.md").read_text(), "manually installed")
+
+        (skill / "SKILL.md").write_text("updated")
+        script.unlink()
+        (common / "other/SKILL.md").unlink()
+        reopen()
+        self.assertFalse((data / "claude/skills/other").is_symlink())
+        for agent, rules in agents:
+            installed = data / agent / "skills/demo"
+            self.assertEqual((installed / "SKILL.md").read_text(), "updated")
+            self.assertFalse((installed / "scripts" / script.name).exists())
+            self.assertEqual((data / agent / rules).read_text().count("demo/SKILL.md"), 1)
+        self.command("skill", "reset")
+        reopen()
+        for agent, rules in agents:
+            self.assertFalse((data / agent / "skills/demo").is_symlink())
+            self.assertTrue((data / agent / "skills/.system").is_dir())
+            self.assertEqual((data / agent / rules).read_text(), agent + " rules\n")
+        self.assertEqual((own / "SKILL.md").read_text(), "manually installed")
 
     def test_modes_are_incremental_and_removal_restores_old_revision(self):
         initial = self.session().revision()

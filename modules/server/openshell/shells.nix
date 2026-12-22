@@ -50,6 +50,11 @@ let
         default = [ ];
         description = "Extra programs with their supported settings and OpenShell sign-ins.";
       };
+      agentInstructions = mkOption {
+        type = types.lines;
+        default = "";
+        description = "Additional instructions for Codex and Claude in this shell's managed homes.";
+      };
       environment = mkOption {
         type = types.attrsOf types.str;
         default = { };
@@ -115,7 +120,11 @@ let
     XDG_CONFIG_HOME = "/sandbox/.config";
   };
   codexHome = "/sandbox/.codex";
-  agentWorkflow = ../../../matrix/home/project-manager/agent-workflow.md;
+  agentWorkflow = shell: let
+    base = ../../../matrix/home/project-manager/agent-workflow.md;
+  in if shell.agentInstructions == "" then base else
+    pkgs.writeText "openshell-${shell.name}-instructions.md"
+      (builtins.readFile base + "\n" + shell.agentInstructions);
 
   # Only the selected tools get their settings and sign-ins.
   packageNames = shell: map lib.getName shell.packages;
@@ -187,10 +196,10 @@ let
       install -Dm644 ${codexConfig} etc/codex/config.toml
     '' + lib.optionalString (syncCodex shell) ''
       install -d -m700 sandbox/.codex
-      install -Dm644 ${agentWorkflow} sandbox/.codex/AGENTS.md
+      install -Dm644 ${agentWorkflow shell} sandbox/.codex/AGENTS.md
       install -Dm755 ${mergeCodex} etc/openshell/merge-codex
     '' + lib.optionalString (defaultClaude shell) ''
-      install -Dm644 ${agentWorkflow} sandbox/.claude/CLAUDE.md
+      install -Dm644 ${agentWorkflow shell} sandbox/.claude/CLAUDE.md
     '' + lib.optionalString mail ''
       install -Dm600 ${tools.notmuchConfig shell.environment.MAILDIR} sandbox/.notmuch-config
     '' + tools.installLaunchers launchers;

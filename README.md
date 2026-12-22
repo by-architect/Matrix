@@ -122,11 +122,13 @@ Run these commands from any folder. Leave off the host name to work on the curre
 | `matrix update [host]` | Pull `main`, run `nix flake update`, commit changes to `flake.lock` alone and push to the configured repository. Then refresh the vault and build. |
 | `matrix clean [host]` | Delete old system and user generations and collect unused Nix files. This can remove rollback options. |
 
-For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. Enter the sudo password if prompted. Once the log appears, **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of the three commands for the same host while it is busy shows the running log. The second command is never queued.
+For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of the three commands for the same host while it is busy shows the running log. The second command is never queued.
+
+All three commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
 Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. A failed pull, update, commit or push stops the build.
 
-Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. The installer pulls and rebuilds the checkout without updating the flake inputs.
+Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands and permissions, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. This first rebuild may ask for the current sudo password. The installer pulls and rebuilds the checkout without updating the flake inputs.
 
 For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. Use `matrix build samsung adb` for a USB cable.
 
@@ -216,6 +218,7 @@ Use `matrix shell` on the machine that owns the sandbox. It selects the local ga
 | --- | --- |
 | `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
 | `packages` | Extra Nix packages for this sandbox only. |
+| `agentInstructions` | Extra instructions appended to the shared rules for Codex and Claude in this shell. Applies only when Matrix manages the agent's home. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
@@ -241,9 +244,31 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 
 When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history inside the sandbox. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
 
-#### Reviewing issues and mail on nebuchadnezzar
+#### Managing Nextcloud tasks, issues and mail on nebuchadnezzar
 
-The `project-manager` shell has Git, GitHub, GitLab, Codex and a `matrix synapse` command for the Postmoogle mailbox rooms. **It can read all of `~/Projects` at `/sandbox/Projects`, including each project's `secrets/` folder.** The share is read-only and the general network proxy stays off.
+The `project-manager` shell has Git, GitHub, GitLab, Codex, `matrix tasks` for Nextcloud and `matrix synapse` for the Postmoogle mailbox rooms. **It can read all of `~/Projects` at `/sandbox/Projects`, including each project's `secrets/` folder.** The share is read-only and the general network proxy stays off.
+
+Apply mjolnir's configuration first, then nebuchadnezzar's. Save any private shell files before rebuilding the laptop because the new image replaces this sandbox. Both logins stay on mjolnir. The laptop forwards separate private connections over SSH through `matrix-nextcloud-tasks` and `matrix-synapse-mail`. The shell can start offline. Tasks and mail work once both machines are connected.
+
+##### Nextcloud Tasks
+
+Run `pm shell project-manager codex` on the laptop and ask “What tasks are due by Friday?” or “Add a task to review the release notes tomorrow.” Codex uses the same Nextcloud lists as the Matrix assistant. New tasks go to **Main** unless you name another list. Codex changes tasks on request and leaves the work described in them for you.
+
+To check the connection without changing anything, run `pm shell project-manager matrix tasks list`. Inside the shell, you can also run the commands directly.
+
+```sh
+matrix tasks list --list Main --due-before tomorrow
+matrix tasks add "Review release notes" --due tomorrow --priority high
+matrix tasks edit "Review release notes" --due friday --notes "Check the upgrade steps"
+matrix tasks done "Review release notes"
+matrix tasks list --include-done --text "release notes"
+```
+
+Use the exact list name with `add --list`. For similar task titles, copy the value after `id=` from the listing in place of the title. Use `matrix tasks edit --help` for the available fields, including `--reopen`. If a connection drops, check the list before repeating a change.
+
+**Any program in this shell can read tasks and change writable lists on the configured account.** The task connection allows listing, adding, editing and completing tasks. It blocks deletion and access to files, events and contacts. To disable it, remove `services.nextcloud.agentTools.shellTasksUser` on mjolnir and rebuild that host.
+
+##### Issues and mail
 
 Use `pm shell project-manager` from anywhere on the laptop to open a terminal, or add the command and its arguments. Inside the shell, run the command directly, for example `matrix synapse rooms`.
 
@@ -268,7 +293,7 @@ pm shell project-manager matrix synapse send --from you@example.com --to them@ex
 pm shell project-manager matrix synapse reply m:abc234 --body "Thanks for confirming."
 ```
 
-Apply mjolnir's configuration first, then nebuchadnezzar's. The laptop's `matrix-synapse-mail` service forwards a private socket over SSH to mjolnir's chat service. The login stays on mjolnir. Only the configured Postmoogle mailboxes are available through the socket. The shell starts offline and mail works once both machines are connected.
+Only the configured Postmoogle mailboxes are available through the mail connection.
 
 </details>
 
@@ -342,11 +367,30 @@ The sidebar shows threads. To find a project with no threads, open **Filter thre
 
 **Before moving from branch shells, finish work in the old terminals.** Run `pm shell stop` once in each affected project on its host. This stops the project and its old branch shells that still have branch directories, including their T3 connections. Run `pm shell` to open the shared project shell. Existing project history and its T3 port stay in use. Old branch histories remain in separate volumes. The launcher leaves any previously paired environments in your browser alone.
 
+#### Project skills
+
+Run `pm shell skill` in the project's **host** terminal. Use **Tab** to mark one or more skills in `fzf` and **Enter** to save. With nothing marked, Enter chooses the highlighted row. **Esc** keeps the previous selection. Run the command again to edit your choices.
+
+For example, run `pm shell skill --project Matrix` and choose [matrix](matrix/skills/matrix/SKILL.md). Each time you open that project, the launcher refreshes the selected skills and asks Codex and Claude to read them. This also works when the sandbox is already running. Start a new agent session to use the updated instructions. All branches share the selection on that machine.
+
+Both hosts offer the public skills in `services.t3code.skillPool`. To add your own without a rebuild, create `Common/skills/review/SKILL.md` under the host's projects folder. Give the folder and skill the same lowercase name.
+
+```md
+---
+name: review
+description: Review changes to a command and its help text.
+---
+
+Check that each new flag appears in the help and has a working example.
+```
+
+Keep only public material in a skill. The launcher copies `SKILL.md` and files under `agents/`, `assets/`, `references/` and `scripts/`. It skips hidden files and symbolic links. A packaged skill takes priority over a Common skill of the same name. A skill you installed directly in an agent's home stays in place.
+
 #### Project settings
 
-Run `pm shell config` in the host pane to see the project's network settings, packages, host shares, permissions and environment variables. Entries marked **required** support the shell and T3. To change another project, add `--host mjolnir --project Kaizen` to a settings command. The settings stay on the selected machine.
+Run `pm shell config` in the host pane to see the project's network settings, packages, skills, host shares, permissions and environment variables. Entries marked **required** support the shell and T3. To change another project, add `--host mjolnir --project Kaizen` to a settings command. The settings stay on the selected machine.
 
-**Changes apply on the next clean start.** Running processes keep their current access. After changing a setting, finish your work and run `pm shell stop` followed by `pm shell` once for the project. The launcher refuses new connections to a shell with outdated access settings. You can use `package`, `path` and `env` directly under `pm shell` or under `pm shell config`.
+**Skills refresh on opening.** After changing packages, access or environment variables, finish your work and run `pm shell stop` followed by `pm shell` once for the project. The launcher refuses new connections to a shell with outdated access settings. You can use `package`, `skill`, `path` and `env` directly under `pm shell` or under `pm shell config`.
 
 | Command | Result |
 | --- | --- |
@@ -364,6 +408,9 @@ Run `pm shell config` in the host pane to see the project's network settings, pa
 | `pm shell package add nixfmt nixd` | Add the Nix formatter and language server |
 | `pm shell package remove firefox nixd` | Remove a default package and an extra package |
 | `pm shell package reset firefox` | Restore the default package |
+| `pm shell skill` | Choose the skills to load on every opening |
+| `pm shell skill list` | Show saved and available skills on this machine |
+| `pm shell skill reset` | Clear this project's choices on the next opening |
 | `pm shell path list` | Show default and custom shares, their shell locations and permissions |
 | `pm shell path a-w ~/Projects/Kaizen` | Make Kaizen read-only in its own shell |
 | `pm shell path reset ~/Projects/Kaizen` | Restore the default read and write access |

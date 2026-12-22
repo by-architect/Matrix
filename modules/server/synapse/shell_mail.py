@@ -1,13 +1,10 @@
 """Mail-only access to the existing Synapse session through a private systemd socket."""
 
 import asyncio
-import json
-import logging
-import os
-import socket
 from urllib.parse import quote
 
 from agent_common import ToolError, clip, local_time, need, number
+from shell_socket import activation_socket, serve as serve_socket
 from tools_chat import REF, record_of, short_ref
 
 
@@ -99,33 +96,6 @@ async def dispatch(chat, config, email_send, query):
     return "\n\n".join(display(chat, room, item) for room, item in pairs[:limit]) or "No messages."
 
 
-def activation_socket():
-    # systemd passes the first listening socket as file descriptor 3.
-    if os.getenv("LISTEN_PID") != str(os.getpid()) or os.getenv("LISTEN_FDS") != "1":
-        raise RuntimeError("Expected the systemd Synapse mailbox socket")
-    return socket.socket(fileno=3)
-
-
 async def serve(chat, config, email_send):
-    async def handle(reader, writer):
-        try:
-            try:
-                request = json.loads(await asyncio.wait_for(reader.readline(), 10))
-                result = await asyncio.wait_for(dispatch(chat, config, email_send, request), 120)
-                response = {"output": result}
-            except ToolError as error:
-                response = {"error": str(error)}
-            except (ValueError, RecursionError):
-                response = {"error": "Invalid or oversized mail request."}
-            except Exception:
-                logging.exception("Synapse mailbox request failed")
-                response = {"error": "Synapse mailbox request failed. Check the room before resending."}
-            writer.write(json.dumps(response).encode() + b"\n")
-            await asyncio.wait_for(writer.drain(), 15)
-        except (ConnectionError, TimeoutError):
-            pass
-        finally:
-            writer.close()
-
-    async with await asyncio.start_unix_server(handle, sock=activation_socket()) as server:
-        await server.serve_forever()
+    await serve_socket(activation_socket("matrix-synapse-mail.socket"),
+                       lambda query: dispatch(chat, config, email_send, query), "mail")

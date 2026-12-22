@@ -89,6 +89,7 @@ let
     mkdir -p $out
     cp ${./agent_server.py} $out/agent_server.py
     cp ${./agent_common.py} $out/agent_common.py
+    cp ${./shell_socket.py} $out/shell_socket.py
     cp ${./file_reader.py} $out/file_reader.py
     ${lib.concatMapStrings (file: ''
       cp ${file} $out/${baseNameOf (toString file)}

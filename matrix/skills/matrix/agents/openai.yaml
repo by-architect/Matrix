@@ -1,0 +1,3 @@
+interface:
+  display_name: "Matrix"
+  short_description: "Build portable Nix modules and configure Matrix hosts"

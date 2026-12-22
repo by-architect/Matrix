@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import pty
 import select
+import shlex
 import shutil
 import subprocess as sp
 import tempfile
@@ -19,12 +20,23 @@ builtins.concatStringsSep "\\n" (map (file: import file {}) [
   ./common-script.nix ./build-script.nix ./matrix-script.nix
 ])
 """
+# Inline the script in place of its store path so the tests can run the
+# exact commands that the NixOS module permits, with fake system tools.
+RULES = """
+let
+  rules = host: (import ./. {
+    config.networking.hostName = host;
+    lib.mkMerge = builtins.head;
+    lib.escapeShellArg = value: "'${value}'";
+    pkgs.writeShellScript = name: text: text;
+  }).config.security.sudo.extraRules;
+in builtins.mapAttrs (host: _: rules host) (import ../../helpers/host-data.nix {})
+"""
 PREAMBLE = r"""
 set -euo pipefail
 BUILD_TARGETS="$FIXTURE/targets"
 BUILD_WORKER="$FIXTURE/bin/worker"
-BUILD_PASSWORDLESS=false
-CLEAN_PASSWORDLESS=false
+export MATRIX_SYSTEM_JOB="$HOME/system-job"
 help_wanted() { return 1; }
 fail() { echo "$*" >&2; }
 """
@@ -34,14 +46,16 @@ tool=${0##*/}
 echo "$tool $*" >> "$HOME/calls"
 case "$tool" in
   ssh)
+    [[ $1 == -nT && "$*" == *"BatchMode=yes"* ]]
     [[ "$*" == *"-p 2222 sam@192.0.2.1 matrix --on-host mjolnir "* ]]
     export CURRENT_HOST=mjolnir HOME="$FIXTURE/mjolnir"
     read -ra cmd <<< "${!#}"
     exec "${cmd[@]}"
     ;;
   sudo)
-    if [[ $1 == -v ]]; then [[ -t 0 && -t 1 ]]; exit; fi
-    [[ $1 == -n ]]
+    [[ $# == 3 && $1 == -n && $2 == "$HOME/system-job" && ! -t 0 ]]
+    [[ $3 == switch || $3 == clean ]]
+    if [[ -n ${DENY_SUDO:-} ]]; then echo "permission denied" >&2; exit 1; fi
     shift
     exec "$@"
     ;;
@@ -89,27 +103,46 @@ esac
 class MatrixBuild(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.matrix = sp.check_output([
-            "nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--raw", "-E", SCRIPT
-        ], cwd=MODULE, text=True)
+        nix = ["nix-instantiate", "--store", "dummy://", "--eval", "--strict"]
+        cls.matrix = sp.check_output([*nix, "--raw", "-E", SCRIPT], cwd=MODULE, text=True)
+        cls.users = {"nebuchadnezzar": "laptop", "mjolnir": "server", "osiris": "public"}
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / "fixture.json"
+            vault.write_text(json.dumps({"version": 3, "items": {
+                f"matrix-host-{host}": {"user": user, "public": host == "osiris"}
+                for host, user in cls.users.items()
+            }}))
+            cls.rules = json.loads(sp.check_output([*nix, "--json", "-E", RULES], cwd=MODULE,
+                                                   env=dict(os.environ, MATRIX_VAULT_FILE=str(vault))))
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.local = self.root / "nebuchadnezzar"
         self.remote = self.root / "mjolnir"
-        for home in [self.local, self.remote]:
+        bin_dir = self.root / "bin"
+        bin_dir.mkdir()
+        for host, user in self.users.items():
+            home = self.root / host
             repo = home / "Matrix"
             (repo / ".git").mkdir(parents=True)
             (repo / "flake.nix").touch()
             tool = repo / "matrix/system/nx-vault/vault-script.nix"
             tool.parent.mkdir(parents=True)
             tool.write_text('{ }: "fixture"')
+
+            command = self.rules[host][0]["commands"][0]["command"]
+            script, _ = command.rsplit(" ", 1)
+            script = script.replace("/run/current-system/sw/bin", str(bin_dir))
+            script = script.replace(f"/home/{user}/Matrix", str(home / "Matrix"))
+            helper = home / "system-job"
+            helper.write_text("#!/usr/bin/env bash\n" + script)
+            helper.chmod(0o700)
         (self.root / "targets").write_text(json.dumps({
             "mjolnir": dict(system="nixos", ip="192.0.2.1", port=2222, user="sam"),
             "phone": dict(system="android", ip="192.0.2.2", port=22, user="sam", adbPort=5555),
         }))
-        bin_dir = self.root / "bin"
-        bin_dir.mkdir()
+        for name in ("bash", "sleep"):
+            (bin_dir / name).symlink_to(shutil.which(name))
         for name, script in [("matrix", PREAMBLE + self.matrix), ("stub", STUB),
                              ("worker", (MODULE / "build-worker.sh").read_text())]:
             path = bin_dir / name
@@ -124,11 +157,48 @@ class MatrixBuild(unittest.TestCase):
     def call(self, *args, code=0, tty=False, **env):
         cmd = ["matrix", *args]
         if tty:
-            cmd = ["script", "-qec", "matrix build", "/dev/null"]
+            cmd = ["script", "-qec", shlex.join(cmd), "/dev/null"]
         result = sp.run(cmd, cwd=self.root, env={**self.env, **env}, stdin=sp.DEVNULL,
                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=8)
         self.assertEqual(result.returncode, code, result.stdout)
         return result.stdout
+
+    def test_only_fixed_system_actions_are_passwordless_on_each_host(self):
+        for host, user in self.users.items():
+            with self.subTest(host=host):
+                rule, = self.rules[host]
+                self.assertEqual(rule["users"], [user])
+                self.assertEqual(rule["runAs"], "root")
+                script, _ = rule["commands"][0]["command"].rsplit(" ", 1)
+                self.assertEqual(rule["commands"], [
+                    dict(command=f"{script} {action}", options=["NOSETENV", "NOPASSWD"])
+                    for action in ("switch", "clean")])
+                home = self.root / host
+                for args in [[], ["unknown"], ["switch", "--flake", "/tmp/other"], ["clean", "-v"]]:
+                    result = sp.run([home / "system-job", *args], env=dict(self.env, HOME=str(home)))
+                    self.assertEqual(result.returncode, 2)
+                self.assertFalse((home / "calls").exists())
+                self.call("build", HOME=str(home), CURRENT_HOST=host, tty=True)
+                calls = (home / "calls").read_text()
+                self.assertIn(f"pmc limited sudo -n {home}/system-job switch\n", calls)
+                self.assertIn(f"nixos-rebuild switch --flake {home}/Matrix#{host} --impure\n", calls)
+
+    def test_remote_update_and_clean_never_prompt(self):
+        self.call("update", "mjolnir", tty=True)
+        self.call("clean", "mjolnir", tty=True)
+        calls = (self.remote / "calls").read_text().splitlines()
+        self.assertEqual([line for line in calls if line.startswith("sudo ")],
+                         [f"sudo -n {self.remote}/system-job {action}" for action in ("switch", "clean")])
+        self.assertIn("nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system", calls)
+        self.assertEqual(calls.count("nix-collect-garbage -d"), 2)
+        self.assertNotIn("sudo ", (self.local / "calls").read_text())
+
+    def test_missing_permission_fails_without_a_password_retry(self):
+        output = self.call("build", tty=True, DENY_SUDO="yes", code=1)
+        self.assertIn("permission denied", output)
+        calls = (self.local / "calls").read_text()
+        self.assertEqual(calls.count("\nsudo "), 1)
+        self.assertNotIn("nixos-rebuild", calls)
 
     def test_update_only_pushes_lock_then_switches_on_target(self):
         self.call("update", "mjolnir")
@@ -265,6 +335,7 @@ class MatrixBuild(unittest.TestCase):
         self.assertIn("--target-host adb:192.0.2.2:5555", calls)
         self.assertIn("--target-host adb\n", calls)
         self.assertNotIn("nixos-rebuild", calls)
+        self.assertNotIn("sudo ", calls)
         for args in [("clean", "phone"), ("update", "unknown"), ("build", "bad;name"),
                      ("build", "mjolnir", "extra"), ("--on-host", "mjolnir", "build")]:
             self.call(*args, code=2)

@@ -37,6 +37,7 @@ import logging
 import re
 import time
 import unicodedata
+from urllib.parse import unquote
 
 from agent_common import (ToolError, choice, clip, flag, is_date_only, need, number,
                           parse_when, seconds_of)
@@ -58,6 +59,38 @@ REPEATS = {
 }
 
 PRIORITIES = {"high": 1, "medium": 5, "normal": 5, "low": 9, "none": 0}
+
+# The sandbox can write directly to its socket, bypassing the command parser.
+# Keep this interface independent of any future additions to the agent tool.
+TASK_FIELDS = {"title", "notes", "due", "priority", "tags"}
+SHELL_TASK_FIELDS = {
+    "list": {"list", "text", "tag", "due_before", "include_done"},
+    "add": TASK_FIELDS | {"list"},
+    "edit": TASK_FIELDS | {"task", "reopen"},
+    "done": {"task"},
+}
+
+
+def shell_task_arguments(query):
+    if not isinstance(query, dict) or not isinstance(query.get("op"), str):
+        raise ToolError("Invalid task request.")
+    op = query["op"]
+    if op not in SHELL_TASK_FIELDS or query.keys() - {"op"} - SHELL_TASK_FIELDS[op]:
+        raise ToolError("Use matrix tasks list, add, edit or done.")
+    for key, value in query.items():
+        if key in ("include_done", "reopen"):
+            if not isinstance(value, bool):
+                raise ToolError(f"Expected a yes or no value for {key}.")
+        elif not isinstance(value, str) or "\r" in value or "\x00" in value:
+            raise ToolError(f"Invalid task field {key}.")
+    if "priority" in query and query["priority"] not in PRIORITIES:
+        raise ToolError("Use high, medium, low or none for priority.")
+    if "title" in query:
+        need(query, "title")
+    if op == "edit" and not query.get("reopen") and not TASK_FIELDS.intersection(query):
+        raise ToolError("Specify a field to edit or use --reopen.")
+    return {**query, "op": "change" if op == "edit" else op}
+
 
 # Words too common to say which tag a task belongs under (English, Turkish).
 STOPWORDS = set("""
@@ -276,11 +309,12 @@ def register(registry, config, context):
         tasks.sort(key=lambda t: (t["due"] == "", t["due"], t["priority"] or 9))
         return tasks
 
-    async def one(component, reference, text_search):
+    async def one(component, reference, text_search, by_id=None):
         """The single event or task `reference` means: an id, or title words."""
+        by_id = by_id or cloud().get_object
         reference = str(reference).strip()
         if reference.startswith("/") or reference.startswith("http"):
-            return await cloud().get_object(reference)
+            return await by_id(reference)
         matches = await text_search(reference)
         # A repeating event comes once per occurrence; it is one thing to change.
         matches = list({m["id"]: m for m in reversed(matches)}.values())[::-1]
@@ -288,7 +322,7 @@ def register(registry, config, context):
             raise ToolError(f"nothing found titled like {reference!r}")
         exact = [m for m in matches if m["summary"].casefold() == reference.casefold()]
         if len(exact) == 1 or len(matches) == 1:
-            return await cloud().get_object((exact or matches)[0]["id"])
+            return await by_id((exact or matches)[0]["id"])
         line = event_line if component == "VEVENT" else task_line
         raise ToolError("several match; call again with one id:\n" + "\n".join(line(m) for m in matches[:10]))
 
@@ -530,6 +564,21 @@ def register(registry, config, context):
             "replaces them). op=remove: delete a task that was a mistake (use done for finished "
             "ones). op=tags: every tag in use, with how many tasks carry it.")
 
+    async def shell_task_by_id(reference):
+        # Resolve one filename against a list provided by Nextcloud. Only a
+        # returned task with this exact ID can become the target of a write.
+        folder, _, name = reference.rpartition("/")
+        if re.fullmatch(r"[^/\\%?#\x00-\x1f]+\.ics", unquote(name)):
+            for cal in await collections("VTODO", writable=True):
+                if cal["href"].rstrip("/") == folder:
+                    obj = await cloud().calendar_object(cal["href"], reference)
+                    if obj is not None:
+                        if not obj.get("etag"):
+                            raise ToolError("Nextcloud returned no version for this task. Check it before editing.")
+                        return obj
+                    break
+        raise ToolError("Use a writable task ID from matrix tasks list.")
+
     @registry.tool(
         "tasks", tasks_description,
         {
@@ -549,6 +598,19 @@ def register(registry, config, context):
         }, ["op"], timeout=60, read_only=False)
     @nc_errors
     async def tasks(arguments):
+        return await run_tasks(arguments)
+
+    if config.get("shellTasks"):
+        from shell_socket import activation_socket, serve
+
+        @nc_errors
+        async def shell_tasks(query):
+            return await run_tasks(shell_task_arguments(query), from_shell=True)
+
+        context.background(lambda: serve(activation_socket("matrix-nextcloud-tasks.socket"),
+                                         shell_tasks, "Nextcloud task"))
+
+    async def run_tasks(arguments, from_shell=False):
         op = choice(arguments, "op", ["list", "add", "done", "change", "remove", "tags"], "list")
         if op == "tags":
             tags = await refresh_tags()
@@ -571,7 +633,15 @@ def register(registry, config, context):
 
         if op == "add":
             title = need(arguments, "title")
-            task_list = await default_collection("VTODO", arguments.get("list"), default_task_list)
+            if from_shell and "list" in arguments:
+                name = need(arguments, "list")
+                matches = await collections("VTODO", name, writable=True)
+                if len(matches) != 1 or matches[0]["name"].casefold() != name.casefold():
+                    raise ToolError("Specify one exact writable task list. Matches: "
+                                    + ", ".join(cal["name"] for cal in matches))
+                task_list = matches[0]
+            else:
+                task_list = await default_collection("VTODO", arguments.get("list"), default_task_list)
             if time.monotonic() - known["at"] > 600:
                 try:
                     await refresh_tags()
@@ -611,7 +681,7 @@ def register(registry, config, context):
         async def by_title(words):
             return await find_tasks(words, open_only=(op != "change" or not flag(arguments, "reopen")))
 
-        obj = await one("VTODO", reference, by_title)
+        obj = await one("VTODO", reference, by_title, shell_task_by_id if from_shell else None)
         calendar_obj = parse_ics(obj["ics"])
         todo = main_component(calendar_obj, "VTODO")
         if todo is None:

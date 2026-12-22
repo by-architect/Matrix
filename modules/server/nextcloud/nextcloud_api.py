@@ -425,8 +425,9 @@ class Nextcloud:
                 if " 200 " not in status:
                     continue
                 container = propstat.find(f"{{{DAV}}}prop")
-                for element in list(container or []):
-                    props[element.tag] = element
+                if container is not None:
+                    for element in container:
+                        props[element.tag] = element
             entries.append({"href": unquote(href), "raw_href": href, "props": props})
         return entries
 
@@ -630,6 +631,16 @@ class Nextcloud:
             "</cal:comp-filter></cal:filter></cal:calendar-query>"
         )
         return await self._objects("REPORT", calendar_href, body)
+
+    async def calendar_object(self, calendar_href, href):
+        """Look up one item within a known collection without fetching a user-provided URL."""
+        body = (
+            f"{XML_HEADER}<cal:calendar-multiget {NS_DECL}>"
+            "<d:prop><d:getetag/><cal:calendar-data/></d:prop>"
+            f"<d:href>{xml_escape(href)}</d:href></cal:calendar-multiget>"
+        )
+        items = await self._objects("REPORT", calendar_href, body)
+        return next((item for item in items if item["href"] == href), None)
 
     async def _objects(self, method, href, body):
         entries = await self.multistatus(method, href, body, timeout=120)

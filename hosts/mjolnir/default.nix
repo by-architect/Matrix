@@ -55,7 +55,7 @@ in
     /etc/nixos/hardware-configuration.nix   # this machine's disks (nixos-generate-config)
 
     # ── Every machine ───────────────────────────────────────────────────────
-    ../../modules/system/rules/sudo-rules.nix   # passwordless sudo: no rules until services.sudo.rules names sets
+    ../../modules/system/rules/sudo-rules.nix   # optional command sets from the vault
     ../../matrix/system/nx-vault                # the vault, fetched before every build (vault.<item> above)
     ../../matrix/system/machine.nix             # what kind of machine this is (matrix.machine below)
 
@@ -533,10 +533,10 @@ in
   # it; not opened to any other machine.
   services.dpi-proxy.listen = "172.17.0.1";
 
-  # No passwordless sudo on the server: a passwordless nixos-rebuild is
-  # passwordless root, on the machine reachable over the tailnet.
+  # Matrix grants the main user its own switch and cleanup commands.
+  # No additional command sets from the vault on this server.
   services.sudo.rules = [ ];
-  services.sudo.user = user;   # whose rules they are (none while the list is empty)
+  services.sudo.user = user;
 
   services.matrix.logger = {
     enable = true;             # copy chosen journal logs into files
@@ -624,6 +624,7 @@ in
   services.openshell.address = me.ip;
   services.t3code.address = me.ip;
   services.t3code.projectHosts = [ "mjolnir" "nebuchadnezzar" ];
+  services.t3code.skillPool = ../../matrix/skills;
   services.agentTools.address = me.ip;
   # Its MagicDNS name (<name>.<tailnet>), where `tailscale serve` answers them over HTTPS.
   services.openshell.dnsName = net.self.dns;
@@ -723,6 +724,7 @@ in
       };
     };
     agentTools.account = private.accounts.primary;
+    agentTools.shellTasksUser = user;
   };
 
   services.karakeep = {

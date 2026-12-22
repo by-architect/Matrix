@@ -748,6 +748,7 @@ in
   # services.nextcloud.agentTools.defaultCalendar = "Reminders";  # Calendar a new event goes to when the user names none
   # services.nextcloud.agentTools.defaultTaskList = "Main";  # Task list a new task goes to when the user names none
   # services.nextcloud.agentTools.password = "";          # Password the tools log in to Nextcloud with: account's, or an app password…
+  # services.nextcloud.agentTools.shellTasksUser = null;  # Local user allowed to forward the private task socket to OpenShell
   # services.nextcloud.agentTools.tools.calendar = true;  # Offer the calendar tool
   # services.nextcloud.agentTools.tools.cloud_api = true;  # Offer the cloud_api tool
   # services.nextcloud.agentTools.tools.cloud_files = true;  # Offer the cloud_files tool
@@ -1188,6 +1189,7 @@ in
   # services.t3code.packages = with pkgs; [ openssh gh nodejs python3 gnumake ];  # Programs in T3 Code's image besides openshell.sandboxPackages
   # services.t3code.port = 3773;                          # Port T3 Code answers on, on this machine's tailnet address
   # services.t3code.sandboxName = "t3";                   # Name of the OpenShell sandbox T3 Code runs in (openshell sandbox connect…
+  # services.t3code.skillPool = null;                     # Folder of public skills to offer in pm shell skill
   # services.t3code.volume = "matrix-t3code";             # Docker volume with T3 Code's state, the projects and Claude Code's and…
 
   # ---- modules/server/taiga --------------------------------------------
