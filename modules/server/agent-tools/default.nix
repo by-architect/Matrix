@@ -46,6 +46,13 @@ let
   stateDir = "/var/lib/matrix-agent-tools";
   tokenFile = "${stateDir}/token";
 
+  # NixOS only restarts differently named sockets with a changed service
+  # when its [Service] section lists them in Sockets=. A daemon reload
+  # alone leaves moved listeners at their old addresses.
+  toolSockets = map (s: s.name) (lib.filter
+    (s: s.enable && (s.socketConfig.Service or null) == "matrix-server-agent-tools.service")
+    (lib.attrValues config.systemd.sockets));
+
   coreTools = {
     web = [ "web" ];
     github = [ "github_issues" "github_cli" ];
@@ -357,6 +364,10 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "network-online.target" "tailscaled.service" ];
       wants = [ "network-online.target" ];
+      # A listener change must refresh the service even if its program
+      # didn't change. Start it immediately for Matrix sync and the planner.
+      restartTriggers = map (name: config.systemd.units.${name}.text) toolSockets;
+      notSocketActivated = true;
       # What file_reader.py runs (PDFs, documents, sound and video) and the
       # gh of github_cli.
       path = with pkgs; [ coreutils poppler-utils pandoc ffmpeg-headless gh ];
@@ -364,6 +375,7 @@ in
       # then binding to it fails, and the restart below tries again.
       startLimitIntervalSec = 0;
       serviceConfig = {
+        Sockets = toolSockets;
         User = "matrix-agent";
         Group = "matrix-agent";
         StateDirectory = "matrix-agent-tools";

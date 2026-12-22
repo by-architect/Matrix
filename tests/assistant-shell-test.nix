@@ -23,7 +23,9 @@ let
       ../modules/server/common.nix
       ../modules/server/nextcloud
       ../modules/server/synapse/sms.nix
+      ../modules/server/synapse/mail-fetch.nix
       (withoutImports ../modules/server/agent-tools)
+      (withoutImports ../modules/server/planner)
       (withoutImports ../modules/server/agent)
       (withoutImports ../matrix/system/assistant-shell)
       (withoutImports ../matrix/system/voice)
@@ -57,8 +59,11 @@ let
             };
             synapse = {
               user = "owner"; serverName = "local.test"; address = "127.0.0.1";
-              admin.username = "owner"; dataPath = "/tmp/synapse";
+              admin = { username = "owner"; password = "unused"; };
+              dataPath = "/tmp/synapse";
               bridges.sms.appservice = { asToken = "unused"; hsToken = "unused"; };
+              bridges.postmoogle.fetch.accounts.inbox.address = "inbox@example.invalid";
+              agentTools.shellMailUser = "owner";
               agentTools.musicBot = "music";
             };
           };
@@ -67,10 +72,25 @@ let
     ];
   };
   cfg = system.config;
-  shell = builtins.head cfg.services.openshell.shells;
+  shell = lib.findFirst (s: s.name == "assistant") null cfg.services.openshell.shells;
   names = map lib.getName shell.packages;
   units = cfg.systemd.services;
   sockets = cfg.systemd.sockets;
+  toolSockets = [
+    "matrix-assistant-tools.socket" "matrix-nextcloud-tasks.socket"
+    "matrix-planner.socket" "matrix-synapse-mail.socket"
+  ];
+  service = units.matrix-server-agent-tools;
+  serviceText = cfg.systemd.units."matrix-server-agent-tools.service".text;
+  # Moving only the listener must change the service unit that NixOS compares.
+  oldPath = (system.extendModules {
+    modules = [ {
+      systemd.sockets.matrix-synapse-mail = {
+        listenStreams = lib.mkForce [ "/run/matrix-synapse-mail.sock" ];
+        socketConfig.Symlinks = lib.mkForce [ ];
+      };
+    } ];
+  }).config;
   agent = cfg.services.agent;
   errors = map (c: c.message) (lib.filter (c: !c.assertion) cfg.assertions);
 in
@@ -98,7 +118,13 @@ assert (builtins.head shell.paths).readOnly;
 assert lib.hasInfix "matrix-shell-assistant:" units.matrix-openshell-shell-assistant.preStart;
 assert lib.all (s: s.socketConfig.SocketMode == "0600" && s.socketConfig.SocketUser == "owner")
   [ sockets.matrix-assistant-tools sockets.matrix-assistant-device ];
-assert lib.elem "matrix-assistant-tools.socket" units.matrix-server-agent-tools.requires;
+# NixOS reads Sockets= from the generated service when switching. The
+# phone socket runs its own service and must never be handed to agent-tools.
+assert service.serviceConfig.Sockets == toolSockets;
+assert lib.hasInfix "X-NotSocketActivated=true" serviceText;
+assert serviceText != oldPath.systemd.units."matrix-server-agent-tools.service".text;
+assert lib.all (name: lib.elem name service.requires && lib.elem name service.after
+  && lib.hasInfix "Sockets=${name}\n" serviceText) toolSockets;
 assert lib.all (u: !(u.serviceConfig ? LoadCredential)
   && lib.elem "matrix-openshell-shell-assistant.service" u.after
   && lib.elem "matrix-assistant" u.serviceConfig.SupplementaryGroups)
