@@ -123,7 +123,7 @@ let
     pkgs = pkgs // { writeShellApplication = args: args; };
     config.services.project-manager = { projectsRoot = "/projects"; pmc.enable = false; };
     osConfig.services = {
-      openshell = { shells = [ manager { name = "codex"; } ]; package = "/local"; };
+      openshell = { shells = [ manager { name = "codex"; } { name = "skill"; } ]; package = "/local"; };
       t3code.projectHosts = [ "local" ];
     };
   };
@@ -207,6 +207,7 @@ assert mailServer.services.agentTools.groups.chat.config.shellMail == {
   bot = "@postmoogle:local.test"; mailboxes = [ "inbox@example.invalid" ];
 };
 assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
+assert laptop.services.t3code.skillPool == ../matrix/skills && !(lib.hasInfix "skill)" hostPm);
 assert !(lib.hasInfix "/local/bin/matrix-shell" sandboxPm);
 assert lib.hasInfix "matrix-shell-editors:" toolUnits.matrix-openshell-shell-editors.preStart;
 assert lib.hasInfix "matrix-shell-custom:" toolUnits.matrix-openshell-shell-custom.preStart;

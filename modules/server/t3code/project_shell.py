@@ -1,6 +1,7 @@
 """pm shell: one sandbox and T3 environment per project on its owning machine."""
 
 import argparse
+import base64
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
 import hashlib
@@ -192,6 +193,102 @@ def state_dir():
     state = Path.home() / ".local/state/matrix/project-shell"
     state.mkdir(parents=True, exist_ok=True, mode=0o700)
     return state
+
+
+class Skills:
+    """The owning host chooses skills. A project's checkout cannot add to the pool."""
+    def __init__(self, gateway, state, key):
+        self.record = state / (key + ".skills")
+        self.common = gateway.root / "Common/skills"
+        self.pool = Path(gateway.config["skillPool"]) if gateway.config.get("skillPool") else None
+
+    def available(self):
+        skills = {}
+        for root in (self.pool, self.common):
+            if root is None or not root.is_dir() or root.resolve() != root:
+                continue
+            for folder in directories(root):
+                entry = folder / "SKILL.md"
+                if (re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", folder.name)
+                        and not entry.is_symlink() and entry.is_file()):
+                    # A local addition cannot override a packaged skill.
+                    skills.setdefault(folder.name, folder)
+        return skills
+
+    def names(self):
+        return set(self.record.read_text().splitlines()) if self.record.exists() else set()
+
+    def show(self):
+        available = self.available()
+        saved = self.names()
+        print("Selected:", ", ".join(sorted(saved)) or "none")
+        print("Available:", ", ".join(sorted(available)) or "none")
+        missing = saved.difference(available)
+        if missing:
+            print("Unavailable:", ", ".join(sorted(missing)))
+
+    def change(self, action, args):
+        if args or action not in ("pick", "list", "reset"):
+            raise ValueError("Use pm shell skill, pm shell skill list or pm shell skill reset")
+        if action == "list":
+            return self.show()
+        old = self.names()
+        selected = set()
+        if action == "pick":
+            choices = sorted(self.available())
+            if not choices:
+                raise ValueError(f"No skills found. Add {self.common}/<name>/SKILL.md")
+            command = ["fzf", "--reverse", "--multi", "--sync", "--prompt", "Skills > ",
+                       "--header", "Tab toggles · Enter saves (current row if none marked) · Esc cancels"]
+            marks = [f"pos({i})+select" for i, name in enumerate(choices, 1) if name in old]
+            if marks:
+                command += ["--bind", "load:" + "+".join(marks) + "+first"]
+            result = sp.run(command, input="\n".join(choices), text=True, stdout=sp.PIPE)
+            if result.returncode in (1, 130):
+                return
+            result.check_returncode()
+            selected = set(result.stdout.splitlines())
+            if not selected or selected.difference(choices):
+                raise ValueError("Invalid skill selection")
+        if selected != old:
+            with tempfile.NamedTemporaryFile("w", dir=self.record.parent, delete=False) as temp:
+                temp.writelines(name + "\n" for name in sorted(selected))
+            os.replace(temp.name, self.record)
+            print("Skills will refresh the next time you open this project.")
+        self.show()
+
+    def sync(self, session):
+        if not self.record.exists():
+            return
+        available = self.available()
+        files = bytearray()
+        for name in sorted(self.names()):
+            if name not in available:
+                print(f"pm shell: skipping unavailable skill {name}", file=sys.stderr)
+                continue
+            folder = available[name]
+            # Send only the skill and its public resources. Never follow a
+            # link into another project or copy a hidden file such as .env.
+            for directory, dirs, names in os.walk(folder):
+                root = Path(directory)
+                if root == folder:
+                    dirs[:] = sorted(set(dirs) & {"agents", "assets", "references", "scripts"})
+                    names = ["SKILL.md"]
+                dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("__pycache__", "secrets")]
+                for leaf in names:
+                    source = root / leaf
+                    if (leaf.startswith(".") or not str(source).isprintable()
+                            or source.is_symlink() or not source.is_file() or source.resolve() != source):
+                        continue
+                    relative = source.relative_to(folder.parent)
+                    mode = "755" if os.access(source, os.X_OK) else "644"
+                    files.extend(f"{mode}\t{relative}\t".encode())
+                    files.extend(base64.b64encode(source.read_bytes()) + b"\n")
+        # The sandbox always has Bash and coreutils, even when the owner
+        # removes Python and tar. Keep file contents off the command line.
+        sp.run([*session.command("/bin"), "--no-tty", "--", "bash", "-c",
+                session.cfg["syncSkills"], "pm-skills", session.cfg["dataPath"]],
+               input=files, check=True, stdout=sys.stderr)
 
 
 class Packages:
@@ -419,6 +516,7 @@ class Session:
         self.state = state_dir()
         self.online = self.state / (self.key + ".online")
         self.packages = Packages(gateway, self.path)
+        self.skills = Skills(gateway, self.state, self.key)
         self.access = Access(self.state, self.key, self.project, self.workdir)
         self.selection = self.packages.names()
         self.image = self.packages.image(self.selection)
@@ -479,6 +577,9 @@ class Session:
         if kind == "package":
             self.packages.change(action, args)
             return
+        if kind == "skill":
+            self.skills.change(action, args)
+            return
         self.access.change(kind, action, args, self.defaults())
         if kind == "config":
             print("network:", "on (default)" if self.network else "off (Claude and Codex only)")
@@ -488,6 +589,8 @@ class Session:
                 return
             print("\nPackages")
             self.packages.show()
+            print("\nSkills")
+            self.skills.show()
         if kind in ("config", "path"):
             print("\nHost access")
             self.access.show_paths()
@@ -853,6 +956,7 @@ class Session:
         for dest, source in (("claude/CLAUDE.md", rules),
                              ("codex/AGENTS.md", codex_rules if codex_rules.is_file() else rules)):
             run(*self.sandbox, "upload", "--no-git-ignore", self.name, str(source.resolve()), f"{data}/{dest}")
+        self.skills.sync(self)
         # CLAUDE.md refers to these three files for project scripts. Copy
         # only those files, never mount another project or its secrets.
         if self.project.name != "Common":
@@ -950,6 +1054,7 @@ def remote_sandbox(ssh, path):
 
 def main(config, argv):
     gateway = Gateway(config)
+    groups = {"package": "list", "skill": "pick", "path": "list", "env": "list"}
     parser = argparse.ArgumentParser(prog="pm shell", formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""One shell per project. Run inside a project or select one explicitly with --pick.
 Project settings on the selected host (use --project NAME outside a project)
@@ -957,6 +1062,8 @@ Project settings on the selected host (use --project NAME outside a project)
   pm shell config network on|off             off keeps only Claude and Codex model access
   pm shell config adb on|off                 allow the host's Android devices when online
   pm shell package add|remove|reset NAME ... pm shell package list
+  pm shell skill                             choose skills with fzf for every opening
+  pm shell skill list|reset                  show skills or clear the selection
   pm shell path add a+rwx ~/.mozbuild        pm shell path list
   pm shell path a-w ~/.mozbuild              pm shell path remove ~/.mozbuild
   pm shell path add a+r SOURCE /sandbox/DEST
@@ -964,10 +1071,11 @@ Project settings on the selected host (use --project NAME outside a project)
   pm shell env set JAVA_HOME=/sandbox/jdk    pm shell env list
   pm shell env add NAME                      copy a non-secret value from this host
   pm shell env remove|reset NAME             pm shell path reset SOURCE
-Run pm shell stop and reopen to apply changes. Use OpenShell providers for secrets.""")
+Skills refresh on opening. For other changes, run pm shell stop and reopen.
+Use OpenShell providers for secrets.""")
     parser.add_argument("action", nargs="?", default="open",
                         choices=("list", "open", "claude", "resume", "codex", "t3", "pair", "add", "stop",
-                                 "config", "package", "path", "env", "catalog", "live", "health", "connect", "pair-running"))
+                                 "config", *groups, "catalog", "live", "health", "connect", "pair-running"))
     parser.add_argument("path", nargs="?", help="Directory relative to this machine's projects folder")
     parser.add_argument("values", nargs="*")
     parser.add_argument("--project", help="Project name for host-side settings")
@@ -976,10 +1084,11 @@ Run pm shell stop and reopen to apply changes. Use OpenShell providers for secre
     args = parser.parse_intermixed_args(argv)
     if not args.host:
         args.host = pick(config["projectHosts"], "Machine > ") if args.pick else gateway.host
-    settings = args.action in ("config", "package", "path", "env")
+    settings = args.action == "config" or args.action in groups
+    setting = args.path or groups.get(args.action, "list")
     listing = args.action in ("list", "catalog", "live", "health")
     if not settings and (args.project or args.values):
-        parser.error("Only config, package, path and env take --project or additional arguments")
+        parser.error("Only config, package, skill, path and env take --project or additional arguments")
     path = args.project if settings else args.path
     if not listing and not path and not args.pick:
         path = current(gateway.root)
@@ -1005,7 +1114,7 @@ Run pm shell stop and reopen to apply changes. Use OpenShell providers for secre
             return
         command = ["matrix-project-shell", args.action, "--host", args.host]
         if settings:
-            command += ["--project", path, "--", args.path or "list", *args.values]
+            command += ["--project", path, "--", setting, *args.values]
         elif path and not listing:
             command += ["--", path]
         interactive = not listing and args.action not in ("connect", "pair-running")
@@ -1026,9 +1135,10 @@ Run pm shell stop and reopen to apply changes. Use OpenShell providers for secre
         path = pick(workspaces(gateway.root), "Project > ")
     if settings:
         validate(gateway.root, path)
-        kind, action, values = args.action, args.path or "list", args.values
-        if kind == "config" and action in ("package", "path", "env"):
-            kind, action, values = action, values[0] if values else "list", values[1:]
+        kind, action, values = args.action, setting, args.values
+        if kind == "config" and action in groups:
+            kind = action
+            action = values.pop(0) if values else groups[kind]
         session = Session(gateway, path)
         with (session.state / (session.key + ".lock")).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)

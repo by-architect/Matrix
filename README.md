@@ -342,11 +342,30 @@ The sidebar shows threads. To find a project with no threads, open **Filter thre
 
 **Before moving from branch shells, finish work in the old terminals.** Run `pm shell stop` once in each affected project on its host. This stops the project and its old branch shells that still have branch directories, including their T3 connections. Run `pm shell` to open the shared project shell. Existing project history and its T3 port stay in use. Old branch histories remain in separate volumes. The launcher leaves any previously paired environments in your browser alone.
 
+#### Project skills
+
+Run `pm shell skill` in the project's **host** terminal. Use **Tab** to mark one or more skills in `fzf` and **Enter** to save. With nothing marked, Enter chooses the highlighted row. **Esc** keeps the previous selection. Run the command again to edit your choices.
+
+For example, run `pm shell skill --project Matrix` and choose [matrix](matrix/skills/matrix/SKILL.md). Each time you open that project, the launcher refreshes the selected skills and asks Codex and Claude to read them. This also works when the sandbox is already running. Start a new agent session to use the updated instructions. All branches share the selection on that machine.
+
+Both hosts offer the public skills in `services.t3code.skillPool`. To add your own without a rebuild, create `Common/skills/review/SKILL.md` under the host's projects folder. Give the folder and skill the same lowercase name.
+
+```md
+---
+name: review
+description: Review changes to a command and its help text.
+---
+
+Check that each new flag appears in the help and has a working example.
+```
+
+Keep only public material in a skill. The launcher copies `SKILL.md` and files under `agents/`, `assets/`, `references/` and `scripts/`. It skips hidden files and symbolic links. A packaged skill takes priority over a Common skill of the same name. A skill you installed directly in an agent's home stays in place.
+
 #### Project settings
 
-Run `pm shell config` in the host pane to see the project's network settings, packages, host shares, permissions and environment variables. Entries marked **required** support the shell and T3. To change another project, add `--host mjolnir --project Kaizen` to a settings command. The settings stay on the selected machine.
+Run `pm shell config` in the host pane to see the project's network settings, packages, skills, host shares, permissions and environment variables. Entries marked **required** support the shell and T3. To change another project, add `--host mjolnir --project Kaizen` to a settings command. The settings stay on the selected machine.
 
-**Changes apply on the next clean start.** Running processes keep their current access. After changing a setting, finish your work and run `pm shell stop` followed by `pm shell` once for the project. The launcher refuses new connections to a shell with outdated access settings. You can use `package`, `path` and `env` directly under `pm shell` or under `pm shell config`.
+**Skills refresh on opening.** After changing packages, access or environment variables, finish your work and run `pm shell stop` followed by `pm shell` once for the project. The launcher refuses new connections to a shell with outdated access settings. You can use `package`, `skill`, `path` and `env` directly under `pm shell` or under `pm shell config`.
 
 | Command | Result |
 | --- | --- |
@@ -364,6 +383,9 @@ Run `pm shell config` in the host pane to see the project's network settings, pa
 | `pm shell package add nixfmt nixd` | Add the Nix formatter and language server |
 | `pm shell package remove firefox nixd` | Remove a default package and an extra package |
 | `pm shell package reset firefox` | Restore the default package |
+| `pm shell skill` | Choose the skills to load on every opening |
+| `pm shell skill list` | Show saved and available skills on this machine |
+| `pm shell skill reset` | Clear this project's choices on the next opening |
 | `pm shell path list` | Show default and custom shares, their shell locations and permissions |
 | `pm shell path a-w ~/Projects/Kaizen` | Make Kaizen read-only in its own shell |
 | `pm shell path reset ~/Projects/Kaizen` | Restore the default read and write access |
