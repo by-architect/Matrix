@@ -51,10 +51,15 @@ case "$tool" in
     exec "$@"
     ;;
   git)
+    if [[ $1 == clone ]]; then
+      [[ $* == "clone --branch main -- $MATRIX_BUILD_REPO $HOME/Matrix" ]]
+      cp -R "$FIXTURE/source" "$HOME/Matrix"
+      exit
+    fi
     [[ $PWD == "$HOME/Matrix" ]]
     case "$1" in
       branch) echo "${BRANCH:-main}" ;;
-      -c) [[ $* == '-c submodule.recurse=false pull --ff-only' ]] ;;
+      -c) [[ $* == "-c submodule.recurse=false pull --ff-only${MATRIX_BUILD_REPO:+ $MATRIX_BUILD_REPO main}" ]] ;;
       diff) [[ ! -f changed ]] ;;
       commit) [[ $* == 'commit --only -m Update flake inputs -- flake.lock' ]] ;;
       push) exit "${PUSH_RC:-0}" ;;
@@ -132,7 +137,18 @@ class MatrixBuild(unittest.TestCase):
                  "nx-vault pull", f"nixos-rebuild switch --flake {self.remote}/Matrix#mjolnir --impure"]
         positions = [calls.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
+        self.assertIn("git push\n", calls)
         self.assertNotIn("git ", (self.local / "calls").read_text())
+
+    def test_managed_checkout_uses_the_timer_source_for_clone_pull_and_push(self):
+        source = "https://example.invalid/Matrix"
+        (self.remote / "Matrix").rename(self.root / "source")
+        self.call("build", "mjolnir", MATRIX_BUILD_REPO=source)
+        self.call("update", "mjolnir", MATRIX_BUILD_REPO=source)
+        calls = (self.remote / "calls").read_text()
+        self.assertEqual(calls.count("git clone --branch main"), 1)
+        self.assertIn(f"pull --ff-only {source} main\n", calls)
+        self.assertIn(f"git push {source} main\n", calls)
 
     def test_failed_push_stops_and_unchanged_lock_still_builds(self):
         self.call("update", PUSH_RC="32", code=32)

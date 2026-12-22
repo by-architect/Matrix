@@ -14,11 +14,11 @@
 # Start it on a fresh machine
 #   A new NixOS has no git, so borrow it for the clone, then run the script:
 #
-#     nix-shell -p git --run 'git clone "$MATRIX_REPO_URL" ~/Matrix' && ~/Matrix/scripts/install.sh <host>
+#     nix-shell -p git --run 'git clone --branch main https://github.com/by-architect/Matrix ~/Matrix' && ~/Matrix/scripts/install.sh <host>
 #
-#   Set MATRIX_REPO_URL to your new repository before cloning. A standalone
-#   copy of this script can also read the project URL from an existing vault copy.
-#   An existing checkout uses its configured remote for updates.
+#   A standalone copy uses the same address for fresh clones and updates
+#   in ~/Matrix. Set MATRIX_REPO_URL to override it. Other checkouts use
+#   their configured upstream for updates.
 #
 #   Leave out <host> to choose from a menu. Tools it needs and cannot find
 #   (git, jq, ...) are fetched on the spot: it restarts itself in nix-shell.
@@ -46,7 +46,7 @@
 #   8. Next steps
 set -euo pipefail
 
-REPO_URL="${MATRIX_REPO_URL:-}"
+REPO_URL="${MATRIX_REPO_URL:-https://github.com/by-architect/Matrix}"
 DEFAULT_REPO="$HOME/Matrix"
 NIXOS_MARKER=/etc/NIXOS
 # Every host imports this by absolute path, which is also why the rebuild
@@ -187,7 +187,8 @@ plus --option extra-experimental-features 'nix-command flakes', so it also
 works before flakes are switched on.
 
 Environment:
-  MATRIX_REPO_URL   source for a fresh clone (otherwise the local vault copy, when available)
+  MATRIX_REPO_URL   override https://github.com/by-architect/Matrix for fresh
+                    clones and updates in ~/Matrix
 EOF
 }
 
@@ -354,16 +355,22 @@ resolve_repo() {
 
 pull_repo() {
   local branch
+  local -a source=()
   branch="$(git -C "$REPO" branch --show-current)"
   [ -n "$branch" ] || die "The repo is not on a branch (detached HEAD), so there is nothing to pull." \
     "Check a branch out first: git -C $REPO switch main"
-  git -C "$REPO" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1 \
-    || die "Branch $branch does not follow a remote branch, so there is nothing to pull." \
-      "Set one: git -C $REPO branch --set-upstream-to=origin/$branch"
+  if [ "$REPO" -ef "$DEFAULT_REPO" ]; then
+    [ "$branch" = main ] || die "Expected the main branch in $DEFAULT_REPO. Found $branch."
+    source=("$REPO_URL" main)
+  else
+    git -C "$REPO" rev-parse --abbrev-ref --symbolic-full-name '@{upstream}' >/dev/null 2>&1 \
+      || die "Branch $branch does not follow a remote branch, so there is nothing to pull." \
+        "Set one: git -C $REPO branch --set-upstream-to=origin/$branch"
+  fi
   say "pulling $branch (fast-forward only: your own commits are never rewritten)"
   # submodule.recurse=false: the pull changes the repo's own files only and
   # leaves any nested checkout alone.
-  git -C "$REPO" -c submodule.recurse=false pull --ff-only \
+  git -C "$REPO" -c submodule.recurse=false pull --ff-only "${source[@]}" \
     || die "git pull failed; the reason is above." \
       "Usually your local commits or changes clash with the new ones." \
       "Sort that out in $REPO, then run this again."
@@ -379,18 +386,13 @@ step_repo() {
   elif [ -f "$REPO/flake.nix" ]; then
     die "$REPO has the files but is not a git checkout." \
       "The flake build reads the repo through git, so it has to be a clone:" \
-      "git clone \"\$MATRIX_REPO_URL\" <dir>"
+      "git clone --branch main https://github.com/by-architect/Matrix <dir>"
   elif [ -e "$REPO" ] && [ -n "$(ls -A -- "$REPO" 2>/dev/null)" ]; then
     die "$REPO already exists and is not this repo." \
       "Move it away, or choose another place with --repo <dir>."
   else
-    if [ -z "$REPO_URL" ]; then
-      REPO_URL="$(jq -er '.items["matrix-system-services"].settings | fromjson | .gitUrl | strings | select(length > 0)' \
-          "${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}" 2>/dev/null)" \
-        || die "Set MATRIX_REPO_URL to the repository you want to clone."
-    fi
     say "cloning the repository into $REPO"
-    git clone -- "$REPO_URL" "$REPO" || die "git clone failed; the reason is above."
+    git clone --branch main -- "$REPO_URL" "$REPO" || die "git clone failed; the reason is above."
     ok "cloned the repo into $REPO"
   fi
   REPO="$(cd -- "$REPO" && pwd)"

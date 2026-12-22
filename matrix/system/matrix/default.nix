@@ -106,9 +106,15 @@ let
     (config.services.sudo.rules or [ ]);
   passwordless = command: builtins.elem "/run/current-system/sw/bin/${command}" sudoCommands;
 
+  # Use the timer's source even if ~/Matrix still tracks an older repository.
+  # Hosts without a matching timer keep using the checkout's own upstream.
+  mainRepo = lib.findFirst
+    (repo: repo.path == "${net.self.home}/Matrix" && repo.branch == "main")
+    null (homeCfg.git-sync.repos or [ ]);
   buildWorker = pkgs.writeShellApplication {
     name = "matrix-build-worker";
     runtimeInputs = with pkgs; [ coreutils git openssh tmux util-linux ];
+    runtimeEnv.MATRIX_BUILD_REPO = if mainRepo == null then "" else mainRepo.url;
     text = builtins.readFile ./build-worker.sh;
   };
 

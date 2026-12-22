@@ -13,6 +13,7 @@ from copy import deepcopy
 import json
 import os
 import sys
+import tempfile
 import tomllib
 
 import tomli_w
@@ -49,19 +50,23 @@ def main():
         os.replace(config_path, config_path + ".broken")
         print(f"{config_path} was not valid TOML ({error}); kept as {config_path}.broken", file=sys.stderr)
 
-    # Project shells refresh on every launch, including while Codex is open.
+    # Shells refresh on every launch, including while Codex is open.
     previous = deepcopy(current) if "-" in wanted_paths else None
     for wanted_path in wanted_paths:
         merge(current, load(wanted_path))
     if current == previous:
         return
 
-    new_path = config_path + ".new"
-    descriptor = os.open(new_path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "wb") as file:
-        tomli_w.dump(current, file)
-    os.chmod(new_path, 0o600)
-    os.replace(new_path, config_path)
+    # Concurrent shell commands can refresh the same config. Each writer
+    # needs a private temporary file beside it for the atomic replacement.
+    descriptor, new_path = tempfile.mkstemp(dir=os.path.dirname(config_path))
+    try:
+        with os.fdopen(descriptor, "wb") as file:
+            tomli_w.dump(current, file)
+        os.replace(new_path, config_path)
+    except BaseException:
+        os.unlink(new_path)
+        raise
 
 
 if __name__ == "__main__":

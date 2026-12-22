@@ -12,10 +12,12 @@
 #      context window and the size.
 #   3. A model's settings (High, Low, …) share one message, which is edited
 #      for a week as numbers come in. A model with no score yet waits up to
-#      three days for one.
+#      three days for one unless it ranks in the top ten for speed or price.
 #   4. Image, video, speech and music models too, for the lists in `media`.
-#   5. The first start only records what is listed, and posts the newest
-#      three. It only posts: nothing said in the room goes anywhere.
+#   5. The first check records the list and posts the newest three models.
+#      New and existing rooms get one summary of the four top tens. After
+#      that, new entries for speed, price, price/performance or intelligence
+#      mention the owners. Other language model posts stay quiet.
 #
 # Use it:      import it in a host: imports = [ …/modules/server/synapse/artificial-analysis.nix ];
 # Settings:    in the host file, from the vault: apiKey (a free key from
@@ -130,8 +132,9 @@ in
       description = ''
         Matrix users invited to the room, as admins.
 
-        User names without @ or :server. They are invited when the room is
-        made, so a name added later is not invited by itself.
+        The bridge mentions these users in the first top ten summary and
+        when a model enters a top ten list. Use names without @ or :server.
+        Only users listed at room creation are invited automatically.
       '';
     };
 
@@ -172,8 +175,8 @@ in
       description = ''
         How many of the newest language models to post on the very first check.
 
-        Everything else listed then is recorded without posting. Zero posts
-        nothing until a new model appears.
+        Zero skips individual posts at startup. The one-time summary of the
+        four top ten lists is independent of this setting.
       '';
     };
 
@@ -183,8 +186,8 @@ in
       description = ''
         Hours a new language model with no Intelligence score waits for one.
 
-        It is posted as soon as the score is there, or after this long
-        without it. Zero posts every model at once.
+        It is posted when the score arrives, when it reaches the top ten for
+        speed or price, or after this long. Zero posts every model at once.
       '';
     };
 
@@ -194,9 +197,9 @@ in
       description = ''
         Days a message is kept up to date as Artificial Analysis fills in numbers.
 
-        Speed and prices often come days after the scores. The message is
-        edited, which does not notify; a model's new setting in that time
-        joins its message. Zero never edits.
+        Speed and prices often come days after the scores. Edits stay quiet.
+        A new setting in that time joins the same message. Zero never edits.
+        Top ten alerts continue even after this period.
       '';
     };
   };

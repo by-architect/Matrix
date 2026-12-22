@@ -89,8 +89,10 @@ let
       {
         section = "Commit";
         items = [
-          { action = "c <id> [<id>...]"; desc = "Commit using commit-changes.md, substituting {id} with the given ids"; }
-          { action = "c \"<message>\""; desc = "git add -A && git commit -m <message>"; }
+          { action = "c"; desc = "Commit each issue in Commit.md in order. See pm c -h for the format"; }
+          { action = "c --hunks <file>..."; desc = "Show numbered changes to split a file between commits"; }
+          { action = "c --dry-run"; desc = "Check the draft and show which changes each issue will get"; }
+          { action = "c \"<message>\""; desc = "Commit all changes with your message, leaving drafts alone"; }
         ];
       }
       {
@@ -134,7 +136,7 @@ let
       {
         section = "Composite";
         items = [
-          { action = "sent <id...> <branch>"; desc = "pm c, sync onto <branch> (rebase, merge on conflict), then pm pf"; }
+          { action = "sent [\"<message>\"] <branch>"; desc = "pm c, sync onto <branch> (rebase, merge on conflict), then pm pf"; }
           { action = "get <branch>"; desc = "pm pl, sync onto <branch>, then pm pf"; }
           { action = "get-all"; desc = "pm pl once, then sync and pm pf against every branch on origin"; }
         ];
@@ -157,6 +159,33 @@ let
     ];
 
     topics = [
+      {
+        name = "c";
+        description = "Commit the issues in Commit.md in order, or supply a single message.";
+        usage = "pm c [--dry-run | --hunks <file>... | \"<message>\"]";
+        help = [
+          {
+            section = "Commit.md at the repository root";
+            items = [
+              { action = "#42 [FIX] Repair login"; desc = "Start each entry with one issue number and a title"; }
+              { action = "- Explain the change"; desc = "Optional message lines go under the title"; }
+              { action = "Files:"; desc = "List the files for this entry. A lone entry can omit this list to include all changes"; }
+              { action = "- src/login.py"; desc = "Include a whole file by its path from the repository root"; }
+              { action = "- src/shared.py @1,3"; desc = "Include changes 1 and 3 only. Another issue can take @2"; }
+              { action = "#43 [FEATURE] Add logout"; desc = "Start the next entry and give it its own Files: list"; }
+            ];
+          }
+          {
+            section = "Commands";
+            items = [
+              { action = "pm c --hunks src/shared.py"; desc = "Show numbers for separate edits in a tracked text file"; }
+              { action = "pm c --dry-run"; desc = "Check all entries and preview their files without changing anything"; }
+              { action = "pm c"; desc = "Commit in order. A failure leaves unfinished entries in the draft for retry"; }
+              { action = "pm c \"<message>\""; desc = "Commit all changes recursively with your own message and keep the draft"; }
+            ];
+          }
+        ];
+      }
       {
         name = "clone";
         description = "Make a project folder from a git URL, or a new one from a name.";
@@ -192,10 +221,11 @@ let
       }
     ];
 
-    runtimeInputs = [ pkgs.git pkgs.gnugrep pkgs.coreutils pkgs.tmux pkgs.gh ];
+    runtimeInputs = [ pkgs.git pkgs.gnugrep pkgs.coreutils pkgs.tmux pkgs.gh pkgs.python3 ];
 
     preamble = ''
       PERSEPHONE_PROJECTS_ROOT="${cfg.projectsRoot}"
+      PM_COMMIT_HELPER="${./pm_commit.py}"
       PM_PROJECT_SHELL=${if projectShell then "1" else "0"}
       PM_IN_SANDBOX=${if sandbox then "1" else "0"}
     '' + lib.optionalString (localShells != [ ]) ''

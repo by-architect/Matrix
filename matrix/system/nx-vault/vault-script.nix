@@ -1765,7 +1765,7 @@ def import_settings(text, apply=False):
             **dict.fromkeys(("playItem", "gitItem", "gitMailItem", "primary", "secondary",
                              "primaryItem", "secondaryItem", "musicBot", "smsObserver"), str)},
         "matrix-system-services": {
-            "feedGroups": dict, **dict.fromkeys(("card", "secondaryRoot", "gitUrl", "extraGitUrl",
+            "feedGroups": dict, **dict.fromkeys(("card", "secondaryRoot", "extraGitUrl",
                                                  "phoneUser", "notifyUrl"), str),
             **dict.fromkeys(("githubOwners", "repos", "follow", "lists", "assistantRooms",
                              "calendars", "roomIds"), list)},

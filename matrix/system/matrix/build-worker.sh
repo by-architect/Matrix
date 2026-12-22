@@ -56,10 +56,17 @@ fi
 
 # Git, Nix and the vault run as the login user. Only the system switch
 # needs root. Never pull or commit in the caller's working directory.
-cd -- "$repo"
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+remote=()
+if [[ -n ${MATRIX_BUILD_REPO:-} ]]; then
+  remote=("$MATRIX_BUILD_REPO" main)
+  if [[ ! -e $repo ]]; then
+    git clone --branch main -- "$MATRIX_BUILD_REPO" "$repo"
+  fi
+fi
+cd -- "$repo"
 if [[ ! -e .git || ! -f flake.nix ]]; then
   echo "No Matrix checkout in $repo." >&2
   exit 1
@@ -73,7 +80,7 @@ if [[ $(git branch --show-current) != main ]]; then
   exit 1
 fi
 echo "Pulling main in $repo"
-git -c submodule.recurse=false pull --ff-only
+git -c submodule.recurse=false pull --ff-only "${remote[@]}"
 if [[ $action == update ]]; then
   if ! git diff --quiet HEAD -- flake.lock; then
     echo "Save the existing changes to $repo/flake.lock before updating." >&2
@@ -86,7 +93,7 @@ if [[ $action == update ]]; then
     git commit --only -m "Update flake inputs" -- flake.lock
   fi
   # This also retries a push that failed after a previous update committed.
-  git push
+  git push "${remote[@]}"
 fi
 
 # The checkout's vault reader produces the format its modules expect.

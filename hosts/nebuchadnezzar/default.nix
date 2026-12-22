@@ -586,8 +586,10 @@ in
     # PATH) once a day.
     services.git-sync.repos = [
       {
-        name = "MatrixProject";
-        url = private.services.gitUrl;
+        name = "Matrix";
+        url = "https://github.com/by-architect/Matrix";
+        branch = "main";
+        fastForwardOnly = true;
         path = "${home}/Matrix";
         interval = "30min";
       }

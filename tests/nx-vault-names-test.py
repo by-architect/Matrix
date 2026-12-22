@@ -119,7 +119,7 @@ class VaultNames(unittest.TestCase):
                 "secondaryItem": "matrix-server-guest", "legacyNames": {"server-owner": "matrix-server-owner"},
                 "musicBot": "music", "smsObserver": "@bot"},
             "matrix-system-services": {
-                "card": "ABCD-1234", "secondaryRoot": "/mnt/sample", "gitUrl": "https://example.org/test",
+                "card": "ABCD-1234", "secondaryRoot": "/mnt/sample",
                 "extraGitUrl": "https://example.org/other", "githubOwners": ["example"], "repos": [],
                 "follow": [], "feedGroups": {}, "lists": [], "calendars": ["work"], "assistantRooms": [],
                 "roomIds": ["!sample"], "phoneUser": "test", "notifyUrl": "https://example.org/notify"},
@@ -173,6 +173,33 @@ class VaultNames(unittest.TestCase):
         self.ignore = None
         self.cli("import-settings", "--apply", stdin=self.settings())
         self.assertEqual(self.writes, ["fixture-0", "fixture-1", "fixture-2", "fixture-2"])
+
+    def test_matrix_checkout_uses_the_public_repo_with_or_without_a_legacy_url(self):
+        for legacy in ({}, {"gitUrl": "https://example.org/old"}):
+            services = {"extraGitUrl": "https://example.org/flutter", **legacy}
+            v.write_private(v.COPY_FILE, {"version": 3, "items": {
+                "matrix-login-mjolnir": {"user": "server"},
+                "matrix-login-nebuchadnezzar": {"user": "laptop"},
+                "matrix-system-services": {"settings": json.dumps(services)},
+            }})
+            expr = """
+              let
+                repos = name: user:
+                  let f = import (./hosts + "/${name}/default.nix");
+                      host = f (builtins.mapAttrs (_: _: {}) (builtins.functionArgs f));
+                      cfg = host.home-manager.users.${user};
+                      byName = builtins.listToAttrs (map (r: { inherit (r) name; value = r; }) cfg.services.git-sync.repos);
+                      repo = byName.Matrix;
+                  in assert repo.url == "https://github.com/by-architect/Matrix";
+                     assert repo.branch == "main" && repo.fastForwardOnly;
+                     assert cfg.home.homeDirectory == "/home/${user}";
+                     assert repo.path == "${cfg.home.homeDirectory}/Matrix";
+                     byName;
+              in assert (repos "mjolnir" "server").Matrix.interval == "30min";
+                 assert (repos "nebuchadnezzar" "laptop").Flutter.url == "https://example.org/flutter";
+                 "ok"
+            """
+            self.assertEqual(evaluate(expr, self.cache), "ok")
 
     def test_host_selectors_and_private_desktop_files(self):
         self.cli("import-settings", "--apply", stdin=self.settings())

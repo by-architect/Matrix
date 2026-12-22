@@ -3,6 +3,7 @@
 let
   pkgs = import nixpkgs { };
   inherit (pkgs) lib;
+  baseEnv = { HOME = "/sandbox"; SHELL = "/bin/bash"; XDG_CONFIG_HOME = "/sandbox/.config"; };
   base = import (nixpkgs + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
     specialArgs.pkgs-unstable = pkgs;
@@ -19,10 +20,16 @@ let
           dockerTools = prev.dockerTools // {
             streamLayeredImage = args:
               assert args.name != "localhost/matrix-shell-notes" || (
-                args.contents == [ final.dockerTools.binSh final.coreutils ]
-                && (args.config.Env or [ ]) == [ ]
-                && args.config.Cmd == [ "/bin/sh" ]
+                args.contents == [ final.dockerTools.binSh final.bashInteractive final.coreutils ]
+                && args.config.Env == [ "HOME=/sandbox" "SHELL=/bin/bash" "XDG_CONFIG_HOME=/sandbox/.config" ]
+                && args.config.Cmd == [ "/bin/bash" ]
+                && lib.hasInfix "sandbox:x:1001:1000:sandbox:/sandbox:/bin/bash" args.extraCommands
+                && !(lib.hasInfix "merge-codex" args.extraCommands)
                 && !(lib.hasInfix "sandbox/.config" args.extraCommands)
+              );
+              assert args.name != "localhost/matrix-shell-worker" || (
+                args.config.Cmd == [ "/bin/python3" "-m" "http.server" ]
+                && lib.elem "SHELL=/bin/sh" args.config.Env
               );
               assert args.name != "localhost/matrix-shell-editors" || (
                 lib.hasInfix "sandbox/.vimrc" args.extraCommands
@@ -35,12 +42,17 @@ let
                 && lib.hasInfix "sandbox/.config/glab-cli/config.yml" args.extraCommands
                 && !(lib.hasInfix "notmuch" args.extraCommands)
                 && lib.hasInfix "etc/codex/config.toml" args.extraCommands
+                && lib.hasInfix "etc/openshell/merge-codex" args.extraCommands
+                && lib.hasInfix "install -d -m700 sandbox/.codex" args.extraCommands
+                && lib.elem "CODEX_HOME=/sandbox/.codex" args.config.Env
                 && lib.elem (final.callPackage ../modules/home-manager/apps/codex/package.nix { }) args.contents
                 && lib.all (name: lib.hasInfix "etc/openshell/${name}" args.extraCommands) [ "gh" "glab" ]
                 && lib.elem final.dockerTools.caCertificates args.contents
                 && !(lib.hasInfix "sandbox/.config/nvim" args.extraCommands)
                 && lib.hasInfix "chown -R 1001:1000 sandbox" args.fakeRootCommands
               );
+              assert !(lib.elem args.name [ "localhost/matrix-shell-custom" "localhost/matrix-shell-shared" ])
+                || !(lib.hasInfix "merge-codex" args.extraCommands);
               prev.dockerTools.streamLayeredImage args;
           };
         }) ];
@@ -71,6 +83,7 @@ let
       packages = [ pkgs.python3 ];
       command = [ "/bin/python3" "-m" "http.server" ];
       environment.DATA = "/sandbox/data";
+      environment.SHELL = "/bin/sh";
       paths = [ { source = "~/My data"; target = "/sandbox/data"; } ];
       network = true;
       providers = [ "example" ];
@@ -91,6 +104,10 @@ let
   withTools = configure (laptop.services.openshell.shells ++ [
     { name = "editors"; packages = [ pkgs.vim pkgs.neovim ]; environment.EDITOR = "vim"; }
     { name = "github"; packages = [ pkgs.gh ]; providers = [ "matrix-github" "example" ]; }
+    { name = "custom"; packages = [ pkgs.codex ]; environment.CODEX_HOME = "/sandbox/custom"; }
+    { name = "shared"; packages = [ pkgs.codex ]; paths = [
+      { source = "~/other"; target = "/sandbox/.codex"; }
+    ]; }
     { name = "empty"; }
   ]);
   tools = lib.listToAttrs (map (shell: lib.nameValuePair shell.name shell) withTools.services.openshell.shells);
@@ -156,16 +173,17 @@ assert base.config.services.openshell.projectCredentials == { };
 assert errors withTools == [ ];
 assert lib.hasSuffix "-matrix-shell" withTools.services.openshell.package.outPath;
 assert builtins.attrNames withTools.services.openshell.projectCredentials == [ "matrix-github" "matrix-gitlab" ];
-assert tools.empty.providers == [ ] && tools.empty.environment == { };
-assert tools.editors.environment == { EDITOR = "vim"; VISUAL = "nvim"; };
+assert tools.empty.providers == [ ] && tools.empty.environment == baseEnv;
+assert tools.editors.environment == baseEnv // { EDITOR = "vim"; VISUAL = "nvim"; };
 assert tools.editors.providers == [ ];
 assert tools.github.providers == [ "matrix-github" "example" ];
-assert tools.github.environment == { GH_NO_UPDATE_NOTIFIER = "1"; };
+assert tools.github.environment == baseEnv // { GH_NO_UPDATE_NOTIFIER = "1"; };
 assert manager.providers == [ "matrix-github" "matrix-gitlab" "codex" ] && !manager.network;
 assert map lib.getName manager.packages == [ "git" "gh" "glab" "codex" "matrix-synapse-mail" ];
 assert lib.elem withTools.services.openshell.codexPackage manager.packages;
 assert lib.versionAtLeast withTools.services.openshell.codexPackage.version "0.179.0";
-assert manager.environment == {
+assert manager.environment == baseEnv // {
+  CODEX_HOME = "/sandbox/.codex";
   GH_NO_UPDATE_NOTIFIER = "1";
   GITLAB_HOST = "gitlab.com";
   GIT_CONFIG_SYSTEM = "/etc/gitconfig";
@@ -188,6 +206,8 @@ assert mailServer.services.agentTools.groups.chat.config.shellMail == {
 assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
 assert !(lib.hasInfix "/local/bin/matrix-shell" sandboxPm);
 assert lib.hasInfix "matrix-shell-editors:" toolUnits.matrix-openshell-shell-editors.preStart;
+assert lib.hasInfix "matrix-shell-custom:" toolUnits.matrix-openshell-shell-custom.preStart;
+assert lib.hasInfix "matrix-shell-shared:" toolUnits.matrix-openshell-shell-shared.preStart;
 assert lib.hasInfix "matrix-shell-project-manager:" toolUnits.matrix-openshell-shell-project-manager.preStart;
 assert toolUnits.matrix-openshell-shell-project-manager.serviceConfig.Restart == "on-failure";
 assert lib.hasInfix "Reader" git && lib.hasInfix "main" git && !(lib.hasInfix "private" git);
@@ -197,7 +217,7 @@ assert !(lib.hasInfix "delta" git) && lib.hasInfix "delta" (files.gitConfig true
 assert lib.hasInfix "mail_root=/sandbox/Mail" mail && lib.hasInfix "synchronize_flags=false" mail;
 assert lib.hasInfix "path=/sandbox/.local/" mail && lib.hasInfix "notmuch new --quiet" files.notmuchLauncher;
 assert errors configured == [ ];
-assert notes.packages == [ ] && notes.paths == [ ] && notes.environment == { };
+assert notes.packages == [ ] && notes.paths == [ ] && notes.environment == baseEnv;
 assert notes.command == [ ] && notes.providers == [ ] && !notes.network;
 assert worker.environment.DATA == "/sandbox/data" && worker.network;
 assert worker.paths == [ { source = "/home/owner/My data"; target = "/sandbox/data"; readOnly = true; } ];

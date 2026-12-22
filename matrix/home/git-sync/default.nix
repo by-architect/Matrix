@@ -181,6 +181,13 @@ let
           exit 0
         fi
 
+        ${lib.optionalString (repo.fastForwardOnly && repo.branch != "") ''
+        if [ "$(git branch --show-current)" != ${lib.escapeShellArg repo.branch} ]; then
+          log warn "skipped: the configured branch is not checked out"
+          exit 0
+        fi
+        ''}
+
         # Committed before pulling, not after: pulling into a dirty tree is
         # what turns an ordinary fast-forward into a conflict, so whatever
         # this repo has sitting uncommitted is folded in first, and the pull
@@ -202,7 +209,16 @@ let
         fi
         ''}
 
-        ${lib.optionalString repo.autoPull ''
+        ${lib.optionalString (repo.autoPull && repo.fastForwardOnly) ''
+        # A managed checkout can still have the previous repository as its
+        # upstream. Never rebase its local history onto the new repository.
+        if ! PULL_OUT="$(git -c submodule.recurse=false pull --ff-only ${lib.optionalString (repo.branch != "") (lib.escapeShellArgs [ repo.url repo.branch ])} 2>&1)"; then
+          log fail "pull failed: $(git_said "$PULL_OUT")"
+          exit 1
+        fi
+        ''}
+
+        ${lib.optionalString (repo.autoPull && !repo.fastForwardOnly) ''
         # --autostash covers whatever autoCommit above didn't (untracked
         # files it added but a commit that then failed, or autoCommit simply
         # being off) — same reasoning, just as rebase's own safety net rather
@@ -309,8 +325,16 @@ in
             type = lib.types.bool;
             default = true;
             description = ''
-              `git pull --rebase --autostash` on every run. Aborts and logs
-              rather than leaving the repo mid-conflict on the tree.
+              Pull on every run. By default use `git pull --rebase --autostash`
+              and abort the rebase on conflicts.
+            '';
+          };
+          fastForwardOnly = lib.mkOption {
+            type = lib.types.bool;
+            default = false;
+            description = ''
+              Only fast-forward on pull. With a branch set, pull that branch
+              directly from url and skip runs on other branches.
             '';
           };
           autoCommit = lib.mkOption {
