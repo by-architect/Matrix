@@ -46,6 +46,8 @@
 #      Security logs have their own history even when `all` is busy.
 #   9. `matrix-bridge-test` shows what the newest records would become,
 #      posting nothing, to try the rules.
+#  10. Public advisories go to a separate Security room. Only NixOS
+#      releases and this fleet's actual update starts belong in Matrix.
 #
 # Use it:      import it in a host: imports = [ …/modules/server/synapse/matrix.nix ];
 #              (it brings Synapse and the matrix command with it)
@@ -68,12 +70,14 @@ let
     mkdir -p $out
     cp ${import ./matrix-bridge-script.nix { inherit pkgs; }} $out/bridge.py
     cp ${import ./matrix-client-lib.nix { inherit pkgs; }} $out/matrix_client.py
+    cp ${./security_news.py} $out/security_news.py
   '';
 
   bridgeConfig = pkgs.writeText "matrix-bridge.json" (builtins.toJSON {
     statePath = "${statePath}/state.db";
     homeserver = "http://127.0.0.1:${toString config.services.synapse.port}";
     matrix = "${cfg.matrixPackage}/bin/matrix";
+    nixosRelease = config.system.nixos.release;
     inherit password hostName;
     inherit (cfg) login displayName roomName exclude skip rules newDeviceHosts repeatHours
       digestMinutes digestStatuses busyAfter quietLimit digestLines fileSummaryMinutes
@@ -315,6 +319,7 @@ in
       type = lib.types.listOf ruleType;
       default = [
         # ── security alerts: at once, every time ─────────────────────────
+        { match = { service = "matrix"; command = "security-update"; status = "started"; }; urgent = true; }
         # A machine started: security-manager's boot watcher on the PCs,
         # boot-watch on the phone.
         { match = { command = "boot"; status = "started"; }; urgent = true; }

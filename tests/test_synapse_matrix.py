@@ -67,7 +67,7 @@ def pin(tries):
 
 class MatrixRoom(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.cfg = dict(DEFAULTS, hostName="mjolnir", owners=["@owner:test"])
+        self.cfg = dict(DEFAULTS, hostName="mjolnir", owners=["@owner:test"], nixosRelease="26.05")
         self.state = room.State(":memory:")
         self.addCleanup(self.state.db.close)
         self.state.set("room_id", "!alerts:test")
@@ -77,6 +77,136 @@ class MatrixRoom(unittest.IsolatedAsyncioTestCase):
         response.json = AsyncMock(return_value={"event_id": "$event"})
         self.bot = room.Bot(self.session, "https://example.invalid", "@matrix:test", None)
         self.bridge = room.Bridge(self.cfg, self.state, self.bot)
+        self.news = room.SecurityNews(self.bridge)
+
+    async def test_stable_release_warns_in_matrix_once_even_if_already_released(self):
+        def rss(*titles):
+            items = "".join(f"<item><title>{title}</title></item>" for title in titles)
+            return f"<rss><channel>{items}</channel></rss>"
+
+        await self.news.releases(rss("NixOS 26.05 released", "NixOS 26.11 beta", "Nix 27.05 released"))
+        self.session.put.assert_not_called()
+        stable = rss("NixOS 26.11 released", "NixOS 26.05 released", "NixOS 27.05 release candidate")
+        await self.news.releases(stable)
+        await room.SecurityNews(self.bridge).releases(stable)
+        self.session.put.assert_called_once()
+        call = self.session.put.call_args
+        self.assertIn("rooms/%21alerts%3Atest/", call.args[0])
+        notice = call.kwargs["json"]
+        for word in ["26.11", "26.05", "manual", "https://nixos.org/blog/announcements/2026/nixos-2611/"]:
+            self.assertIn(word, notice["body"])
+        self.assertEqual(notice["m.mentions"]["user_ids"], self.cfg["owners"])
+        await self.news.releases(rss("NixOS 27.05 released"))
+        self.assertEqual(self.session.put.call_count, 2)
+
+    async def test_general_advisories_are_one_line_in_a_separate_private_room(self):
+        self.bot._request = AsyncMock(return_value={"room_id": "!news:test"})
+        old = dict(ghsa_id="GHSA-aaaa-bbbb-cccc", cve_id="CVE-2025-1111", summary="Old",
+                   type="reviewed", severity="high", published_at="2025-01-01T00:00:00Z")
+        new = dict(old, ghsa_id="GHSA-dddd-eeee-ffff", cve_id="CVE-2026-2222",
+                   published_at="2026-01-01T00:00:00Z", html_url="https://untrusted.invalid",
+                   summary="Browser <bug>\ncan leak files. https://untrusted.invalid " + "text " * 80)
+        high = json.dumps([old, new, dict(new, withdrawn_at="2026-01-02", cve_id="CVE-2026-3333"),
+                           dict(new, severity="low", cve_id="CVE-2026-4444")])
+        await self.news.news("high", high)
+        restarted = room.SecurityNews(self.bridge)
+        await restarted.news("high", high)
+        self.bot._request.assert_awaited_once()
+        request = self.bot._request.await_args
+        self.assertEqual(request.args, ("POST", "createRoom"))
+        create = request.kwargs["json_body"]
+        self.assertEqual((create["name"], create["preset"], create["invite"]),
+                         ("Security", "private_chat", self.cfg["owners"]))
+        self.assertEqual(self.state.get("room_id"), "!alerts:test")
+        self.session.put.assert_called_once()
+        call = self.session.put.call_args
+        self.assertIn("rooms/%21news%3Atest/", call.args[0])
+        message = call.kwargs["json"]
+        self.assertEqual(len(message["body"].splitlines()), 1)
+        self.assertLess(len(message["body"]), 320)
+        self.assertIn("Browser &lt;bug&gt; can leak", message["formatted_body"])
+        self.assertNotIn("untrusted", str(message))
+        self.assertIn("High · CVE-2026-2222", message["body"])
+        self.assertIn("https://github.com/advisories/GHSA-dddd-eeee-ffff", message["body"])
+        critical = dict(new, ghsa_id="GHSA-1111-2222-3333", severity="critical", cve_id=None)
+        await restarted.news("critical", json.dumps([critical]))
+        self.assertIn("Critical · GHSA-1111-2222-3333", self.session.put.call_args.kwargs["json"]["body"])
+        await restarted.news("critical", json.dumps([dict(critical, cve_id="CVE-2026-5555")]))
+        self.assertEqual(self.session.put.call_count, 2)
+
+    async def test_known_attacks_only_send_new_reports_and_retry_failed_delivery(self):
+        self.state.set("security_room_id", "!news:test")
+        first = dict(cveID="CVE-2025-1111", shortDescription="An attack.", dateAdded="2025-01-01")
+        second = dict(first, cveID="CVE-2026-2222", dateAdded="2026-01-01",
+                      shortDescription="Example contains a permissions vulnerability in the viewer "
+                                       "that could allow a local user to read private files due to a bug.")
+        catalog = json.dumps(dict(count=2, vulnerabilities=[second, first]))
+        self.bot.post = AsyncMock(side_effect=[RuntimeError("offline"), "ok", "ok"])
+        with self.assertRaises(RuntimeError):
+            await self.news.news("attacks", catalog)
+        await room.SecurityNews(self.bridge).news("attacks", catalog)
+        await self.news.news("attacks", catalog)
+        self.assertEqual(self.bot.post.await_count, 2)
+        args = self.bot.post.await_args.args
+        self.assertEqual(args[0], "!news:test")
+        self.assertIn("A flaw in Example could allow a local user to read private files.", args[1])
+        self.assertIn("https://www.cve.org/CVERecord?id=CVE-2026-2222", args[1])
+        self.assertEqual(args[-1], self.cfg["owners"])
+        third = dict(first, cveID="CVE-2026-3333", dateAdded=second["dateAdded"])
+        await self.news.news("attacks", json.dumps(dict(count=3, vulnerabilities=[third, second, first])))
+        self.assertEqual(self.bot.post.await_count, 3)
+        self.assertIn("CVE-2026-3333", self.bot.post.await_args.args[1])
+
+    async def test_update_reader_limits_public_host_to_its_own_start_and_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            targets = dict(osiris=dict(system="nixos", ip="public", port=22, user="test"),
+                           nebuchadnezzar=dict(system="nixos", ip="laptop", port=22, user="test"),
+                           logos=dict(system="android", ip="phone", port=22, user="test"),
+                           other=dict(system="nix", ip="other", port=22, user="test"))
+            (folder / "targets").write_text(json.dumps(targets))
+            (folder / "empty").write_text("[]")
+            event = dict(__REALTIME_TIMESTAMP=str(int(time.time()) * 1000000),
+                         MATRIX_HOST="forged", MATRIX_SERVICE="matrix", MATRIX_COMMAND="security-update",
+                         MATRIX_STATUS="started", MATRIX_NAME="curl, openssl", MATRIX_LOG="unrelated")
+            (folder / "journal").write_text("".join(json.dumps(e) + "\n" for e in [
+                event, dict(event, MATRIX_COMMAND="password"), dict(event, MATRIX_STATUS="success"),
+                dict(event, MATRIX_NAME="bad\nname")]))
+            for tool, body in {
+                "ssh": 'echo "$*" >> connections\n[[ "$*" == *"StrictHostKeyChecking=yes"* ]]\nexec bash -c "${!#}"',
+                "journalctl": '[[ "$*" == *"-t matrix-security-update-start"* ]]\ncat journal',
+            }.items():
+                path = folder / tool
+                path.write_text("#!/usr/bin/env bash\nset -eu\n" + body)
+                path.chmod(0o755)
+            env = dict(os.environ, PATH=directory + os.pathsep + os.environ["PATH"], CURRENT_HOST="mjolnir",
+                       HOSTS_JSON="empty", DEVICES_JSON="empty", LOG_PATHS_JSON="empty", BUILD_TARGETS="targets")
+            output = subprocess.check_output(
+                ["bash", "-c", "set -euo pipefail\n" + LOG + "\ncmd_log security-update --json --no-pager"],
+                cwd=folder, env=env, text=True, timeout=5)
+            calls = (folder / "connections").read_text()
+            self.assertNotIn("test@phone", calls)
+            self.assertNotIn("test@other", calls)
+        events = list(map(json.loads, output.splitlines()))
+        self.assertCountEqual([e["host"] for e in events], ["mjolnir", "nebuchadnezzar", "osiris"])
+        self.cfg.update(busyAfter=1, quietLimit=0)
+        for event in events:
+            self.assertIsNone(event.get("log"))
+            self.bridge.ingest(event)
+            self.bridge.ingest(event)
+        self.assertEqual(self.bridge.queue.qsize(), 3)
+        sender = asyncio.create_task(self.bridge.sender())
+        try:
+            await asyncio.wait_for(self.wait_until_sent(), timeout=1)
+        finally:
+            sender.cancel()
+            await asyncio.gather(sender, return_exceptions=True)
+        for event, call in zip(events, self.session.put.call_args_list, strict=True):
+            self.assertIn("rooms/%21alerts%3Atest/", call.args[0])
+            message = call.kwargs["json"]
+            self.assertIn(event["host"], message["body"])
+            self.assertIn("Starting security update for curl, openssl", message["body"])
+            self.assertEqual(message["m.mentions"]["user_ids"], self.cfg["owners"])
 
     def test_network_scans_links_and_routine_sessions_never_reach_the_room(self):
         self.cfg["postErrors"] = True

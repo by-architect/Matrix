@@ -71,6 +71,7 @@ import aiohttp
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from matrix_client import Matrix  # noqa: E402
+from security_news import SecurityNews  # noqa: E402
 
 log = logging.getLogger("matrix-bridge")
 
@@ -78,7 +79,7 @@ log = logging.getLogger("matrix-bridge")
 # repo writes, so of these only all, system and login (journald's own) are
 # followed; the others would bring the same records a second time. Every
 # other kind is a file, followed by its name.
-JOURNAL_KINDS = {"all", "sync", "file", "build", "boot", "network-device", "password",
+JOURNAL_KINDS = {"all", "sync", "file", "build", "security-update", "boot", "network-device", "password",
                  "access", "storage", "logger", "system", "login"}
 
 # The security kinds, followed on their own as well. `all` brings their
@@ -87,7 +88,7 @@ JOURNAL_KINDS = {"all", "sync", "file", "build", "boot", "network-device", "pass
 # security kind's reaches back weeks, so a laptop started with no network
 # still has its start and its wrong passwords posted when it comes back. They
 # are also where a phone's starts and wrong PINs are (its files).
-SECURITY = ["boot", "password", "access"]
+SECURITY = ["boot", "password", "access", "security-update"]
 ALWAYS = ["all", "system", "login"] + SECURITY
 
 # The record, as `matrix log --json` prints it. epoch is left out of what
@@ -327,11 +328,14 @@ def moment(record, field):
 
 
 def short_message(record, now):
-    """The Short of an SSH login or a machine going up or down; None for
-    every other record (and for the rest of an SSH session)."""
+    """A login, a power event or the start of a security update."""
     host = text(record.get("host")) or "?"
     service, command, status = (text(record.get("service")), text(record.get("command")),
                                 text(record.get("status")))
+    if (service, command, status) == ("matrix", "security-update", "started"):
+        packages = text(record.get("name"))
+        when = clock(record_epoch(record), now)
+        return Short(f"{host} · {when} · Starting security update for {packages}", STATUS["started"])
     if service == "systemd":
         said = text(record.get("log"))
         for pattern, ok in ((SSH_ACCEPTED, True), (SSH_FAILED, False)):
@@ -1463,7 +1467,8 @@ async def serve(cfg):
                     + bridge.describe() + " What happened before now is not posted.")
             await bridge.post(note, esc(note), False)
             state.set("announced", "1")
-        await asyncio.gather(bridge.sender(), bridge.flusher(), bridge.summarizer(), watcher.run())
+        await asyncio.gather(bridge.sender(), bridge.flusher(), bridge.summarizer(), watcher.run(),
+                             SecurityNews(bridge).run())
 
 
 async def dry_run(cfg, limit):

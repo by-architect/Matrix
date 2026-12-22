@@ -135,12 +135,13 @@ For Android, `matrix build logos` and `matrix build samsung` run Nixup in the ba
 
 #### Automatic security updates
 
-On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. New hosts default to off. Each host needs working vault access and permission to push to `main` without a prompt.
+All three NixOS hosts (mjolnir, nebuchadnezzar and osiris) enable automatic security updates. The Matrix module also enables them by default on new NixOS hosts. The main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. Each host needs working vault access and permission to push to `main` without a prompt.
 
 | To check | Run on the host |
 | --- | --- |
 | Next scheduled check | `systemctl --user list-timers matrix-security-update.timer` |
 | Last scheduled run | `journalctl --user -u matrix-security-update.service -n 80` |
+| Which hosts started installing security fixes and for which packages | `matrix log security-update` |
 | Check now or follow a running job | `matrix security-update` |
 
 The three most recent checks have their own `~/.local/state/matrix/builds/security-*.log` files. During an automatic update, `matrix build` and `matrix update` both follow that same log. Run the original command again after the job finishes if you still need it.
@@ -148,9 +149,11 @@ The three most recent checks have their own `~/.local/state/matrix/builds/securi
 1. Matrix checks the packages and dependencies reachable from `/run/current-system`. Matching happens locally. The first scan downloads several years of vulnerability data. Old generations, standalone user profiles, Android apps and packages inside containers are outside this check.
 2. When it finds a match, Matrix pulls `main` in `~/Matrix` and tries `nix flake update nixpkgs nixpkgs-unstable` in a temporary copy. It stops on local edits, unpublished commits or changes to other inputs. It skips revisions already running and avoids rebuilding a rejected candidate while the inputs and findings stay the same.
 3. Matrix refreshes the vault, builds the proposed system and checks it again. At least one affected package must change and lose a reported problem. A new package and vulnerability match blocks the update. A failed scan or build stops the job.
-4. Matrix commits and pushes only the tested `flake.lock` change, pulls it into `~/Matrix` and switches the local system. A failed push or a different revision on `main` stops the switch. If another host has already published the fix, Matrix can apply it without another commit.
+4. Matrix commits and pushes only the tested `flake.lock` change, pulls it into `~/Matrix` and switches the local system. A failed push or a different revision on `main` stops the switch. If another host has already published the fix, Matrix can apply it without another commit. Just before the switch, the **Matrix** room gets the host and the names of the packages whose security reports cleared. The message announces the start. The build log shows whether the switch succeeded.
 
-**Scope.** Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart. The timer stays on the release in `flake.nix`. [NixOS 26.05 support ends in December 2026](https://nixos.org/blog/announcements/2026/nixos-2605/), so the release needs a separate upgrade.
+Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart.
+
+**NixOS release upgrades are manual.** The security job compares the Nixpkgs branches in the checkout with the running system's lock file before updating. It also checks the release in both systems' `etc/os-release` before approving a switch. It leaves `flake.nix` alone. [NixOS 26.11 is available and 26.05 stops receiving security updates after December 31, 2026](https://nixos.org/blog/announcements/2026/nixos-2611/).
 
 #### Which security source is fastest?
 
@@ -163,7 +166,9 @@ Publishers can announce a fix first through their own advisories. Among the publ
 | [Nixpkgs security tracker](https://tracker.security.nixos.org/api/docs/) | The [tracker imports daily](https://github.com/NixOS/nix-security-tracker/blob/main/nix/configuration.nix). Its package and branch assessments help investigate uncertain matches. A report can have an unknown status for a release. |
 | [Nixpkgs advisories](https://github.com/NixOS/nixpkgs/security/advisories) and [OSV](https://osv-vulnerabilities.storage.googleapis.com/ecosystems.txt) | Nixpkgs advisories cover project-specific issues, including configuration problems. OSV lists many language ecosystems and lacks a Nixpkgs ecosystem. Neither provides a complete inventory check. |
 
-For example, on December 18, 2026, [the CVE record](https://cveawg.mitre.org/api/cve/CVE-2026-155683) appeared at 14:56 UTC, [the national database entry](https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2026-155683) at 15:18 UTC and [the Nixpkgs issue](https://tracker.security.nixos.org/api/v1/issues/NIXPKGS-2026-4086) on December 20. Timing varies. Package names can overlap, patches can be backported and some reports lack version data. A clean scan cannot guarantee that every problem is fixed.
+For example, on December 18, 2026, [the CVE record](https://cveawg.mitre.org/api/cve/CVE-2026-155683) appeared at 14:56 UTC, [the national database entry](https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2026-155683) at 15:18 UTC and [the Nixpkgs issue](https://tracker.security.nixos.org/api/v1/issues/NIXPKGS-2026-4086) on December 20.
+
+For a Node.js issue on December 17, 2026, [the CVE record](https://cveawg.mitre.org/api/cve/CVE-2026-143945) appeared at 18:44 UTC, [the national database entry](https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2026-143945) at 19:18 and [GitHub's advisory](https://api.github.com/advisories/GHSA-x786-6gw9-p85p) at 21:34. GitHub marked it reviewed the following day. Timing varies. Package names can overlap, patches can be backported and some reports lack version data. A clean scan cannot guarantee that every problem is fixed.
 
 </details>
 
@@ -584,9 +589,22 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 
 The [Matrix room bridge](modules/server/synapse/matrix.nix) on `mjolnir` alerts the room owners about wrong PINs and passwords, failed SSH logins and suspicious access. Each failure goes ahead of queued routine messages, even when several attempts come from the same address. Logos checks for failed unlocks once a second.
 
+The bridge also mentions the owners when a NixOS host starts applying security fixes. It reads the update event over the same SSH connection settings as a remote build. The host key must be known. This includes public build targets such as osiris for that event alone. No host needs the bot's password to report an update.
+
+The bridge checks [official NixOS announcements](https://nixos.org/blog/announcements-rss.xml) and warns the owners once per newer stable release, including one already available when it starts. It compares the announcement with the release running on `mjolnir`. The notice links to the announcement and makes no changes to any host.
+
 Each log reconnects independently and reads recent entries again to catch failures that happened offline. The bridge remembers which entries it has posted. Delivery still depends on a working connection to the device and to Synapse.
 
 Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
+
+#### Security
+
+On startup the [bridge](modules/server/synapse/security_news.py) creates the private **Security** room once and invites the same owners as **Matrix**. It checks for general security news every ten minutes. Each message has a short description and a link to the advisory. The feed runs independently of host scans and sends no package lists to the news sites.
+
+- [GitHub's reviewed advisories](https://docs.github.com/en/rest/security-advisories/global-advisories#list-global-security-advisories) supply high and critical reports. The bridge checks the latest 100 publications at each level, so a long interruption can leave gaps.
+- [CISA's catalog of known attacks](https://github.com/cisagov/kev-data) covers issues confirmed to be in use by attackers, at any severity. Its official mirror normally updates within minutes of the catalog. These messages mention the owners, including when an earlier advisory later becomes a confirmed attack.
+
+The first check posts at most the newest item from each list. Later checks remember delivered items across restarts. Host updates and release warnings stay in **Matrix**. Check `journalctl -u matrix-server-synapse-matrix.service` on mjolnir for feed errors.
 
 #### GitHub
 

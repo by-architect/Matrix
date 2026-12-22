@@ -84,7 +84,7 @@
   # with a file behind it. Deduplicated, because a name may be declared in
   # logPaths AND written by a logger target — that is the normal case, not a
   # mistake, and it must not show up twice in --help or the health check.
-  LOG_KINDS_JOURNAL="all sync file build boot network-device password access storage logger system login"
+  LOG_KINDS_JOURNAL="all sync file build security-update boot network-device password access storage logger system login"
 
   log_kinds_all() {
     local seen=" " kind
@@ -102,7 +102,7 @@
   # that logs with log_output --journal --tag belongs here.
   LOG_TAGS_ALL="matrix-sync-backup-manager matrix-syncthing matrix-fct matrix-logger
     matrix-security-manager-build matrix-security-manager-boot matrix-security-manager-network-device
-    matrix-security-manager-password matrix-security-manager-access
+    matrix-security-manager-password matrix-security-manager-access matrix-security-update-start
     matrix-openvpn matrix-tor matrix-git-sync matrix-storage-manager matrix-storage-manager-music-room
     matrix-ssh-link matrix-inotify matrix-vdirsyncer-sync
     matrix-snapcast-source matrix-storage-watch matrix-drive-remount matrix-voice"
@@ -130,6 +130,7 @@
       sync) printf -- '-t matrix-sync-backup-manager -t matrix-syncthing' ;;
       file) printf -- '-t matrix-fct' ;;
       logger) printf -- '-t matrix-logger' ;;
+      security-update) printf -- '--all -t matrix-security-update-start' ;;
       build | boot | network-device | password | access) printf -- '-t matrix-security-manager-%s' "$1" ;;
       storage) printf -- '-t matrix-storage-watch' ;;
 
@@ -164,9 +165,12 @@
   #
   # Files hold records already, and journald's own kinds have no fields of
   # ours to require.
-  log_kind_structured() {
-    case "$1" in system | login) return 1 ;; esac
-    [ -z "$(log_path_for "$1" "$2")" ]
+  log_structure() {
+    case "$1" in
+      security-update) printf 'update:%s' "$2" ;;
+      system | login) printf 0 ;;
+      *) if [ -n "$(log_path_for "$1" "$2")" ]; then printf 0; else printf 1; fi ;;
+    esac
   }
 
   # --- one renderer ---------------------------------------------------------
@@ -284,7 +288,17 @@
     | if $rest == "" then $head else $head + "\u001e    " + $rest end;
 
   try (
-    fromjson as $raw
+    fromjson
+    # Public build targets may only report their own update starts. Take
+    # the host from the connection and discard all unrelated log fields.
+    | if ($structured | startswith("update:")) then
+        select(.MATRIX_SERVICE == "matrix" and .MATRIX_COMMAND == "security-update"
+          and .MATRIX_STATUS == "started" and (.__REALTIME_TIMESTAMP | tonumber) > 0
+          and (.MATRIX_NAME | type == "string" and length <= 12000
+               and test("^[a-zA-Z0-9+._?=-]+(, [a-zA-Z0-9+._?=-]+)*$")))
+        | {__REALTIME_TIMESTAMP, MATRIX_SERVICE, MATRIX_COMMAND, MATRIX_STATUS, MATRIX_NAME,
+           MATRIX_HOST: ($structured | ltrimstr("update:"))}
+      else . end as $raw
     | select(($raw | type) == "object")
     | select($structured != "1" or $raw.MATRIX_SERVICE != null or $raw.service != null)
     | ($raw | key) as $k
@@ -418,8 +432,9 @@
   # substitution or in the background anyway.
   log_stream() (
     host="$1" ip="$2" port="$3" user="$4" kind="$5" how="$6" cap="$7" mode="$8" outcomes="''${9:-0}"
-    structured=0
-    log_kind_structured "$kind" "$host" && structured=1
+    structured="$(log_structure "$kind" "$host")"
+    strict=()
+    if [ "$kind" = security-update ]; then strict=(-o StrictHostKeyChecking=yes); fi
     follow=0
     [ "$how" = follow ] && follow=1
     script="$(log_source_script "$kind" "$host" "$how" "$cap")"
@@ -428,7 +443,7 @@
     if [ "$host" = "$CURRENT_HOST" ]; then
       bash -c "$script" 2>/dev/null | log_jq "$mode" "$structured" "$outcomes" "$follow"
     else
-      ssh "''${SSH_OPTS[@]}" -o ServerAliveInterval=15 -p "$port" "$user@$ip" "bash -c '$script'" 2>/dev/null \
+      ssh "''${strict[@]}" "''${SSH_OPTS[@]}" -o ServerAliveInterval=15 -p "$port" "$user@$ip" "bash -c '$script'" 2>/dev/null \
         | log_jq "$mode" "$structured" "$outcomes" "$follow"
       # 255 is ssh's own failure: the host did not answer. A history that
       # silently lacked a machine would read as "nothing happened there".
@@ -486,7 +501,24 @@
 
   log_sources() {
     local host ip port user kind
+    local -a ordinary=()
     LOG_S_HOST=() LOG_S_IP=() LOG_S_PORT=() LOG_S_USER=() LOG_S_KIND=()
+    # Only this tag follows the build access list. A public server like
+    # osiris stays outside every other log and monitoring list.
+    for kind in "$@"; do
+      if [ "$kind" != security-update ]; then
+        ordinary+=("$kind")
+        continue
+      fi
+      LOG_S_HOST+=("$CURRENT_HOST") LOG_S_IP+=("") LOG_S_PORT+=("") LOG_S_USER+=("") LOG_S_KIND+=("$kind")
+      while IFS=$'\t' read -r host ip port user; do
+        LOG_S_HOST+=("$host") LOG_S_IP+=("$ip") LOG_S_PORT+=("$port")
+        LOG_S_USER+=("$user") LOG_S_KIND+=("$kind")
+      done < <(jq -r 'to_entries[] | select(.value.system == "nixos")
+        | [.key, .value.ip, .value.port, .value.user] | @tsv' "$BUILD_TARGETS")
+    done
+    set -- "''${ordinary[@]}"
+    [ "$#" -gt 0 ] || return 0
     while IFS=$'\t' read -r host ip port user; do
       for kind in "$@"; do
         log_host_has "$kind" "$host" || continue
@@ -620,8 +652,8 @@
     trap 'exit 0' INT TERM
 
     for i in "''${!LOG_S_HOST[@]}"; do
-      local host="''${LOG_S_HOST[$i]}" kind="''${LOG_S_KIND[$i]}" structured=0
-      log_kind_structured "$kind" "$host" && structured=1
+      local host="''${LOG_S_HOST[$i]}" kind="''${LOG_S_KIND[$i]}" structured
+      structured="$(log_structure "$kind" "$host")"
       if [ "$how" = replay ]; then
         # Retry security logs promptly without making every file on an
         # offline machine open another SSH connection every two seconds.
@@ -640,6 +672,8 @@
         # file-backed kind names its path, so a quiet screen says which file
         # it is waiting on.
         source="$9"; structured="''${10}"; retry="''${11}"
+        check=accept-new
+        if [[ $structured == update:* ]]; then check=yes; fi
         keepalive=(-o ServerAliveInterval=15)
         if [ "$retry" != 0 ]; then
           keepalive=(-o ServerAliveInterval=5 -o ServerAliveCountMax=2)
@@ -654,7 +688,7 @@
             bash -c "$script"
             return
           fi
-          if [ "$retry" = 0 ] && ! ssh -n -o ConnectTimeout=2 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+          if [ "$retry" = 0 ] && ! ssh -n -o ConnectTimeout=2 -o BatchMode=yes -o StrictHostKeyChecking="$check" \
                 -p "$port" "$user@$ip" true 2>/dev/null; then
             printf "%s[%s]%s %sunreachable, not watching%s\n" \
               "$C_ACCENT" "$host" "$C_RESET" "$C_ERROR" "$C_RESET" >&2
@@ -662,7 +696,7 @@
           fi
           [ "$fmt" = json ] || printf "%s[%s]%s %swatching %s via ssh...%s\n" \
             "$C_ACCENT" "$host" "$C_RESET" "$C_DIM" "$source" "$C_RESET" >&2
-          ssh -n -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+          ssh -n -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking="$check" \
             "''${keepalive[@]}" -p "$port" "$user@$ip" \
             "bash -c '"'"'$script'"'"'" 2>/dev/null
         }

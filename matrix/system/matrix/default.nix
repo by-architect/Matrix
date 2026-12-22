@@ -449,6 +449,7 @@ let
     { action = "sync"; desc = "sync-backup-manager runs and restores, and Syncthing events"; }
     { action = "file"; desc = "cp/mv/rm/curl/wget/scp/git clone, from the fct wrappers and shims, and the file picker's copies and moves"; }
     { action = "build"; desc = "NixOS generation changes"; }
+    { action = "security-update"; desc = "Security updates starting on reachable NixOS hosts and the packages being fixed"; }
     { action = "boot"; desc = "Each start and wake from sleep, and how each boot ended"; }
     { action = "network-device"; desc = "Local-network scan results"; }
     { action = "password"; desc = "Wrong passwords typed: lock screen, sudo, su, polkit, login screen, SSH"; }
@@ -940,7 +941,7 @@ in
 
     securityUpdates.enable = lib.mkOption {
       type = lib.types.bool;
-      default = false;
+      default = true;
       description = "Run automatic security updates as the main user.";
     };
 

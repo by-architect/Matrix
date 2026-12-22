@@ -108,6 +108,20 @@ elif [[ $action == security-update ]]; then
     echo "The local main has unpublished commits. Skipping automatic updates." >&2
     exit 1
   fi
+  # main may already have moved to a new release on another host. Only
+  # refresh the same two inputs the running system was built from.
+  if ! jq -es '
+    def sources:
+      .nodes[.root].inputs as $inputs
+      | select($inputs.nixpkgs == "nixpkgs" and $inputs["nixpkgs-unstable"] == "nixpkgs-unstable")
+      | [.nodes.nixpkgs.original, .nodes["nixpkgs-unstable"].original];
+    map(sources) | length == 2 and .[0] == .[1]
+      and (.[0][0].ref | test("^nixos-[0-9]{2}[.](05|11)$"))
+      and .[0][1].ref == "nixos-unstable"
+  ' "$MATRIX_RUNNING_LOCK" flake.lock >/dev/null; then
+    echo "The Nixpkgs sources changed. NixOS release upgrades are manual." >&2
+    exit 1
+  fi
   push_url="${MATRIX_BUILD_REPO:-}"
   if [[ -z $push_url ]]; then
     upstream="$(git config --get branch.main.remote)"
@@ -162,7 +176,7 @@ if [[ $action == security-update ]]; then
   pmc limited nix build --impure --no-update-lock-file --out-link "$trial/system" \
     "$PWD#nixosConfigurations.$host.config.system.build.toplevel"
   pmc limited "$MATRIX_SECURITY_CHECK" verify "$trial"
-  if [[ ! -e $trial/approved ]]; then
+  if [[ ! -s $trial/approved ]]; then
     printf '%s\n' "$key" > "$previous"
     exit 0
   fi
@@ -184,6 +198,20 @@ if [[ $action == security-update ]]; then
     echo "Main changed during the security check. Will retry with the new revision." >&2
     exit 1
   fi
+
+  # Announce the actual switch, including an already published fix. Scans,
+  # trial builds and failed pushes must never look like an update starting.
+  names="$(<"$trial/approved")"
+  echo "Starting security update on $host for $names"
+  logger --journald <<EOF || echo "Could not log the security update to the journal." >&2
+SYSLOG_IDENTIFIER=matrix-security-update-start
+MESSAGE=Starting security update for $names
+MATRIX_HOST=$host
+MATRIX_SERVICE=matrix
+MATRIX_COMMAND=security-update
+MATRIX_STATUS=started
+MATRIX_NAME=$names
+EOF
 fi
 if [[ -n $phone ]]; then
   pmc limited nix run "$repo#nixup-rebuild" -- switch --flake "$repo#$host" --target-host "$phone"

@@ -163,11 +163,24 @@ def scan(work):
     (work / "ranges.json").write_text(json.dumps(early))
 
 
+def release(system):
+    # Read the actual system output. system.stateVersion can stay unchanged
+    # for the lifetime of a machine, including across release upgrades.
+    for line in (system / "etc/os-release").read_text().splitlines():
+        if line.startswith("VERSION_ID="):
+            value = line.partition("=")[2].strip('"')
+            if re.fullmatch(r"[0-9]{2}\.(05|11)", value):
+                return value
+    raise ValueError("cannot identify the stable NixOS release")
+
+
 def verify(work):
     before = json.loads((work / "findings.json").read_text())
     if CURRENT.resolve(strict=True) != Path(before["system"]):
         raise ValueError("running system changed during the check")
     system = (work / "system").resolve(strict=True)
+    if release(CURRENT) != release(system):
+        raise ValueError("NixOS release changes require a manual upgrade")
     packages = inventory(system)
     early = json.loads((work / "ranges.json").read_text())
     after = advisories(system, packages, early)
@@ -179,6 +192,7 @@ def verify(work):
     for name, version in packages.values():
         versions.setdefault(name, set()).add(version)
     fixed = []
+    fixed_names = set()
     for name, version, ident in before["findings"]:
         # Lost metadata or another vulnerable copy must not count as a fix.
         if (name, ident) in remaining or (name, version) not in old or (name, version) in unchanged:
@@ -192,6 +206,7 @@ def verify(work):
                                or max(map(number, replacements)) <= number(version)):
             continue
         fixed.append(f"{name} {version} -> {', '.join(sorted(replacements))}  {ident}")
+        fixed_names.add(name)
     if not fixed:
         print("No matching security fixes in the candidate. Leaving the system unchanged.")
         return
@@ -202,7 +217,8 @@ def verify(work):
         return
     print("Security reports cleared by the candidate:", *fixed, sep="\n  ")
     print(f"{len(remaining)} package and advisory matches remain.")
-    (work / "approved").touch()
+    # Only names matched to real store derivations can reach the journal.
+    (work / "approved").write_text(", ".join(sorted(fixed_names)))
 
 
 if __name__ == "__main__":

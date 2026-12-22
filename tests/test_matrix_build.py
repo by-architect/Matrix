@@ -85,6 +85,10 @@ case "$tool" in
     shift
     exec "$@"
     ;;
+  logger)
+    [[ $* == --journald ]]
+    cat >> "$HOME/announcements"
+    ;;
   pmc)
     [[ $1 == limited ]]
     shift
@@ -157,8 +161,9 @@ case "$tool" in
       version=1.0
       if [[ ${!#} != "$HOME/current-system" ]]; then version=${VERSION:-2.0}; fi
       drv="$(printf '%s/%032d-sample-%s.drv' "$FIXTURE" 0 "$version")"
-      touch "$drv"
-      printf '{"/nix/store/out":{"deriver":"%s"}}\n' "$drv"
+      library="$(printf '%s/%032d-libfoo-%s.drv' "$FIXTURE" 0 "$version")"
+      touch "$drv" "$library"
+      printf '{"/nix/store/out":{"deriver":"%s"},"/nix/store/lib":{"deriver":"%s"}}\n' "$drv" "$library"
       exit
     fi
     if [[ $PWD == "$TMPDIR/"*/Matrix ]]; then
@@ -172,7 +177,8 @@ case "$tool" in
           ;;
         build)
           [[ $* == "build --impure --no-update-lock-file --out-link $5 $PWD#nixosConfigurations.$CURRENT_HOST.config.system.build.toplevel" ]]
-          mkdir "$5"
+          mkdir -p "$5/etc"
+          printf 'VERSION_ID="%s"\n' "${RELEASE:-26.05}" > "$5/etc/os-release"
           exit "${BUILD_RC:-0}"
           ;;
         *) exit 95 ;;
@@ -248,7 +254,7 @@ class MatrixBuild(unittest.TestCase):
             path = bin_dir / name
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
-        for name in "ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env curl vulnix".split():
+        for name in "ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env curl vulnix logger".split():
             (bin_dir / name).symlink_to("stub")
         (self.root / "tmp").mkdir()
         self.env = dict(PATH=f"{bin_dir}:{os.environ['PATH']}", FIXTURE=str(self.root), TMPDIR=str(self.root / "tmp"),
@@ -271,9 +277,11 @@ class MatrixBuild(unittest.TestCase):
             'Path("/run/current-system")', 'Path.home() / "current-system"'))
         check.chmod(0o700)
         for home in (self.local, self.remote):
-            (home / "current-system").mkdir()
-            pins = {"nodes": {"nixpkgs": {"locked": {"rev": "old"}},
-                              "nixpkgs-unstable": {"locked": {"rev": "same"}}}}
+            (home / "current-system/etc").mkdir(parents=True)
+            (home / "current-system/etc/os-release").write_text('VERSION_ID="26.05"\n')
+            pins = json.loads((ROOT / "flake.lock").read_text())
+            pins["nodes"]["nixpkgs"]["original"]["ref"] = "nixos-26.05"
+            pins["nodes"]["nixpkgs"]["locked"]["rev"] = "old"
             (home / "running.lock").write_text(json.dumps(pins))
             (home / "Matrix/flake.lock").write_text(json.dumps(pins))
             pins["nodes"]["nixpkgs"]["locked"]["rev"] = "new"
@@ -334,6 +342,23 @@ class MatrixBuild(unittest.TestCase):
         self.assertIn("git push https://example.invalid/Matrix main", calls)
         self.assertEqual(calls.count("nixos-rebuild switch"), 1)
         self.assertEqual((self.local / "Matrix/flake.lock").read_bytes(), (self.root / "candidate").read_bytes())
+        self.assertIn("MATRIX_NAME=sample\n", (self.local / "announcements").read_text())
+
+    def test_security_update_never_crosses_a_release(self):
+        self.security_fixture()
+        # A new release on main, even with a consistent, already updated lock.
+        lock = self.local / "Matrix/flake.lock"
+        pins = json.loads(lock.read_text())
+        pins["nodes"]["nixpkgs"]["original"]["ref"] = "nixos-26.11"
+        lock.write_text(json.dumps(pins))
+        self.assertIn("manual", self.call("security-update", code=1))
+        calls = self.local / "calls"
+        self.assertNotIn("nix flake update", calls.read_text())
+        # A changed system output despite unchanged input names.
+        lock.write_bytes((self.local / "running.lock").read_bytes())
+        self.assertIn("manual", self.call("security-update", RELEASE="26.11", code=1))
+        for unwanted in ["git commit", "git push", "sudo ", "logger "]:
+            self.assertNotIn(unwanted, calls.read_text())
 
     def test_early_report_does_not_approve_a_downgrade(self):
         product = dict(product="sample", defaultStatus="unaffected", versions=[dict(
@@ -380,6 +405,7 @@ class MatrixBuild(unittest.TestCase):
         self.assertNotIn("git commit", calls)
         self.assertNotIn("git push", calls)
         self.assertNotIn("sudo ", calls)
+        self.assertFalse((self.local / "announcements").exists())
 
     def test_security_update_requires_successful_scan_build_and_clean_main(self):
         self.security_fixture()
@@ -406,12 +432,23 @@ class MatrixBuild(unittest.TestCase):
 
     def test_security_update_applies_existing_fix_and_does_not_republish(self):
         self.security_fixture()
+        before = self.root / "before"
+        findings = json.loads(before.read_text())
+        findings[0]["affected_by"].append("CVE-2026-22222")
+        findings.append(dict(pname="other", version="1.0", affected_by=["CVE-2026-33333"]))
+        findings.append(dict(pname="libfoo", version="1.0", affected_by=["CVE-2026-44444"]))
+        before.write_text(json.dumps(findings))
         (self.remote / "Matrix/flake.lock").write_bytes((self.root / "candidate").read_bytes())
         self.call("security-update", "mjolnir", OFFLINE="yes")
         calls = (self.remote / "calls").read_text()
         self.assertNotIn("git commit", calls)
         self.assertNotIn("git push", calls)
         self.assertIn("nixos-rebuild switch", calls)
+        self.assertLess(calls.index("logger --journald"), calls.index("nixos-rebuild switch"))
+        event = (self.remote / "announcements").read_text()
+        self.assertIn("MATRIX_HOST=mjolnir\n", event)
+        self.assertIn("MATRIX_NAME=libfoo, sample\n", event)
+        self.assertNotIn("other", event)
 
     def test_security_push_failure_or_changed_main_prevents_switch(self):
         self.security_fixture()
@@ -419,6 +456,7 @@ class MatrixBuild(unittest.TestCase):
         self.assertEqual((self.local / "Matrix/flake.lock").read_bytes(), (self.local / "running.lock").read_bytes())
         self.assertIn("Main changed", self.call("security-update", RACE="someone-else", code=1))
         self.assertNotIn("sudo ", (self.local / "calls").read_text())
+        self.assertFalse((self.local / "announcements").exists())
 
     def test_manual_build_and_update_follow_automatic_job_and_return_its_status(self):
         self.security_fixture()
@@ -440,12 +478,17 @@ class MatrixBuild(unittest.TestCase):
                 self.fail(first.communicate(timeout=2)[0])
             watchers = [start(action) for action in ("build", "update")]
             for watcher in watchers:
-                self.assertIn("already working", watcher.stdout.readline())
+                # Wait for the join before releasing the worker. A readline
+                # here can buffer the log and hide it from communicate().
+                self.assertTrue(select.select([watcher.stdout], [], [], 5)[0])
         finally:
             hold.unlink()
         for viewer in [first, *watchers]:
             output = viewer.communicate(timeout=5)[0]
+            if viewer is not first:
+                self.assertIn("already working", output)
             self.assertIn("CVE-2026-10000", output)
+            self.assertIn("Starting security update on nebuchadnezzar for sample", output)
             self.assertIn("switch complete", output)
             self.assertEqual(viewer.returncode, 17, output)
         commands = calls.read_text()
@@ -547,9 +590,10 @@ class MatrixBuild(unittest.TestCase):
             os.close(fd)
         second = self.enterContext(sp.Popen(["matrix", "update", "mjolnir"], env=self.env, cwd=self.root,
                                            stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
-        self.assertIn("already working", second.stdout.readline())
+        self.assertTrue(select.select([second.stdout], [], [], 5)[0])
         hold.unlink()
         out = second.communicate(timeout=5)[0]
+        self.assertIn("already working", out)
         self.assertIn("building mjolnir", out)
         self.assertIn("switch complete", out)
         self.assertEqual(second.returncode, 0, out)
