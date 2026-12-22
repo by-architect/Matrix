@@ -8,8 +8,8 @@
 #   machine's data and secrets come from the vault, which wants its address
 #   and your login once, flakes are not switched on, and the rebuild needs
 #   two flags nobody remembers. This does it in order.
-#   On a machine that is already set up, `install.sh --update` is the
-#   everyday "pull and rebuild" in one command.
+#   After installation, `matrix build` pulls and rebuilds from ~/Matrix.
+#   Use `install.sh --update` to pull and rebuild this checkout.
 #
 # Start it on a fresh machine
 #   A new NixOS has no git, so borrow it for the clone, then run the script:
@@ -42,7 +42,7 @@
 #                   and keys), what it may reach (matrix.machine.access in its host
 #                   file), and its host files added to git
 #   6. Hardware     /etc/nixos/hardware-configuration.nix
-#   7. Rebuild      the command the nx-rebuild-* aliases run
+#   7. Rebuild      the same system switch as matrix build
 #   8. Next steps
 set -euo pipefail
 
@@ -181,7 +181,7 @@ Options:
                     checkout this script is in, otherwise ~/Matrix)
   -h, --help        show this help
 
-The rebuild is the one the nx-rebuild-* aliases run:
+The rebuild uses the same flags as matrix build.
   sudo nixos-rebuild switch --flake '<repo>#<host>' --impure
 plus --option extra-experimental-features 'nix-command flakes', so it also
 works before flakes are switched on.
@@ -456,7 +456,7 @@ step_host() {
 
   [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || die "'$HOST' is not a host name."
   is_phone "$HOST" && die "'$HOST' is a phone (matrix.machine.system = \"android\" in hosts/$HOST/default.nix): Seraph configures it, not this script." \
-    "Apply it with nx-rebuild-$HOST, or: nix run '.#nixup-rebuild' -- switch --flake '.#$HOST' --target-host $HOST"
+    "Use matrix build $HOST or nix run '.#nixup-rebuild' -- switch --flake '.#$HOST' --target-host $HOST"
   is_host "$HOST" || die "There is no host called '$HOST'." \
     "Hosts in this repo: ${hosts[*]}" \
     "A new machine needs its own hosts/<name>/default.nix first: copy hosts/TEMPLATE.nix"
@@ -472,7 +472,7 @@ step_host() {
 
 # ------------------------------------------------------------- step 4: vault
 
-# The vault's items, fetched for the build, as every nx-rebuild-* does: the
+# The vault's items, fetched before each build as in matrix build. The
 # modules and hosts that read the vault (matrix/helpers/vault.nix) need
 # them, and step 5 reads this machine's data from them. The first time on a
 # machine nx-vault asks for the vault's address, the account's email and
@@ -627,7 +627,7 @@ step_hardware() {
 step_rebuild() {
   local flake="$REPO#$HOST" cmd
   step "Rebuild"
-  # What nx-rebuild-* runs, plus flakes switched on for this one command: a
+  # What matrix build runs, plus flakes switched on for this one command: a
   # fresh NixOS does not have them yet (this repo's config turns them on).
   cmd=(nixos-rebuild "$ACTION" --flake "$flake" --impure
     --option extra-experimental-features "nix-command flakes")
@@ -665,17 +665,8 @@ reboot_needed() {
   return 1
 }
 
-# zsh.mainCheckout from the host file, as written there (it may still hold
-# ${hostConfig.user.name}); nx-rebuild-main builds from that path.
-main_checkout() {
-  sed -nE 's/^[^#]*zsh\.mainCheckout[[:space:]]*=[[:space:]]*"([^"]*)".*/\1/p' \
-    "$REPO/hosts/$HOST/default.nix" | sed -n 1p
-}
-
 step_next() {
-  local script="$REPO/scripts/install.sh" user main resolved
-  # shellcheck disable=SC2016 # the literal Nix text, not a shell variable
-  local marker='${hostConfig.user.name}'
+  local script="$REPO/scripts/install.sh" user
   step "Next steps"
   [ -f "$script" ] || script="$SELF"
   if [ "$NO_SUDO" = 1 ]; then
@@ -712,17 +703,12 @@ step_next() {
     say "the repo again in the new user's home to keep working on it."
   fi
   say ""
-  say "From now on, in a new terminal:"
-  say "  nx-rebuild-here    rebuild from the checkout you are in"
-  main="$(main_checkout)"
-  if [ -n "$main" ]; then
-    say "  nx-rebuild-main    rebuild from this host's main checkout: $main"
-    resolved="${main//"$marker"/$user}"
-    [ "$resolved" = "$REPO" ] ||
-      say "                     (not $REPO: clone the repo there, or use --update below)"
-  fi
+  say "Open a new terminal to use these commands."
+  say "  matrix build       pull main in ~/Matrix and rebuild in the background"
+  say "  matrix update      pull main, update the flake, commit and push flake.lock, then build"
+  say "  matrix clean       delete old generations and unused Nix files"
   say "  $script --update"
-  say "                     pull the repo, fetch the vault, then rebuild"
+  say "                     pull and rebuild this checkout ($REPO)"
   if grep -qE '^[^#]*tailscale\.enable[[:space:]]*=[[:space:]]*true' "$REPO/hosts/$HOST/default.nix"; then
     say ""
     say "Tailscale joins the tailnet by itself, with the key the host file takes from the vault."

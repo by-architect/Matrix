@@ -106,6 +106,24 @@
 <details>
 <summary><h3>matrix</h3></summary>
 
+#### Build and clean a host
+
+Run these commands from any folder. Leave off the host name to work on the current machine.
+
+| Command | What runs on the selected host |
+| --- | --- |
+| `matrix build [host]` | Pull the latest `main` in `~/Matrix`, refresh the vault and switch to the new NixOS system. |
+| `matrix update [host]` | Pull `main`, run `nix flake update`, commit changes to `flake.lock` alone and push to the configured repository. Then refresh the vault and build. |
+| `matrix clean [host]` | Delete old system and user generations and collect unused Nix files. This can remove rollback options. |
+
+For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. Enter the sudo password if prompted. Once the log appears, **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of the three commands for the same host while it is busy shows the running log. The second command is never queued.
+
+Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. A failed pull, update, commit or push stops the build.
+
+Each NixOS host needs the updated `matrix` command, `pmc`, vault access and a `main` checkout in `~/Matrix` with a configured upstream. After these changes reach main, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. The installer pulls and rebuilds the checkout without updating the flake inputs.
+
+For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. Use `matrix build samsung adb` for a USB cable.
+
 </details>
 
 <details>

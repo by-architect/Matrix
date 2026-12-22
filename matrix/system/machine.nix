@@ -72,7 +72,7 @@
 
         Reaching a machine is everything one machine starts toward another:
         logging in over SSH, its home in the file manager (/mnt/ssh-<name>),
-        ssh-<name> and nx-rebuild-<name>, sync pairs, adb, matrix monitor and
+        ssh-<name> and matrix build <name>, sync pairs, adb, matrix monitor and
         health. A machine lets in only the machines that may reach it.
         "all" logs in with the vault's matrix-ssh-main and joins the tailnet as you;
         any other machine logs in with matrix-ssh-<its name> (when the vault has

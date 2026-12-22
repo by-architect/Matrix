@@ -3,8 +3,8 @@
 # How it works:
 #   1. Installs `nx-vault` (vault-script.nix). Before every build it fetches each item of the vault into
 #      /run/matrix-vault/vault.json, which modules and hosts read as vault.<item>.<field>
-#      (matrix/helpers/vault.nix). nx-rebuild-*, install.sh and eval-hosts.sh run it first.
-#   2. The first time on a machine, that first build asks for the vault's address, the account's email and its
+#      (matrix/helpers/vault.nix). matrix build, matrix update, install.sh and eval-hosts.sh run it first.
+#   2. On a new machine, install.sh or matrix vault setup asks for the vault's address, the account's email and its
 #      master password. Only the account's API key (it does not expire) and the key that opens its items are
 #      kept, in /var/lib/matrix-vault/access.json; the master password is kept nowhere.
 #   3. Makes those two folders, the main user's alone (0700): /var/lib/matrix-vault on the disk, and
@@ -25,8 +25,8 @@
 #      field says how (hex:64, …) gets a new value too. nx-vault stays the program the builds and scripts run.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/nx-vault ];
-#              every NixOS host file does, so every machine has it. The first nx-rebuild-* (or install.sh)
-#              on a machine asks for the vault's login; matrix vault setup does it by hand. In a module or host:
+#              every NixOS host file does, so every machine has it. Set up access with install.sh
+#              or matrix vault setup before the first background build. In a module or host:
 #              vault = import …/matrix/helpers/vault.nix { };   then vault.<item>.password
 # See it:      matrix vault status, matrix vault list (names, kinds, field names, dates; never a secret),
 #              matrix vault create-key (the keys this machine makes)
@@ -37,7 +37,7 @@ let
 
   python = pkgs.python3.withPackages (ps: [ ps.cryptography ps.argon2-cffi ]);
   program = pkgs.writeText "vault.py" (import ./vault-script.nix { });
-  # NX_VAULT_TOOL: another copy of the program, the checkout's that is being built (nx-rebuild-* and
+  # NX_VAULT_TOOL: another copy of the program, the checkout's that is being built (matrix build and
   # eval-hosts.sh read it out of that checkout's vault-script.nix and pass it), so the copy is always in the
   # form that checkout's vault.nix reads.
   printer = import ../../helpers/printer-helper.nix { inherit pkgs lib; };

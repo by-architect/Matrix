@@ -12,7 +12,7 @@
 #      root can read (/data/adb/seraph/secrets), never the profile.
 #   3. nixup-rebuild sends the result to the phone and applies it there, through `ssh logos` (its own sshd, as
 #      the phone's login user, then su) or adb:
-#        nx-rebuild-logos                                (pulls the main checkout and builds from it, like nx-rebuild-main)
+#        matrix build logos                              (pulls main in ~/Matrix and builds there)
 #        nix run '.#nixup-rebuild' -- switch --flake '.#logos' --target-host logos
 #      dry-activate instead of switch shows what would change, and changes nothing.
 #   4. The phone keeps every option's meaning from Nixup: null is not managed (the phone keeps what was set by
@@ -626,7 +626,7 @@ in
       ];
       programs.git.settings.user = private.gitUser;
       programs.git.allowedSigningKey = vault."matrix-ssh-main".pub;   # the main key pair's public half checks signed commits
-      programs.zsh.machines = hostData;   # ssh-<machine> and nx-rebuild-<machine>, for the ones it may reach
+      programs.zsh.machines = hostData;   # ssh-<machine> for the machines this one may reach
     };
   };
 

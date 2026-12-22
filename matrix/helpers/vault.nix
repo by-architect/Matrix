@@ -1,8 +1,8 @@
 # vault — the Bitwarden vault, as vault.<item>.<field>: the secrets a module or host needs, from one place.
 #
 # How it works:
-#   1. nx-vault (matrix/system/nx-vault) fetches every item of the vault before each build (nx-rebuild-*,
-#      install.sh) into /run/matrix-vault/vault.json, in memory only. This file reads that copy.
+#   1. matrix build, matrix update and install.sh use nx-vault to fetch the vault into
+#      /run/matrix-vault/vault.json, in memory only. This file reads that copy.
 #   2. vault.<item> is the item with that name in the vault, and every item has the same field names:
 #        user  mail  password  key  pub  id  host  port  url  urls  expire  generate  totp  notes
 #      whatever the item calls them itself (nx-vault's COMMON says which name counts as which: "API key",
@@ -22,7 +22,7 @@
 #      came. vault.json "<item>" "<field>": a list kept as JSON in one field (the Wi-Fi networks, the sudo rules),
 #      read as Nix. vault.items.<item> reaches an item whose name is one of these.
 #   5. Reading it needs --impure (every build here has it, for /etc/nixos/hardware-configuration.nix). A build
-#      that reads the vault without a copy (a plain nixos-rebuild, not nx-rebuild-*) stops and says why.
+#      that reads the vault without a copy (a plain nixos-rebuild) stops and says why.
 #      `import …/vault.nix { optional = true; }` has no items then, for what can do without the vault.
 #   Two items with one name are an error only where vault.<name> is read; vault.blocks.<name> has them all.
 #
@@ -41,8 +41,7 @@ let
   current = (data.version or 0) >= 2;
   present = found && current;
 
-  # A copy from an nx-vault before version 3 (the one a machine has installed until it is built with a newer
-  # one, and which every nx-rebuild-* there fetches with) has a long value's pieces as fields <name>1, <name>2, …
+  # A copy from an nx-vault before version 3 has a long value's pieces as fields <name>1, <name>2, …
   # (name#1, name#2, … in camelCase). They are joined here as nx-vault joins them now, and a field named
   # … port (imapPort) is a number, as nx-vault makes it now.
   joinPieces = value:
@@ -118,9 +117,8 @@ let
     then "the build is not --impure, so it may not read ${file}."
     else if found
     then "its copy (${file}) was made by an older nx-vault. Fetch it again with this checkout's: ${fetch}"
-    else "there is no copy of it: ${file}. nx-rebuild-* and install.sh fetch it first (matrix vault pull); "
-      + "a plain nixos-rebuild does not. Run matrix vault pull (nx-vault pull where there is no matrix command), "
-      + "or build with nx-rebuild-*. On a machine not yet "
+    else "there is no copy at ${file}. Run matrix vault pull (or nx-vault pull) before a manual rebuild. "
+      + "matrix build, matrix update and install.sh fetch the vault automatically. On a machine not yet "
       + "built with nx-vault: ${bootstrap}";
 in
 if present || optional

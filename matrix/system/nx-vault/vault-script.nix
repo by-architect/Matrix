@@ -4,7 +4,7 @@
 # cryptography and argon2-cffi. How it works is told in its own comment
 # below. Inside the string, '' is written ''' and ${ is written ''${.
 #
-# A checkout's own copy runs before its builds (nx-rebuild-* and
+# A checkout's own copy runs before its builds (matrix build and
 # eval-hosts.sh: NX_VAULT_TOOL=<this file>, install.sh), so the vault copy
 # has the form that checkout's vault.nix reads. Read the text out of it with
 #   nix-instantiate --eval --strict --json -E 'import ./vault-script.nix { }' | jq -r .
@@ -77,7 +77,7 @@ if namesOnly then names else
 #      /var/lib/matrix-vault/access.json, which only you can read: the account's API key (made when it has none;
 #      it does not expire) and the key that opens the items. The master password is kept nowhere. A new master
 #      password changes neither; only rotating the account's encryption key makes setup needed again.
-#   2. Before every build (pull: nx-rebuild-*, install.sh and eval-hosts.sh run it): logs in with that API key,
+#   2. Before every build (matrix build, matrix update, install.sh and eval-hosts.sh run pull), logs in with that API key,
 #      fetches every item, opens it, and writes them all to /run/matrix-vault/vault.json, which is in memory
 #      only: gone at the next reboot, replaced at the next build.
 #   3. The vaults are tried in order, those in /etc/matrix-vault/servers.json first (Vaultwarden on mjolnir, then

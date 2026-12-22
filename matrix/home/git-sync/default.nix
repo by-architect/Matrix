@@ -156,6 +156,14 @@ let
           exit 1
         fi
 
+        # matrix build and matrix update hold this lock while they use
+        # the checkout. A later timer run will pick up any new commits.
+        exec 8<.git
+        if ! flock -n 8; then
+          log warn "skipped because another job is using ${repo.path}"
+          exit 0
+        fi
+
         # A detached HEAD — a checkout pinned to a tag or a commit, like a
         # Flutter SDK held at a release — has no branch to pull into, commit
         # onto or push. `git pull` failed on it every run and the unit never

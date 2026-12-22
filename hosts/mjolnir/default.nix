@@ -1149,8 +1149,7 @@ in
     # hand from secrets/nebuchadnezzar-adbkey in the project folder.
     home.sessionVariables.ADB_VENDOR_KEYS = "${home}/.android/vendor-keys";
 
-    programs.zsh.machines = hostData;   # ssh-<machine> and nx-rebuild-<machine>, for the ones it may reach
-    programs.zsh.mainCheckout = "${home}/Matrix";   # nx-rebuild-main builds ~/Matrix, not the projects folder's checkout
+    programs.zsh.machines = hostData;   # ssh-<machine> for the machines this one may reach
 
     # Calendars and tasks from this machine's own Nextcloud.
     programs.vdirsyncer = {

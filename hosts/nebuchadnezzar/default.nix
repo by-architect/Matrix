@@ -547,7 +547,7 @@ in
       # Apps
       ../../modules/home-manager/apps/git
       ../../modules/home-manager/apps/glab           # GitLab command line (token in the vault)
-      ../../matrix/home/zsh            # nx-rebuild-main: the projects folder's main checkout
+      ../../matrix/home/zsh
       ../../matrix/home/fct            # logged, undoable cp/mv/rm in the shell
       ../../matrix/home/ssh
       ../../modules/home-manager/apps/tmux           # (also saves the sessions at shutdown)
@@ -637,7 +637,7 @@ in
       address = logos.ip;
       sshPort = logos.sshPort;
     };
-    programs.zsh.machines = hostData;   # ssh-<machine> and nx-rebuild-<machine>, for the ones it may reach
+    programs.zsh.machines = hostData;   # ssh-<machine> for the machines this one may reach
 
     programs.deemix.enable = true;   # the deemix command (storage-manager uses its deemix either way)
 

@@ -12,7 +12,7 @@
 #      logs into JSON files, so `matrix log <name>` can read them too.
 #   4. The script is several files, read in this order: common-script.nix
 #      (hosts, SSH), log-script.nix, status-script.nix, health-script.nix,
-#      health-android-script.nix, voice-script.nix, matrix-script.nix (the
+#      health-android-script.nix, voice-script.nix, build-script.nix, matrix-script.nix (the
 #      other views and the dispatcher). health-android-probe.sh and
 #      voice-android.sh are not part of it: each is sent to a phone over SSH
 #      and runs there (`matrix health check-android`, `matrix voice`).
@@ -88,6 +88,29 @@ let
 
   hostsJson = pkgs.writeText "matrix-hosts.json" (builtins.toJSON allHosts);
   devicesJson = pkgs.writeText "matrix-devices.json" (builtins.toJSON allDevices);
+
+  # Explicit targets can include a public host excluded from monitoring.
+  # Keep only the connection details the command needs.
+  buildTargets = pkgs.writeText "matrix-build-targets.json" (builtins.toJSON
+    (lib.mapAttrs (name: device: {
+      inherit (device.ssh) ip;
+      port = device.ssh.port or 22;
+      user = device.user.name;
+      system = machines.${name}.system;
+      adbPort = device.adb.port or null;
+    }) (lib.filterAttrs (name: _: net.canReach hostName name) hostData)));
+
+  # sudo -v can ask even when the command itself is passwordless. Use the
+  # same sets as sudo-rules.nix to skip the interactive login in that case.
+  sudoCommands = lib.concatMap (set: config.services.sudo.sets.${set} or [ ])
+    (config.services.sudo.rules or [ ]);
+  passwordless = command: builtins.elem "/run/current-system/sw/bin/${command}" sudoCommands;
+
+  buildWorker = pkgs.writeShellApplication {
+    name = "matrix-build-worker";
+    runtimeInputs = with pkgs; [ coreutils git openssh tmux util-linux ];
+    text = builtins.readFile ./build-worker.sh;
+  };
 
   # The service CLIs matrix dispatches to. Each is built by its own module,
   # where its runtimeInputs and baked registries live; matrix only needs the
@@ -443,13 +466,16 @@ let
 
   matrixApp = printer.mkApp {
     name = "matrix";
-    description = "Fan out over SSH to every host in this repo and report on them.";
+    description = "Build, maintain and monitor the machines in this repo.";
     usage = "matrix <command> [--json]";
 
     help = [
       {
         section = "Commands";
         items = [
+          { action = "build [host]"; desc = "Pull main in ~/Matrix and rebuild on the chosen host (default here)"; }
+          { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
+          { action = "clean [host]"; desc = "Remove old generations and unused Nix files on that host (default here)"; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
           { action = "devices"; desc = "Which devices answer over SSH, NixOS or not"; }
@@ -490,6 +516,7 @@ let
     ];
 
     paths = [
+      { name = "builds"; path = "~/.local/state/matrix/builds"; desc = "The last three builds and updates on the machine doing the work"; }
       { name = "logs"; path = cfg.logger.directory; desc = "File copies matrix-logger keeps, one <name>.json per target"; }
       { name = "live state"; path = "$XDG_RUNTIME_DIR/matrix/fct"; desc = "Operations running right now, read by `matrix status current`"; }
       { name = "hosts"; path = "the vault notes matrix-host-<name>"; desc = "Which hosts to fan out to"; }
@@ -499,7 +526,26 @@ let
 
     # Every command with more to say than its one line has a screen of its
     # own; the rest get one made from their line (see printer-helper-lib).
-    topics = [
+    topics = map (name: {
+      inherit name;
+      usage = "matrix ${name} [host]";
+      description = {
+        build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
+        update = "Pull main in ~/Matrix, update the flake, commit only flake.lock, push and rebuild.";
+        clean = "Delete old generations and collect unused Nix files for the system and user.";
+      }.${name};
+      help = [{
+        section = "How it runs";
+        items = [
+          { action = "host"; desc = "This machine by default. A remote NixOS host runs its own command over SSH."; }
+          { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
+          { action = "already busy"; desc = "Follow the current job on that host without starting another."; }
+        ] ++ lib.optional (name == "build") {
+          action = "build <phone> [adb|adb:<serial>]";
+          desc = "Build here with Nixup and apply on the phone. The default uses its configured connection.";
+        };
+      }];
+    }) [ "build" "update" "clean" ] ++ [
       {
         name = "monitor";
         description = "A live screen of every machine at once, in tabs.";
@@ -651,7 +697,7 @@ let
               { action = "flake inputs"; desc = "This flake's own inputs; the inputs of inputs move with them"; }
               { action = "floating tags"; desc = "An image on :latest or :release is reported as unpinned"; }
               { action = "phones"; desc = "check-android: every machine whose matrix.machine.system is \"android\"; one away is a warning"; }
-              { action = "phone drift"; desc = "check-android: an app or setting that differs from the config warns; nx-rebuild-<phone> fixes it"; }
+              { action = "phone drift"; desc = "check-android warns about changes to apps or settings. Run matrix build <phone> to apply the config."; }
               { action = "check-health"; desc = "The old name for check-all; still works"; }
             ];
           }
@@ -744,7 +790,7 @@ let
     # how check-version --online asks GitHub.
     # pipewire, playerctl and mpc are for `matrix voice`: the default output,
     # the media players, the phone's MPD.
-    runtimeInputs = with pkgs; [ openssh jq coreutils util-linux systemd gnugrep findutils iproute2 less curl pipewire playerctl mpc ];
+    runtimeInputs = with pkgs; [ openssh jq coreutils util-linux systemd gnugrep findutils iproute2 less curl pipewire playerctl mpc tmux ];
 
     # SC2016: the readers pass literal, unexpanded scripts into `bash -c
     # '...'` (both a local setsid wrapper and the remote ssh command) — the
@@ -756,6 +802,10 @@ let
     # convention matrix-logger, sync-backup-manager and security-manager already use.
     preamble = ''
       HOSTS_JSON="''${MATRIX_HOSTS_JSON_OVERRIDE:-${hostsJson}}"
+      BUILD_TARGETS="${buildTargets}"
+      BUILD_WORKER="${lib.getExe buildWorker}"
+      BUILD_PASSWORDLESS="${lib.boolToString (passwordless "nixos-rebuild")}"
+      CLEAN_PASSWORDLESS="${lib.boolToString (passwordless "nix-env" && passwordless "nix-collect-garbage")}"
       DEVICES_JSON="''${MATRIX_DEVICES_JSON_OVERRIDE:-${devicesJson}}"
       LOG_PATHS_JSON="''${MATRIX_LOG_PATHS_OVERRIDE:-${logPathsJson}}"
       LOGGER_TARGETS_JSON="''${MATRIX_LOGGER_TARGETS_OVERRIDE:-${loggerTargetsJson}}"
@@ -790,6 +840,7 @@ let
       ./health-script.nix
       ./health-android-script.nix
       ./voice-script.nix
+      ./build-script.nix
       ./matrix-script.nix
     ];
   };

@@ -27,7 +27,7 @@
   # will not let this machine in, or whose services are down, fails.
   #
   # Drift — an app of the config missing, a setting changed by hand — is a
-  # warning: the phone works, and the next nx-rebuild-<phone> puts it back.
+  # warning: the phone works, and the next matrix build <phone> puts it back.
   # ---------------------------------------------------------------------------
 
   # The phone being checked, its address, and the folder its probe's
@@ -411,7 +411,7 @@
       [ -n "$name" ] || continue
       case " $seen " in *" $name "*) continue ;; esac
       count=$((count + 1))
-      hint="nx-rebuild-$ANDROID_HOST adb:$ANDROID_IP:$adb"
+      hint="matrix build $ANDROID_HOST adb:$ANDROID_IP:$adb"
       arow fail unit "$name" "never set up — $hint"
     done < <(jq -r '(.android.units // {}) | keys[]' "$ANDROID_DIR/profile" 2>/dev/null || true)
 

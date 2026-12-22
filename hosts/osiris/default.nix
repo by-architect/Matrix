@@ -344,6 +344,7 @@ in
     home.homeDirectory = home;
     home.stateVersion = "25.05";
     programs.home-manager.enable = true;   # the `home-manager` command
+    services.project-manager.pmc.enable = true;   # local matrix build and matrix update use pmc limited
 
     programs.git.settings.user = private.gitUser;
 

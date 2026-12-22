@@ -5,10 +5,10 @@
 # How it works:
 #   1. matrix.machine.system = "android" below, so the flake makes it nixupConfigurations.samsung. It is
 #      built on a PC and applied on the phone through adb over the tailnet (ip and adbPort in the matrix-host-samsung vault note):
-#        nx-rebuild-samsung                 (pulls the main checkout, then adb:<ssh.ip>:<adb.port>)
+#        matrix build samsung               (pulls main in ~/Matrix, then uses adb:<ssh.ip>:<adb.port>)
 #        nix run '.#nixup-rebuild' -- switch --flake '.#samsung' --target-host adb:<ip>:5555
 #      adb over the network and Tailscale come on with the first build, so that one goes over USB (USB debugging on,
-#      the cable in): `nx-rebuild-samsung adb`. Every one after goes over the tailnet, from wherever the two are.
+#      the cable in). Run `matrix build samsung adb`. Later builds go over the tailnet.
 #   2. Tailscale only: it is a guest of the tailnet (it does not reach all), tagged tag:samsung with a key
 #      of its own (the matrix-key-tailscale-samsung vault item), and the tailnet's access rules let it reach nothing while the
 #      main machines reach it. Its apps get no route to the tailnet either (no tailnet-routes).

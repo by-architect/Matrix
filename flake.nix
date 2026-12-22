@@ -105,10 +105,10 @@
     {
       # Build one with:
       #   sudo nixos-rebuild switch --flake '.#<host>' --impure
-      # (scripts/install.sh does this for you.)
+      # Use matrix build after the first install with scripts/install.sh.
       nixosConfigurations = lib.genAttrs (namesOf "nixos") mkHost;
 
-      # Apply one to the phone with (nx-rebuild-<phone> does this for you):
+      # matrix build <phone> runs the following command for a phone.
       #   nix run '.#nixup-rebuild' -- switch --flake '.#<phone>' --target-host <phone>
       nixupConfigurations = lib.genAttrs (namesOf "android") mkPhone;
 
