@@ -89,9 +89,9 @@ let
       {
         section = "Commit";
         items = [
-          { action = "c"; desc = "Commit each issue in Commit.md in order. See pm c -h for the format"; }
+          { action = "c"; desc = "Commit each entry in Commit.md in order. See pm c -h for the format"; }
           { action = "c --hunks <file>..."; desc = "Show numbered changes to split a file between commits"; }
-          { action = "c --dry-run"; desc = "Check the draft and show which changes each issue will get"; }
+          { action = "c --dry-run"; desc = "Check the draft and show which changes each commit will include"; }
           { action = "c \"<message>\""; desc = "Commit all changes with your message, leaving drafts alone"; }
         ];
       }
@@ -161,17 +161,18 @@ let
     topics = [
       {
         name = "c";
-        description = "Commit the issues in Commit.md in order, or supply a single message.";
+        description = "Commit the entries in Commit.md in order, or supply a single message.";
         usage = "pm c [--dry-run | --hunks <file>... | \"<message>\"]";
         help = [
           {
             section = "Commit.md at the repository root";
             items = [
-              { action = "#42 [FIX] Repair login"; desc = "Start each entry with one issue number and a title"; }
+              { action = "[FIX] Repair login"; desc = "With no issue, start with [FIX] or [FEATURE] and a title"; }
+              { action = "#42 [FIX] Repair login"; desc = "If the user named an issue, put its number first"; }
               { action = "- Explain the change"; desc = "Optional message lines go under the title"; }
               { action = "Files:"; desc = "List the files for this entry. A lone entry can omit this list to include all changes"; }
               { action = "- src/login.py"; desc = "Include a whole file by its path from the repository root"; }
-              { action = "- src/shared.py @1,3"; desc = "Include changes 1 and 3 only. Another issue can take @2"; }
+              { action = "- src/shared.py @1,3"; desc = "Include changes 1 and 3 only. Another entry can take @2"; }
               { action = "#43 [FEATURE] Add logout"; desc = "Start the next entry and give it its own Files: list"; }
             ];
           }

@@ -191,6 +191,20 @@ class CommitTest(unittest.TestCase):
         self.run_pm()
         self.assertEqual([message.split()[0] for message, _ in self.commits], ["#42", "#42"])
 
+    def test_no_issue_keeps_the_title_unnumbered(self):
+        self.draft.write_text("[FEATURE] Add logout\n\n- End the session.\n\nFiles:\n- shared.py\n")
+        self.run_pm()
+        self.assertEqual(self.commits, [("[FEATURE] Add logout\n\n- End the session.\n", {"shared.py"})])
+
+    def test_numbered_and_unnumbered_entries_can_share_a_file(self):
+        for first, second in (("#42 ", ""), ("", "#73 "), ("", "")):
+            with self.subTest(first=first, second=second):
+                self.commits.clear()
+                self.draft.write_text(DRAFT.replace("#42 ", first).replace("#73 ", second))
+                self.run_pm()
+                self.assertEqual([message.splitlines()[0] for message, _ in self.commits],
+                                 [first + "[FIX] Repair login", second + "[FEATURE] Add logout"])
+
     def test_file_list_does_not_default_to_everything_when_lowercase(self):
         self.draft.write_text("#20 Remove old file\nfiles:\n- old.py\n")
         self.run_pm()

@@ -1,4 +1,4 @@
-"""Read issue drafts for pm c and commit only the changes assigned to each entry."""
+"""Read Commit.md for pm c and commit only the changes assigned to each entry."""
 import argparse
 import os
 from pathlib import Path
@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 
 
 DRAFTS = ("Commit.md", "commit.md", "commit-changes.md")
+TYPE = r"\[(?:FEATURE|FIX)\]"
 
 
 def git(*args, data=None, index=None):
@@ -41,13 +42,13 @@ class Entry:
 
 def parse_draft(text):
     entries = []
-    for block in re.split(r"(?m)(?=^#)", text.strip()):
+    for block in re.split(rf"(?m)^(?=#|{TYPE})", text.strip()):
         block = block.strip().removesuffix("\n---").strip()
         if not block:
             continue
         title = block.splitlines()[0]
-        if not re.fullmatch(r"#[1-9][0-9]*[ \t]+(?!#[0-9])\S.*", title) or "{id}" in block:
-            raise ValueError(f"Expected one issue number and a title, such as '#42 [FIX] Repair login'. Got {title!r}")
+        if not re.fullmatch(rf"(?:#[1-9][0-9]*|{TYPE})[ \t]+(?!#[0-9])\S.*", title) or "{id}" in block:
+            raise ValueError(f"Use '[FIX] Repair login' or '#42 [FIX] Repair login'. Got {title!r}")
         parts = re.split(r"(?im)^[ \t]*files[ \t]*:[ \t]*$", block, maxsplit=1)
         entry = Entry(parts[0].rstrip())
         files = parts[1] if len(parts) == 2 else ""
