@@ -723,6 +723,7 @@ in
       };
     };
     agentTools.account = private.accounts.primary;
+    agentTools.shellTasksUser = user;
   };
 
   services.karakeep = {

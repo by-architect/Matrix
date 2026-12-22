@@ -44,6 +44,7 @@ let
                 && lib.hasInfix "etc/codex/config.toml" args.extraCommands
                 && lib.hasInfix "etc/openshell/merge-codex" args.extraCommands
                 && lib.hasInfix "install -d -m700 sandbox/.codex" args.extraCommands
+                && lib.hasInfix "openshell-project-manager-instructions.md" args.extraCommands
                 && lib.hasInfix "sandbox/.codex/AGENTS.md" args.extraCommands
                 && !(lib.hasInfix "sandbox/.claude/CLAUDE.md" args.extraCommands)
                 && lib.elem "CODEX_HOME=/sandbox/.codex" args.config.Env
@@ -129,14 +130,19 @@ let
   };
   hostPm = (builtins.head pm.config.home.packages).text;
   sandboxPm = (builtins.head pm.options.services.project-manager.sandboxPackages.default).text;
-  # Supply just the chat modules and a synthetic mailbox. The unrelated
+  # Supply just the chat and task modules with synthetic accounts. The unrelated
   # vision service normally imported by agent-tools needs nixpkgs-unstable.
-  mailServer = (base.extendModules {
+  server = base.extendModules {
     modules = [
       ({ config, lib, ... }@args: (import ../modules/server/synapse/agent-tools.nix args) // { imports = [ ]; })
+      ({ config, lib, ... }@args: (import ../modules/server/nextcloud/agent-tools.nix args) // { imports = [ ]; })
       ({ config, lib, pkgs, ... }@args: (import ../modules/server/agent-tools args) // { imports = [ ]; })
       ../modules/server/synapse/mail-fetch.nix
       {
+        services.nextcloud.agentTools = {
+          url = "http://nextcloud.invalid";
+          password = "unused";
+        };
         services.synapse = {
           serverName = "local.test";
           agentTools.shellMailUser = "owner";
@@ -144,8 +150,15 @@ let
         };
       }
     ];
-  }).config;
-  socket = mailServer.systemd.sockets.matrix-synapse-mail;
+  };
+  taskServer = server.extendModules {
+    modules = [ { services.nextcloud.agentTools.shellTasksUser = "owner"; } ];
+  };
+  both = taskServer.config;
+  socket = both.systemd.sockets.matrix-synapse-mail;
+  tasks = both.systemd.sockets.matrix-nextcloud-tasks;
+  noTasks = config: !(config.systemd.sockets ? matrix-nextcloud-tasks)
+    && !config.services.agentTools.groups.nextcloud.config.shellTasks;
   # Inspect generated files with a synthetic home, without building an image.
   files = import ../modules/server/openshell/tool-config.nix {
     inherit lib;
@@ -182,7 +195,8 @@ assert tools.editors.providers == [ ];
 assert tools.github.providers == [ "matrix-github" "example" ];
 assert tools.github.environment == baseEnv // { GH_NO_UPDATE_NOTIFIER = "1"; };
 assert manager.providers == [ "matrix-github" "matrix-gitlab" "codex" ] && !manager.network;
-assert map lib.getName manager.packages == [ "git" "gh" "glab" "codex" "matrix-synapse-mail" ];
+assert map lib.getName manager.packages == [ "git" "gh" "glab" "codex" "matrix-shell-client" ];
+assert lib.hasInfix "matrix tasks list" manager.agentInstructions && tools.empty.agentInstructions == "";
 assert lib.elem withTools.services.openshell.codexPackage manager.packages;
 assert lib.versionAtLeast withTools.services.openshell.codexPackage.version "0.179.0";
 assert manager.environment == baseEnv // {
@@ -196,16 +210,27 @@ assert manager.environment == baseEnv // {
 assert manager.paths == [
   { source = "/home/owner/Projects"; target = "/sandbox/Projects"; readOnly = true; }
   { source = "/var/lib/matrix-synapse-mail"; target = "/sandbox/.synapse"; readOnly = true; }
+  { source = "/var/lib/matrix-nextcloud-tasks"; target = "/sandbox/.nextcloud"; readOnly = true; }
 ];
 assert lib.hasInfix "-L /var/lib/matrix-synapse-mail/mail.sock:/run/matrix-synapse-mail.sock mjolnir"
   laptop.systemd.services.matrix-synapse-mail.serviceConfig.ExecStart;
 assert socket.listenStreams == [ "/run/matrix-synapse-mail.sock" ];
 assert socket.socketConfig.SocketUser == "owner" && socket.socketConfig.SocketMode == "0600";
 assert socket.socketConfig.Service == "matrix-server-agent-tools.service";
-assert lib.elem "matrix-synapse-mail.socket" mailServer.systemd.services.matrix-server-agent-tools.requires;
-assert mailServer.services.agentTools.groups.chat.config.shellMail == {
+assert lib.elem "matrix-synapse-mail.socket" both.systemd.services.matrix-server-agent-tools.requires;
+assert both.services.agentTools.groups.chat.config.shellMail == {
   bot = "@postmoogle:local.test"; mailboxes = [ "inbox@example.invalid" ];
 };
+assert lib.hasInfix "-L /var/lib/matrix-nextcloud-tasks/tasks.sock:/run/matrix-nextcloud-tasks.sock mjolnir"
+  laptop.systemd.services.matrix-nextcloud-tasks.serviceConfig.ExecStart;
+assert tasks.listenStreams == [ "/run/matrix-nextcloud-tasks.sock" ];
+assert tasks.socketConfig.SocketUser == "owner" && tasks.socketConfig.SocketMode == "0600";
+assert tasks.socketConfig.Service == "matrix-server-agent-tools.service";
+assert lib.elem "matrix-nextcloud-tasks.socket" both.systemd.services.matrix-server-agent-tools.requires;
+assert both.services.agentTools.groups.nextcloud.config.shellTasks;
+assert noTasks server.config;
+assert noTasks (taskServer.extendModules { modules = [ { services.agentTools.tools.tasks = false; } ]; }).config;
+assert noTasks (taskServer.extendModules { modules = [ { services.nextcloud.agentTools.tools.tasks = false; } ]; }).config;
 assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
 assert !(lib.hasInfix "/local/bin/matrix-shell" sandboxPm);
 assert lib.hasInfix "matrix-shell-editors:" toolUnits.matrix-openshell-shell-editors.preStart;

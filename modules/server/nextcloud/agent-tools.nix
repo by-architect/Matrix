@@ -27,6 +27,7 @@
 
 let
   cfg = config.services.nextcloud.agentTools;
+  shellTasks = cfg.shellTasksUser != null && cfg.tools.tasks && (config.services.agentTools.tools.tasks or true);
 
   toolNames = [ "calendar" "tasks" "contacts" "cloud_files" "cloud_search" "cloud_api" ];
 in
@@ -107,6 +108,16 @@ in
       '';
     };
 
+    shellTasksUser = lib.mkOption {
+      type = lib.types.nullOr lib.types.nonEmptyStr;
+      default = null;
+      description = ''
+        Local user allowed to forward the private task socket to OpenShell.
+        It can list, add, edit and complete tasks in this account's lists.
+        Null or switching off the tasks tool disables the socket.
+      '';
+    };
+
     tools = lib.genAttrs toolNames (name: lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -126,11 +137,26 @@ in
       }
     ];
 
+    systemd.sockets.matrix-nextcloud-tasks = lib.mkIf shellTasks {
+      wantedBy = [ "sockets.target" ];
+      listenStreams = [ "/run/matrix-nextcloud-tasks.sock" ];
+      socketConfig = {
+        SocketUser = cfg.shellTasksUser;
+        SocketMode = "0600";
+        Service = "matrix-server-agent-tools.service";
+      };
+    };
+    systemd.services.matrix-server-agent-tools = lib.mkIf shellTasks {
+      requires = [ "matrix-nextcloud-tasks.socket" ];
+      after = [ "matrix-nextcloud-tasks.socket" ];
+    };
+
     services.agentTools.groups.nextcloud = {
       module = "tools_nextcloud";
       files = [ ./tools_nextcloud.py ./nextcloud_api.py ];
       tools = lib.filter (name: cfg.tools.${name}) toolNames;
       config = {
+        inherit shellTasks;
         inherit (cfg) url defaultCalendar defaultTaskList;
         user = cfg.username;
         password = cfg.password;
