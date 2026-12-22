@@ -547,7 +547,7 @@ in
       # Apps
       ../../modules/home-manager/apps/git
       ../../modules/home-manager/apps/glab           # GitLab command line (token in the vault)
-      ../../matrix/home/zsh            # nx-rebuild-main: the projects folder's main checkout
+      ../../matrix/home/zsh            # nx-rebuild-main builds from ~/Matrix
       ../../matrix/home/fct            # logged, undoable cp/mv/rm in the shell
       ../../matrix/home/ssh
       ../../modules/home-manager/apps/tmux           # (also saves the sessions at shutdown)
@@ -586,8 +586,10 @@ in
     # PATH) once a day.
     services.git-sync.repos = [
       {
-        name = "MatrixProject";
-        url = private.services.gitUrl;
+        name = "Matrix";
+        url = "https://github.com/by-architect/Matrix";
+        branch = "main";
+        fastForwardOnly = true;
         path = "${home}/Matrix";
         interval = "30min";
       }
@@ -638,6 +640,7 @@ in
       sshPort = logos.sshPort;
     };
     programs.zsh.machines = hostData;   # ssh-<machine> and nx-rebuild-<machine>, for the ones it may reach
+    programs.zsh.mainCheckout = "${home}/Matrix";
 
     programs.deemix.enable = true;   # the deemix command (storage-manager uses its deemix either way)
 
