@@ -120,17 +120,50 @@ Run these commands from any folder. Leave off the host name to work on the curre
 | --- | --- |
 | `matrix build [host]` | Pull the latest `main` in `~/Matrix`, refresh the vault and switch to the new NixOS system. |
 | `matrix update [host]` | Pull `main`, run `nix flake update`, commit changes to `flake.lock` alone and push to the configured repository. Then refresh the vault and build. |
+| `matrix security-update [host]` | Check the running system for known security problems and apply a tested Nixpkgs update when one is available. |
 | `matrix clean [host]` | Delete old system and user generations and collect unused Nix files. This can remove rollback options. |
 
-For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of the three commands for the same host while it is busy shows the running log. The second command is never queued.
+For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of these commands while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued.
 
-All three commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
+These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
 Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. A failed pull, update, commit or push stops the build.
 
 Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands and permissions, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. This first rebuild may ask for the current sudo password. The installer pulls and rebuilds the checkout without updating the flake inputs.
 
 For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. Use `matrix build samsung adb` for a USB cable.
+
+#### Automatic security updates
+
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. New hosts default to off. Each host needs working vault access and permission to push to `main` without a prompt.
+
+| To check | Run on the host |
+| --- | --- |
+| Next scheduled check | `systemctl --user list-timers matrix-security-update.timer` |
+| Last scheduled run | `journalctl --user -u matrix-security-update.service -n 80` |
+| Check now or follow a running job | `matrix security-update` |
+
+The three most recent checks have their own `~/.local/state/matrix/builds/security-*.log` files. During an automatic update, `matrix build` and `matrix update` both follow that same log. Run the original command again after the job finishes if you still need it.
+
+1. Matrix checks the packages and dependencies reachable from `/run/current-system`. Matching happens locally. The first scan downloads several years of vulnerability data. Old generations, standalone user profiles, Android apps and packages inside containers are outside this check.
+2. When it finds a match, Matrix pulls `main` in `~/Matrix` and tries `nix flake update nixpkgs nixpkgs-unstable` in a temporary copy. It stops on local edits, unpublished commits or changes to other inputs. It skips revisions already running and avoids rebuilding a rejected candidate while the inputs and findings stay the same.
+3. Matrix refreshes the vault, builds the proposed system and checks it again. At least one affected package must change and lose a reported problem. A new package and vulnerability match blocks the update. A failed scan or build stops the job.
+4. Matrix commits and pushes only the tested `flake.lock` change, pulls it into `~/Matrix` and switches the local system. A failed push or a different revision on `main` stops the switch. If another host has already published the fix, Matrix can apply it without another commit.
+
+**Scope.** Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart. The timer stays on the release in `flake.nix`. [NixOS 26.05 support ends in December 2026](https://nixos.org/blog/announcements/2026/nixos-2605/), so the release needs a separate upgrade.
+
+#### Which security source is fastest?
+
+Publishers can announce a fix first through their own advisories. Among the public feeds checked, the [CVE Program](https://github.com/CVEProject/cvelistV5#cve-list-v5) gave the earliest general notice. A Common Vulnerabilities and Exposures (CVE) record can appear before anyone has mapped it to a Nix package or a fix has reached the configured branch.
+
+| Source | Timing and use |
+| --- | --- |
+| [CVE List](https://github.com/CVEProject/cvelistV5/releases) | The official repository refreshes about every seven minutes. Matrix reads the hourly batch of changes since midnight and keeps recent reports for 30 days. It uses simple numeric version ranges with explicit affected bounds and matching package names. This early check can miss reports when offline. |
+| [National Vulnerability Database](https://nvd.nist.gov/vuln/data-feeds) and [Vulnix](https://github.com/nix-community/vulnix) | Matrix requires a successful Vulnix scan. It matches versions and recognizes patches named for a CVE. The [pinned scanner](https://github.com/nix-community/vulnix/blob/1.12.4/src/vulnix/nvd.py) rechecks its database after two hours. The hourly CVE check can catch problems while product data is still missing here. |
+| [Nixpkgs security tracker](https://tracker.security.nixos.org/api/docs/) | The [tracker imports daily](https://github.com/NixOS/nix-security-tracker/blob/main/nix/configuration.nix). Its package and branch assessments help investigate uncertain matches. A report can have an unknown status for a release. |
+| [Nixpkgs advisories](https://github.com/NixOS/nixpkgs/security/advisories) and [OSV](https://osv-vulnerabilities.storage.googleapis.com/ecosystems.txt) | Nixpkgs advisories cover project-specific issues, including configuration problems. OSV lists many language ecosystems and lacks a Nixpkgs ecosystem. Neither provides a complete inventory check. |
+
+For example, on December 18, 2026, [the CVE record](https://cveawg.mitre.org/api/cve/CVE-2026-155683) appeared at 14:56 UTC, [the national database entry](https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2026-155683) at 15:18 UTC and [the Nixpkgs issue](https://tracker.security.nixos.org/api/v1/issues/NIXPKGS-2026-4086) on December 20. Timing varies. Package names can overlap, patches can be backported and some reports lack version data. A clean scan cannot guarantee that every problem is fixed.
 
 </details>
 
@@ -219,6 +252,7 @@ Use `matrix shell` on the machine that owns the sandbox. It selects the local ga
 | `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
 | `packages` | Extra Nix packages for this sandbox only. |
 | `agentInstructions` | Extra instructions appended to the shared rules for Codex and Claude in this shell. Applies only when Matrix manages the agent's home. |
+| `skills` | Skill folders with a `SKILL.md` file. Nix installs these in the shell's managed Codex and Claude homes at build time. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
@@ -244,6 +278,34 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 
 When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history inside the sandbox. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
 
+#### Automatic Matrix planner on mjolnir
+
+The `planner` shell runs at startup, even with the laptop off. It watches new mail from configured Postmoogle mailboxes, incoming SMS and the Matrix rooms already used to save links. It reads the message, links and embedded previews visible to the Matrix account. It never visits linked sites or opens attachments.
+
+| What arrives | Nextcloud destination |
+| --- | --- |
+| Appointments, meetings and other scheduled events | **Main** calendar |
+| Personal tasks, missions, assignments and exams | **Main** task list |
+| Project work | **Project** task list |
+
+The first run records the current state and skips old messages and tasks. The planner resumes from there after a restart. It uses mjolnir's time zone, treats date-only events as all-day events and allows an hour for timed events with no stated end. It creates missing destinations on first use. If Main already holds only tasks, the new Main calendar has a separate address.
+
+Every minute it checks both task lists for new or edited open tasks. When a project is clear, it adds its name as a tag, keeping existing tags and the list you chose. It leaves tag-only edits alone. Project names come from the immediate subfolders of Nextcloud's `Projects` folder, refreshed every 15 minutes. Add other names with `services.planner.projectTags`.
+
+The host keeps both account logins. A private connection passes one pending item to the shell at a time. **The configured Codex provider receives message text or changed task details and project names.** The shell has no project files, general network proxy or mail-sending command. The host checks the proposed changes before writing. Pending work stays on mjolnir in `/var/lib/matrix-agent-tools/planner.sqlite3`.
+
+Check the results in Nextcloud. Codex can misread a date or describe the same item differently. The planner skips matching titles with the same start or due time in the destination. A Matrix edit can update an entry it created if you have left it unchanged. It never deletes entries or sends replies. Remove cancelled entries yourself.
+
+Settings live under `services.planner` in [mjolnir's configuration](hosts/mjolnir/default.nix). Nix installs [plan-inbox](matrix/shell-skills/plan-inbox/SKILL.md) in `planner` and [manage-inbox](matrix/shell-skills/manage-inbox/SKILL.md) in `project-manager`. Neither shell needs a skill picker.
+
+Run these commands on mjolnir.
+
+| Command | Result |
+| --- | --- |
+| `matrix shell status planner` | Check the sandbox. |
+| `matrix shell planner planner status` | See whether the first Matrix and task scans finished, how many projects are known and how many jobs are pending or failed. |
+| `matrix shell planner planner retry-failed` | Retry only jobs that exhausted five attempts. |
+
 #### Managing Nextcloud tasks, issues and mail on nebuchadnezzar
 
 The `project-manager` shell has Git, GitHub, GitLab, Codex, `matrix tasks` for Nextcloud and `matrix synapse` for the Postmoogle mailbox rooms. **It can read all of `~/Projects` at `/sandbox/Projects`, including each project's `secrets/` folder.** The share is read-only and the general network proxy stays off.
@@ -252,7 +314,7 @@ Apply mjolnir's configuration first, then nebuchadnezzar's. Save any private she
 
 ##### Nextcloud Tasks
 
-Run `pm shell project-manager codex` on the laptop and ask “What tasks are due by Friday?” or “Add a task to review the release notes tomorrow.” Codex uses the same Nextcloud lists as the Matrix assistant. New tasks go to **Main** unless you name another list. Codex changes tasks on request and leaves the work described in them for you.
+Run `pm shell project-manager codex` on the laptop and ask “What tasks are due by Friday?” or “Add a task to review the release notes tomorrow.” Codex uses **Main** for personal tasks and **Project** for project work unless you name another list. The `matrix tasks add` command defaults to **Main**. Use `--list Project` to select the project list directly.
 
 To check the connection without changing anything, run `pm shell project-manager matrix tasks list`. Inside the shell, you can also run the commands directly.
 

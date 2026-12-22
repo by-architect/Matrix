@@ -103,6 +103,7 @@ in
     # ../../modules/server/ollama                         # Runs AI language models on this machine, for AnythingLLM
     # ../../modules/server/openshell                      # Claude Code and Codex on the subscriptions, in locked-down sandboxes
     # ../../modules/server/oracle                         # Scheduled AI reports, posted into Matrix rooms
+    # ../../modules/server/planner                        # Turn Matrix room updates into Nextcloud events and tasks in OpenShell
     # ../../modules/server/rsshub                         # RSS feeds for sites that have none (RSSHub)
     # ../../modules/server/simplelogin                    # Email aliases: a new address for every site, all reaching your mailbox
     # ../../modules/server/stemdeck                       # Splits songs into vocals, drums, bass and more, in the browser
@@ -347,6 +348,8 @@ in
   #     path = null;                                      # Where to write this target, as JSON records
   #     selector = …;                                     # journalctl selector, e.g. "-t matrix-sync-backup-manager"
   # services.matrix.monitor.enable = true;                # Build matrix monitor, the live screen, and the agent it starts here
+  # services.matrix.securityUpdates.calendar = "*-*-* *:40:00";  # When to check for security fixes, in systemd calendar format
+  # services.matrix.securityUpdates.enable = false;       # Run automatic security updates as the main user
 
   # ---- matrix/system/nx-vault ------------------------------------------
   # programs.nx-vault.keyMakers = { };                    # Keys matrix vault create-key <name> makes and puts into the vault by…
@@ -803,6 +806,7 @@ in
   # services.openshell.selfCheck = true;                  # Ask Claude Code and Codex a sum, each from a throwaway sandbox, after each…
   # services.openshell.shells = [ ];                      # Independent sandboxes to start on this machine at boot
   #   each entry has:
+  #     agentInstructions = "";                           # Additional instructions for Codex and Claude in this shell's managed homes
   #     command = [ ];                                    # Long-running program and arguments
   #     environment = { };                                # Literal, non-secret variables supplied to OpenShell
   #     name = …;                                         # Unique sandbox name, up to 19 lowercase letters, digits and single hyphens
@@ -813,6 +817,7 @@ in
   #       paths.source = …;                               # Existing host path, absolute or starting with ~/ for the OpenShell user
   #       paths.target = …;                               # Location of this share below /sandbox
   #     providers = [ ];                                  # Additional OpenShell providers to attach by name
+  #     skills = [ ];                                     # Skill directories to install in this shell's managed agent homes at build…
   # services.openshell.user = …;                          # The main user, who gets the gateway's client certificate
 
   # ---- modules/server/oracle -------------------------------------------
@@ -840,6 +845,15 @@ in
   #     room = …;                                         # Name of the room to report into
   #     title = "";                                       # Heading put above the answer
   # services.oracle.user = …;                             # The user the oracle runs as, who also owns its folders: the machine's main…
+
+  # ---- modules/server/planner ------------------------------------------
+  # services.planner.calendar = "Main";                   # Nextcloud calendar for scheduled events
+  # services.planner.intervalSeconds = 60;                # Seconds between checks for changes to Nextcloud tasks
+  # services.planner.linkRooms = [ ];                     # Matrix room IDs whose messages and link previews the planner reads
+  # services.planner.personalList = "Main";               # Nextcloud list for exams, assignments and personal tasks
+  # services.planner.projectList = "Project";             # Nextcloud list for project tasks
+  # services.planner.projectTags = [ ];                   # Additional project names to use as tags
+  # services.planner.projectsFolder = null;               # Nextcloud folder whose immediate directory names supply project tags
 
   # ---- modules/server/rsshub -------------------------------------------
   # services.rsshub.browser = false;                      # Use the image with a Chromium browser inside
@@ -895,7 +909,7 @@ in
   #     password = …;                                     # Its password, from the vault
   # services.synapse.formSecret = …;                      # Key Synapse signs the values of its web forms with (form_secret)
   # services.synapse.image = "matrixdotorg/synapse:v1.159.0";  # Synapse container image, pinned
-  # services.synapse.ipRangeWhitelist = [ "100.64.0.0/10" ];  # Private address ranges Synapse may still connect to
+  # services.synapse.ipRangeWhitelist = <the tailnet plus the Docker bridge address for a shared ntfy gateway>;  # Private address ranges Synapse may still connect to
   # services.synapse.macaroonSecretKey = …;               # Key Synapse signs its tokens with (macaroon_secret_key)
   # services.synapse.openFirewall = true;                 # Open port in the firewall
   # services.synapse.port = 8008;                         # Host port for Synapse's client and federation API

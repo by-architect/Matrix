@@ -132,7 +132,8 @@ def main(registry, argv):
     spec = read(name)
     if action == "config" or hasattr(args, "field"):
         settings = {key: spec[key] for key in ("name", "gateway", "environment", "paths", "providers", "command")}
-        settings.update(packages=registry[name]["packages"], network=registry[name]["network"])
+        settings.update(packages=registry[name]["packages"], network=registry[name]["network"],
+                        skills=registry[name].get("skills", []))
         print(json.dumps(settings if action == "config" else settings[args.field], indent=2))
         return
     session(spec, action, getattr(args, "command", None))

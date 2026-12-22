@@ -238,6 +238,7 @@ in
 
   # ── Programs ─────────────────────────────────────────────────────────────────
 
+  services.matrix.securityUpdates.enable = true;
   services.matrix.logger = {
     enable = true;             # copy chosen journal logs into files
     directory = "${home}/.local/share/matrix";

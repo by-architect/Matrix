@@ -33,6 +33,27 @@ let
   publicHost = lib.head (lib.splitString ":" (lib.head (lib.splitString "/"
     (lib.last (lib.splitString "://" config.services.synapse.publicBaseUrl)))));
 
+  # Docker's --add-host below applies to every port on this name. When ntfy
+  # shares it, Synapse also needs the push gateway on the bridge address.
+  synapse = config.services.synapse;
+  ntfy = config.services.ntfy or { };
+  ntfyPort = toString ntfy.tailscaleServePort;
+  localPush = synapse.tailscaleServe && synapse.dnsName == publicHost
+    && (ntfy.tailscaleServe or false)
+    && lib.removeSuffix "/" ntfy.baseUrl == "https://${publicHost}:${ntfyPort}";
+  httpsProxies = {
+    matrix-server-synapse-https-proxy = {
+      enable = synapse.tailscaleServe;
+      port = "443";
+      label = "Synapse";
+    };
+    matrix-server-synapse-ntfy-proxy = {
+      enable = localPush && ntfyPort != "443";
+      port = ntfyPort;
+      label = "ntfy push gateway";
+    };
+  };
+
   # Written from Nix and mounted read-only, so the container cannot drift
   # from it. Only the signing key is made by Synapse itself (unit below).
   homeserverConfig = pkgs.writeText "homeserver.yaml" ''
@@ -62,17 +83,8 @@ let
         cp_min: 5
         cp_max: 10
 
-    # Tailscale addresses are in 100.64.0.0/10, the carrier-grade NAT range,
-    # which Synapse blacklists by default along with every other private
-    # range. That blacklist covers outbound requests to push gateways, so a
-    # pusher pointing at a tailnet address is refused before it is tried — and
-    # the refusal is reported as "DNSLookupError: no results for hostname
-    # lookup", because the resolver drops the blacklisted addresses and finds
-    # nothing left. Nothing is wrong with DNS; curl from inside the same
-    # container resolves it fine.
-    #
-    # Whitelisting the range is what makes phone notifications work at all
-    # here: the whole deployment is reachable only over the tailnet.
+    # Synapse filters private addresses after resolving a push gateway.
+    # A blocked address appears as DNSLookupError even when curl works.
     ${lib.optionalString (config.services.synapse.ipRangeWhitelist != [ ]) ''
     ip_range_whitelist:
     ${lib.concatMapStringsSep "
@@ -180,16 +192,16 @@ in
 
     ipRangeWhitelist = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ "100.64.0.0/10" ];
+      default = [ "100.64.0.0/10" ]
+        ++ lib.optional localPush "${synapse.containerHttpsAddress}/32";
+      defaultText = lib.literalMD "the tailnet plus the Docker bridge address for a shared ntfy gateway";
       example = [ "100.64.0.0/10" "192.168.0.0/16" ];
       description = ''
         Private address ranges Synapse may still connect to.
 
-        Synapse blocks private ranges by default, and Tailscale addresses
-        (100.64.0.0/10) are one of them. Without this, push notifications to
-        a gateway on the tailnet are dropped, with a misleading error:
-        `DNSLookupError: no results for hostname lookup` (DNS is fine).
-        On by default because this server is only reached over the tailnet.
+        The default allows the tailnet. When ntfy shares Synapse's Tailscale
+        name, Docker resolves the gateway to containerHttpsAddress. Include
+        that single address (/32) in any custom list for this setup.
       '';
     };
 
@@ -247,8 +259,9 @@ in
 
         A proxy listens here on 443 and passes each connection on, still
         encrypted, to Tailscale's HTTPS, which refuses connections that do
-        not come in over the tailnet. Docker's own bridge (docker0) by
-        default: every container reaches it, and the home LAN does not.
+        not come in over the tailnet. A local ntfy gateway on the same name
+        also gets a proxy on its own HTTPS port. The default is Docker's
+        bridge (docker0), reachable from containers and private to the host.
       '';
     };
 
@@ -465,16 +478,28 @@ in
       };
     };
 
-    # The proxy's socket (matrix-server-synapse-https-proxy below). FreeBind: it may open before
-    # Docker has made docker0.
-    systemd.sockets."matrix-server-synapse-https-proxy" = lib.mkIf config.services.synapse.tailscaleServe {
-      description = "Synapse's HTTPS for containers";
+    # FreeBind lets the sockets open before Docker creates docker0.
+    systemd.sockets = lib.mapAttrs (_: proxy: lib.mkIf proxy.enable {
+      description = "${proxy.label} HTTPS for containers";
       wantedBy = [ "sockets.target" ];
-      listenStreams = [ "${config.services.synapse.containerHttpsAddress}:443" ];
+      listenStreams = [ "${synapse.containerHttpsAddress}:${proxy.port}" ];
       socketConfig.FreeBind = true;
-    };
+    }) httpsProxies;
 
     systemd.services = lib.mkMerge [
+      # Keep TLS intact so the client checks Tailscale's certificate for the public name.
+      (lib.mapAttrs (name: proxy: lib.mkIf proxy.enable {
+        description = "Forward ${proxy.label} HTTPS from containers to Tailscale";
+        requires = [ "${name}.socket" ];
+        after = [ "${name}.socket" ];
+        serviceConfig = {
+          ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd ${synapse.address}:${proxy.port}";
+          DynamicUser = true;
+          PrivateTmp = true;
+          NoNewPrivileges = true;
+        };
+      }) httpsProxies)
+
       {
         "docker-network-synapse-net" = {
           description = "Create docker network for Synapse containers";
@@ -505,21 +530,6 @@ in
             ${config.services.tailscale.package}/bin/tailscale serve --bg --https=443 \
               http://127.0.0.1:${toString config.services.synapse.port}
           '';
-        };
-
-        # The containers' way to that HTTPS (containerHttpsAddress, dnsOptions above): started by
-        # its socket on the first connection; passes each one on unchanged, so Tailscale's own
-        # certificate for the public name is what the container sees.
-        "matrix-server-synapse-https-proxy" = lib.mkIf config.services.synapse.tailscaleServe {
-          description = "Synapse's HTTPS for containers, passed on to Tailscale's";
-          requires = [ "matrix-server-synapse-https-proxy.socket" ];
-          after = [ "matrix-server-synapse-https-proxy.socket" ];
-          serviceConfig = {
-            ExecStart = "${config.systemd.package}/lib/systemd/systemd-socket-proxyd ${config.services.synapse.address}:443";
-            DynamicUser = true;
-            PrivateTmp = true;
-            NoNewPrivileges = true;
-          };
         };
 
         # Accounts for bots that run elsewhere and so cannot register

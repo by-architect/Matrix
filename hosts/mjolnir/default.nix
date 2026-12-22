@@ -144,6 +144,7 @@ in
     # any machine that imports modules/system/apps/openshell (it fetches the
     # client certificate from here by itself).
     ../../modules/server/openshell
+    ../../modules/server/planner       # an independent OpenShell service for Matrix and Nextcloud
     # T3 Code (desktop app, phone app, browser) driving Claude Code and
     # Codex, in its own OpenShell sandbox "t3": http://<this machine>:3773 on
     # the tailnet.
@@ -538,6 +539,7 @@ in
   services.sudo.rules = [ ];
   services.sudo.user = user;
 
+  services.matrix.securityUpdates.enable = true;
   services.matrix.logger = {
     enable = true;             # copy chosen journal logs into files
     directory = "${home}/.local/share/matrix";
@@ -616,6 +618,13 @@ in
   services.synapse.user = user;      # every bridge too
   services.serverApps.user = user;   # ~/Storage/Data/AppData/server, where they all keep their data
   services.openshell.user = user;
+  services.planner = {
+    linkRooms = config.services.synapse.karakeepLinks.rooms;
+    projectsFolder = "Projects";
+    calendar = "Main";
+    personalList = "Main";
+    projectList = "Project";
+  };
   services.vaultwarden.bitwardenSync.user = user;
   # Where they listen and are reached: this machine's Tailscale address (its vault note).
   services.karakeep.address = me.ip;
