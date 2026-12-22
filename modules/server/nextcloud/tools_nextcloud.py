@@ -39,9 +39,10 @@ import time
 import unicodedata
 from urllib.parse import unquote
 
-from agent_common import (ToolError, choice, clip, flag, is_date_only, need, number,
+from agent_common import (ChoiceRequired, ToolError, assistant_request, choice, clip, flag, is_date_only, need, number,
                           parse_when, seconds_of)
 from file_reader import decode, sniff
+from user_files import user_path
 from nextcloud_api import (NextcloudError, Nextcloud, alarm, alarms_of, categories_of,
                            main_component, new_calendar, new_event, new_todo, now_utc,
                            parse_ics, parse_ics_time, serialize, set_categories, set_time,
@@ -107,6 +108,8 @@ def nc_errors(handler):
         try:
             return await handler(arguments)
         except NextcloudError as error:
+            if assistant_request.get() and error.status == 412:
+                raise ChoiceRequired("The destination exists or the item changed. Ask before continuing.") from error
             raise ToolError(str(error))
     wrapped.__name__ = handler.__name__
     return wrapped
@@ -136,6 +139,21 @@ def duration_trigger(seconds):
     return trigger if trigger != "-P" else "-PT0M"
 
 
+def file_path(path):
+    path = path.strip().strip("/")
+    if assistant_request.get() and path and not user_path(path.split("/")):
+        raise ToolError("Choose a user file outside private folders.")
+    return path
+
+
+def check_reference(reference, collection):
+    if assistant_request.get() and (not reference.startswith("/remote.php/dav/" + collection + "/")
+            or not unquote(reference).isprintable()
+            or any(part in ("..", ".") for part in unquote(reference).split("/"))
+            or any(c in unquote(reference) for c in ("%", "?", "#", "\\"))):
+        raise ToolError("Use the exact identifier returned by Nextcloud.")
+
+
 def register(registry, config, context):
     nc = {}
     default_calendar = config.get("defaultCalendar")
@@ -158,7 +176,7 @@ def register(registry, config, context):
 
         async def read_bytes(self, path):
             try:
-                data, _ = await cloud().files_read_bytes(path.strip("/"))
+                data, _ = await cloud().files_read_bytes(file_path(path))
             except NextcloudError as error:
                 raise ToolError(str(error))
             return data
@@ -166,17 +184,21 @@ def register(registry, config, context):
         async def write_bytes(self, path, data, mime=None):
             """Saved under `path`, or beside it as "name (2).ext" when that is
             taken: nothing of the user's is written over."""
-            path = path.strip("/")
+            path = file_path(path)
             stem, dot, ext = path.rpartition(".")
             if not dot or "/" in ext or " " in ext or len(ext) > 8:
                 stem, ext = path, ""
             candidate, count = path, 1
             try:
                 while await cloud().files_exists(candidate):
+                    if assistant_request.get():
+                        raise ChoiceRequired("A file already exists there. Which new name should I use?")
                     count += 1
                     candidate = f"{stem} ({count})" + (f".{ext}" if ext else "")
-                return await cloud().files_write_bytes(candidate, data, mime)
+                return await cloud().files_write_bytes(candidate, data, mime, create=assistant_request.get())
             except NextcloudError as error:
+                if assistant_request.get() and error.status == 412:
+                    raise ChoiceRequired("That destination has been taken. Which new name should I use?") from error
                 raise ToolError(str(error))
 
     context.shared["nextcloud"] = Files()
@@ -203,6 +225,12 @@ def register(registry, config, context):
         if not found:
             thing = "task list" if component == "VTODO" else "calendar"
             raise ToolError(f"this account has no {thing} that can be written to")
+        return single_collection(found)
+
+    def single_collection(found):
+        if len(found) != 1:
+            raise ChoiceRequired("Which collection?\n" + "\n".join(
+                f"{c['name']}  {c['href']}" for c in found))
         return found[0]
 
     async def default_collection(component, name, default):
@@ -211,9 +239,10 @@ def register(registry, config, context):
         if name or not default:
             return await target(component, name)
         wanted = default.casefold()
-        for cal in await cloud().calendars():
-            if cal["name"].casefold() == wanted and component in cal["components"] and cal["writable"]:
-                return cal
+        matches = [c for c in await cloud().calendars() if c["name"].casefold() == wanted
+                   and component in c["components"] and c["writable"]]
+        if matches:
+            return single_collection(matches)
         return await cloud().make_calendar(default, ("VEVENT", "VTODO") if component == "VEVENT" else ("VTODO",))
 
     def describe_vevent(event, href, calendar_name):
@@ -314,6 +343,7 @@ def register(registry, config, context):
         by_id = by_id or cloud().get_object
         reference = str(reference).strip()
         if reference.startswith("/") or reference.startswith("http"):
+            check_reference(reference, "calendars")
             return await by_id(reference)
         matches = await text_search(reference)
         # A repeating event comes once per occurrence; it is one thing to change.
@@ -324,7 +354,7 @@ def register(registry, config, context):
         if len(exact) == 1 or len(matches) == 1:
             return await by_id((exact or matches)[0]["id"])
         line = event_line if component == "VEVENT" else task_line
-        raise ToolError("several match; call again with one id:\n" + "\n".join(line(m) for m in matches[:10]))
+        raise ChoiceRequired("several match; ask which one:\n" + "\n".join(line(m) for m in matches[:10]))
 
     def repeat_rule(text):
         rule = str(text).strip()
@@ -488,13 +518,14 @@ def register(registry, config, context):
         if arguments.get("remind") is not None:
             set_alarms(event, arguments["remind"])
             changed = True
+        # Resolve the destination before writing any other changes.
+        destination = await target("VEVENT", arguments["calendar"]) if arguments.get("calendar") else None
         href = obj["href"]
         if changed:
             touch(event)
             await cloud().put_object(href, serialize(calendar_obj), etag=obj.get("etag"))
         moved = ""
-        if arguments.get("calendar"):
-            destination = await target("VEVENT", arguments["calendar"])
+        if destination:
             if not href.startswith(destination["href"]):
                 try:
                     href = await cloud().move_object(href, destination["href"])
@@ -718,13 +749,19 @@ def register(registry, config, context):
             describe_task({"href": obj["href"], "ics": serialize(calendar_obj)}, ""))
 
     # ------------------------------------------------------------ contacts
-    def describe_card(card):
+    def card_fields(card):
         fields = {}
         for line in card["vcard"].replace("\r\n", "\n").split("\n"):
             if ":" not in line:
                 continue
             head, value = line.split(":", 1)
-            fields.setdefault(head.split(";")[0].upper(), []).append(value.strip())
+            key = head.split(";")[0].rsplit(".", 1)[-1].upper()
+            if value.strip():
+                fields.setdefault(key, []).append(value.strip())
+        return fields
+
+    def describe_card(card):
+        fields = card_fields(card)
         name = (fields.get("FN") or [""])[0]
         if not name and fields.get("N"):
             name = " ".join(reversed([p for p in fields["N"][0].split(";") if p][:2]))
@@ -743,12 +780,15 @@ def register(registry, config, context):
         "contacts",
         "The user's Nextcloud contacts. op=find: contacts whose name, email, "
         "phone or company contains text. op=add: name (email, phone, "
-        "organisation optional). op=remove: contact id from find.",
+        "organisation optional). Choose book by name or path if several exist. op=remove: contact id from find.",
         {
             "op": {"type": "string", "enum": ["find", "add", "remove"]},
+            "recipient": {"type": "string", "enum": ["phone", "email"],
+                          "description": "For find before a call, SMS or email. Require exactly one recipient."},
             "text": {"type": "string"}, "name": {"type": "string"},
             "email": {"type": "string"}, "phone": {"type": "string"},
             "organisation": {"type": "string"},
+            "book": {"type": "string", "description": "Address book for add"},
             "id": {"type": "string", "description": "For remove"},
         }, ["op"], timeout=60, read_only=False)
     @nc_errors
@@ -763,18 +803,33 @@ def register(registry, config, context):
             for book in books:
                 found += await cloud().addressbook_query(book["href"], text)
             rows = sorted(describe_card(c) for c in found)
+            if arguments.get("recipient"):
+                channel = choice(arguments, "recipient", ["phone", "email"])
+                field = "TEL" if channel == "phone" else "EMAIL"
+                if len(found) != 1 or len(set(card_fields(found[0]).get(field, []))) != 1:
+                    raise ChoiceRequired(f"Which {channel} for {text!r}? Ask for one contact and address.\n"
+                                         + "\n".join(rows[:10]))
             more = f"\n… {len(rows) - 25} more" if len(rows) > 25 else ""
             return f"{len(rows)} contacts matching {text!r}:\n" + ("\n".join(rows[:25]) or "none") + more
         if op == "add":
             name = need(arguments, "name")
+            wanted = str(arguments.get("book") or "").strip().casefold()
+            matches = [b for b in books if not wanted or wanted in (b["name"].casefold(), b["href"].casefold())]
+            if not matches:
+                raise ChoiceRequired("Which address book? " + ", ".join(b["name"] for b in books))
+            book = single_collection(matches)
             uid, card = vcard(name, email=arguments.get("email"), phone=arguments.get("phone"),
                               organisation=arguments.get("organisation"))
-            href = books[0]["href"].rstrip("/") + "/" + uid + ".vcf"
+            href = book["href"].rstrip("/") + "/" + uid + ".vcf"
             await cloud().put_card(href, card, create=True)
-            return f"Added contact {name} to {books[0]['name']}."
+            return f"Added contact {name} to {book['name']}."
         href = need(arguments, "id", "the id contacts op=find shows")
         if not str(href).startswith("/remote.php/dav/addressbooks/"):
             raise ToolError("id must be a contact id as contacts op=find shows it")
+        check_reference(href, "addressbooks")
+        if assistant_request.get() and (not href.endswith(".vcf")
+                or not any(href.rpartition("/")[0] == b["href"].rstrip("/") for b in books)):
+            raise ToolError("Choose a single contact returned by contacts op=find.")
         await cloud().delete_object(href)
         return "Removed the contact."
 
@@ -784,24 +839,28 @@ def register(registry, config, context):
         "Files in the user's Nextcloud. op=list a folder. op=read any file: text as it is; PDF, "
         "Word, Excel, PowerPoint, OpenDocument as their text; a picture described with its "
         "text written out; a recording transcribed (question=… asks something about it). "
-        "op=write (create or replace a text file with content), op=mkdir, op=move (path to "
+        "op=write (create or replace a text file), op=mkdir, op=copy (path to new dest), op=move (path to "
         "dest), op=delete (goes to the Nextcloud trash), op=share (a public link, or with= "
         "another Nextcloud user). To find a file by name use cloud_search.",
         {
-            "op": {"type": "string", "enum": ["list", "read", "write", "mkdir", "move", "delete", "share"]},
+            "op": {"type": "string", "enum": ["list", "read", "write", "mkdir", "copy", "move", "delete", "share"]},
             "path": {"type": "string", "description": "e.g. Documents/notes.md; empty for the top"},
             "content": {"type": "string", "description": "For write: the whole new content"},
             "question": {"type": "string", "description": "For read: what to find out about the file"},
-            "dest": {"type": "string", "description": "For move: the new path"},
+            "dest": {"type": "string", "description": "New path for a copy or move"},
             "with": {"type": "string", "description": "For share: a Nextcloud user name"},
             "read_only": {"type": "boolean", "description": "For share"},
         }, ["op"], timeout=200, read_only=False)
     @nc_errors
     async def cloud_files(arguments):
-        op = choice(arguments, "op", ["list", "read", "write", "mkdir", "move", "delete", "share"], "list")
-        path = str(arguments.get("path") or "").strip().strip("/")
+        op = choice(arguments, "op", ["list", "read", "write", "mkdir", "copy", "move", "delete", "share"], "list")
+        if assistant_request.get() and op in ("move", "delete", "share"):
+            raise ToolError("The assistant can read files and create new copies only.")
+        path = file_path(str(arguments.get("path") or ""))
         if op == "list":
             entries = await cloud().files_list(path)
+            if assistant_request.get():
+                entries = [e for e in entries if user_path(e["path"].strip("/").split("/"))]
             entries.sort(key=lambda e: (e["type"] != "folder", e["name"].casefold()))
             rows = [f"{e['name']}{'/' if e['type'] == 'folder' else ''}"
                     + (f"  ({e['size']} bytes)" if e["type"] == "file" and e["size"] is not None else "")
@@ -820,11 +879,21 @@ def register(registry, config, context):
         if op == "write":
             if arguments.get("content") is None:
                 raise ToolError("content is required (the whole new file)")
-            await cloud().files_write(path, arguments["content"])
+            await cloud().files_write(path, arguments["content"], create=assistant_request.get())
             return f"Wrote /{path} ({len(arguments['content'])} characters)."
         if op == "mkdir":
             await cloud().files_mkdir(path)
             return f"Made the folder /{path}."
+        if op == "copy":
+            dest = file_path(str(need(arguments, "dest")))
+            if not dest:
+                raise ToolError("Give the new copy a name.")
+            if assistant_request.get():
+                folder, _, name = path.rpartition("/")
+                if not any(e["name"] == name and e["type"] == "file" for e in await cloud().files_list(folder)):
+                    raise ToolError("Choose a single file to copy.")
+            await cloud().files_copy(path, dest)
+            return f"Copied /{path} to /{dest}."
         if op == "move":
             dest = str(need(arguments, "dest")).strip().strip("/")
             await cloud().files_move(path, dest)
@@ -872,6 +941,10 @@ def register(registry, config, context):
                 entries = await cloud().search(provider_id, text, limit)
             except NextcloudError:
                 continue
+            if assistant_request.get() and "file" in provider_id.casefold():
+                entries = [e for e in entries
+                           if user_path([p for p in (e.get("subline") or "").split("/") if p]
+                                        + [e.get("title") or ""])]
             if entries:
                 groups.append(f"{provider_name}:\n" + "\n".join(
                     f"  {e.get('title')}" + (f" — {e.get('subline')}" if e.get("subline") else "")
@@ -898,6 +971,16 @@ def register(registry, config, context):
         kind = choice(arguments, "kind", ["ocs", "dav"])
         method = str(need(arguments, "method")).upper()
         path = str(need(arguments, "path"))
+        if assistant_request.get():
+            if method not in ("GET", "PROPFIND", "REPORT"):
+                raise ToolError("Use the dedicated Nextcloud tools for changes.")
+            if kind == "dav":
+                # Do not let a raw DAV request bypass the file tool's path checks.
+                collection = "addressbooks" if path.startswith("/remote.php/dav/addressbooks/") else "calendars"
+                check_reference(path, collection)
+            elif (not re.fullmatch(r"/apps/[A-Za-z0-9_/-]+", path) or path.startswith("/apps/files")
+                  or arguments.get("data")):
+                raise ToolError("Use an app's read-only OCS endpoint.")
         if kind == "ocs":
             if method not in ("GET", "POST", "PUT", "DELETE"):
                 raise ToolError("OCS takes GET, POST, PUT or DELETE")

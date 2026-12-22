@@ -52,6 +52,10 @@ NS_DECL = (
 class NextcloudError(RuntimeError):
     """Anything the server refused, phrased for a model to read and retry."""
 
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
 
 # Control characters XML 1.0 does not allow, raw or as references. Nextcloud
 # passes them through from what a client stored (a task pasted from a
@@ -368,7 +372,7 @@ class Nextcloud:
                 if response.status not in ok:
                     raise NextcloudError(
                         f"{method} {path} -> {response.status} "
-                        f"{text.strip()[:300] or response.reason}"
+                        f"{text.strip()[:300] or response.reason}", response.status
                     )
                 return response.status, dict(response.headers), text
         except asyncio.TimeoutError:
@@ -389,7 +393,8 @@ class Nextcloud:
             ) as response:
                 if response.status not in (allowed or range(200, 300)):
                     text = (await response.text())[:300]
-                    raise NextcloudError(f"{method} {path} -> {response.status} {text.strip() or response.reason}")
+                    raise NextcloudError(f"{method} {path} -> {response.status} {text.strip() or response.reason}",
+                                         response.status)
                 if limit and int(response.headers.get("Content-Length") or 0) > limit:
                     raise NextcloudError(f"{path} is larger than {limit // (1024 * 1024)} MB")
                 body = bytearray()
@@ -733,10 +738,13 @@ class Nextcloud:
             "content": text[:limit],
         }
 
-    async def files_write(self, path, content):
+    async def files_write(self, path, content, *, create=False):
+        headers = {"Content-Type": "text/plain; charset=utf-8"}
+        if create:
+            headers["If-None-Match"] = "*"
         status, _, _ = await self.request(
             "PUT", self.files_path(path), body=content,
-            headers={"Content-Type": "text/plain; charset=utf-8"}, timeout=120,
+            headers=headers, timeout=120,
         )
         return {"path": path, "status": status}
 
@@ -744,13 +752,15 @@ class Nextcloud:
         _, headers, data = await self.request_bytes("GET", self.files_path(path), limit=limit)
         return data, (headers.get("Content-Type") or "").split(";")[0]
 
-    async def files_write_bytes(self, path, data, content_type="application/octet-stream"):
+    async def files_write_bytes(self, path, data, content_type="application/octet-stream", *, create=False):
         """A file of any kind; the folders on the way are made first."""
         folders = path.strip("/").split("/")[:-1]
         for depth in range(1, len(folders) + 1):
             await self.files_mkdir("/".join(folders[:depth]))
-        await self.request_bytes("PUT", self.files_path(path), data=data,
-                                 headers={"Content-Type": content_type or "application/octet-stream"})
+        headers = {"Content-Type": content_type or "application/octet-stream"}
+        if create:
+            headers["If-None-Match"] = "*"
+        await self.request_bytes("PUT", self.files_path(path), data=data, headers=headers)
         return path.strip("/")
 
     async def files_exists(self, path):
@@ -767,6 +777,11 @@ class Nextcloud:
             headers={"Destination": self.files_path(destination), "Overwrite": "F"},
         )
         return {"from": source, "to": destination}
+
+    async def files_copy(self, source, destination):
+        await self.request("COPY", self.files_path(source),
+                           headers={"Destination": self.files_path(destination), "Overwrite": "F", "Depth": "0"},
+                           allowed=(201,))
 
     async def files_mkdir(self, path):
         await self.request("MKCOL", self.files_path(path), allowed=(201, 405))

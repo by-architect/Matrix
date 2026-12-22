@@ -13,6 +13,16 @@
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude load on every opening.
 #
+# A Matrix host with the assistant room, voice service and OpenShell can
+# run them through one private worker. Keep the model key on the host.
+#   imports = [ ../../matrix/system/assistant-shell ];
+#   services.agent.phoneAddress = net.hosts.logos.ip;
+#   services.agent.model = "claude-sonnet-5-6";
+#   services.agent.prompt = builtins.readFile ../../matrix/shell-skills/personal-assistant/SKILL.md;
+# For a shell that needs just one direct connection, set its tcp entry
+# alongside its other settings and leave network off.
+#   tcp.web = { binary = lib.getExe pkgs.curl; host = "host.openshell.internal"; port = 3130; };
+#
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing server app.
 #

@@ -176,6 +176,7 @@ in
         inherit (synapse) serverName;
         deviceId = "MATRIXAGENTTOOLS";
         inherit (cfg) kinds feedKinds;
+        smsPrefix = (bridge "sms").userPrefix or null;
         ownBots = map userId cfg.ownBots;
         autoJoin = map userId cfg.autoJoin;
         musicBot = if cfg.musicBot == null then null else userId cfg.musicBot;

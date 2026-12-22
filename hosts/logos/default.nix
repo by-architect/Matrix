@@ -189,7 +189,7 @@ in
     ../../modules/android/apps/e-devlet
 
     # Own builds and apps installed by hand: their settings and backups
-    # ../../modules/android/apps/dicio-debug
+    ../../modules/android/apps/dicio-debug        # keep the voice client for mjolnir across strict rebuilds
     ../../modules/android/apps/haber-kupu
     ../../modules/android/apps/hadith
     ../../modules/android/apps/vantage
@@ -617,7 +617,7 @@ in
     useUserPackages = true;
     backupFileExtension = "backup";               # a file of the user's in the way is moved aside, not refused
     extraSpecialArgs = { inherit inputs hostName; };
-    users.${me.user} = {
+    users.${me.user} = { config, ... }: {
       home.stateVersion = "26.05";                # the Home Manager release first used here. Never change it.
       imports = [
         # The login user's modules, from modules/home-manager, as a PC's home-manager.users imports them:
@@ -627,6 +627,10 @@ in
       programs.git.settings.user = private.gitUser;
       programs.git.allowedSigningKey = vault."matrix-ssh-main".pub;   # the main key pair's public half checks signed commits
       programs.zsh.machines = hostData;   # ssh-<machine> for the machines this one may reach
+      # The server's SSH filesystem follows these links on the phone.
+      # The assistant only sees these two storage roots through its file service.
+      home.file."assistant-shared".source = config.lib.file.mkOutOfStoreSymlink "/storage/emulated/0";
+      home.file."assistant-card".source = config.lib.file.mkOutOfStoreSymlink private.cardRoot;
     };
   };
 

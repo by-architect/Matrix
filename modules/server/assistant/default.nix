@@ -191,7 +191,7 @@ in
         WorkingDirectory = statePath;
         ExecStart = "${python}/bin/python3 ${src}/assistant.py --config ${assistantConfig}";
         # agent-tools' token, read by systemd as root: the file stays agent-tools' own.
-        LoadCredential = config.services.agent.loadCredential;
+        LoadCredential = lib.mkIf (config.services.agent.shellSocket == null) config.services.agent.loadCredential;
         Restart = "always";
         # Long enough that a persistent fault cannot hammer Synapse's login
         # rate limiter into locking the account out.

@@ -77,7 +77,7 @@ let
     (lib.concatMap (g: g.tools) (lib.attrValues allGroups));
 
   serverConfig = pkgs.writeText "matrix-agent-tools.json" (builtins.toJSON {
-    inherit (cfg) address port;
+    inherit (cfg) address port assistant;
     inherit tokenFile stateDir enabledTools;
     timezone = if config.time.timeZone != null then config.time.timeZone else "UTC";
     reader = { inherit (cfg) vision transcribe; };
@@ -91,6 +91,7 @@ let
     cp ${./agent_common.py} $out/agent_common.py
     cp ${./shell_socket.py} $out/shell_socket.py
     cp ${./file_reader.py} $out/file_reader.py
+    cp ${./user_files.py} $out/user_files.py
     ${lib.concatMapStrings (file: ''
       cp ${file} $out/${baseNameOf (toString file)}
     '') (lib.unique (lib.concatMap (g: g.files) (lib.attrValues allGroups)))}
@@ -109,6 +110,12 @@ in
       "The user names the repository each time (the agent asks when they do not); github.owners finds a repository by its name alone.")
   ];
   options.services.agentTools = {
+    assistant = lib.mkOption {
+      type = lib.types.nullOr lib.types.attrs;
+      default = null;
+      internal = true;
+      description = "Fixed CLIProxyAPI connection for the private assistant socket.";
+    };
     port = lib.mkOption {
       type = lib.types.port;
       default = 8012;

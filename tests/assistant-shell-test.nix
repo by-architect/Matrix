@@ -1,0 +1,108 @@
+# Evaluate the worker, the room and the voice service without a live vault.
+{ nixpkgs ? <nixpkgs> }:
+let
+  pkgs = import nixpkgs { };
+  inherit (pkgs) lib;
+  # The real host imports the unstable CLIProxyAPI service. Keep only
+  # its settings here so the fixture works with stable nixpkgs alone.
+  withoutImports = module: { config, lib, pkgs, ... }@args:
+    (import module args) // { imports = [ ]; };
+  server = import ../hosts/mjolnir {
+    inherit pkgs lib;
+    config = { };
+    pkgs-unstable = pkgs;
+    hostName = "mjolnir";
+    system = pkgs.stdenv.hostPlatform.system;
+    inputs = { };
+  };
+  system = import (nixpkgs + "/nixos/lib/eval-config.nix") {
+    system = pkgs.stdenv.hostPlatform.system;
+    specialArgs.pkgs-unstable = pkgs;
+    modules = [
+      ../modules/server/openshell
+      ../modules/server/common.nix
+      ../modules/server/nextcloud
+      ../modules/server/synapse/sms.nix
+      (withoutImports ../modules/server/agent-tools)
+      (withoutImports ../modules/server/agent)
+      (withoutImports ../matrix/system/assistant-shell)
+      (withoutImports ../matrix/system/voice)
+      (withoutImports ../modules/server/assistant)
+      (withoutImports ../modules/server/nextcloud/agent-tools.nix)
+      (withoutImports ../modules/server/synapse/agent-tools.nix)
+      {
+        options.services.cliproxyapi = lib.mkOption { type = lib.types.attrs; };
+        config = {
+          boot.isContainer = true;
+          system.stateVersion = "26.05";
+          networking.hostName = "local";
+          users.users.owner = { isNormalUser = true; uid = 1001; };
+          services = {
+            serverApps.user = "owner";
+            openshell = { user = "owner"; address = "127.0.0.1"; dnsName = "local.test"; selfCheck = false; };
+            cliproxyapi = { settings.server.port = 8017; apiKey = "unused"; };
+            agent = { inherit (server.services.agent) model prompt; phoneAddress = "192.0.2.1"; };
+            agentTools = {
+              address = "127.0.0.1";
+              weatherLocation = server.services.agentTools.weatherLocation;
+              vision.model = server.services.agent.model;
+            };
+            assistant = { user = "owner"; password = "unused"; };
+            voice = { address = "127.0.0.1"; allowedHosts = [ ]; };
+            nextcloud = {
+              user = "owner"; address = "127.0.0.1"; dataPath = "/tmp/nextcloud";
+              admin = { username = "owner"; password = "unused"; };
+              database = { name = "cloud"; user = "owner"; password = "unused"; };
+              agentTools = { password = "unused"; shellTasksUser = "owner"; };
+            };
+            synapse = {
+              user = "owner"; serverName = "local.test"; address = "127.0.0.1";
+              admin.username = "owner"; dataPath = "/tmp/synapse";
+              bridges.sms.appservice = { asToken = "unused"; hsToken = "unused"; };
+              agentTools.musicBot = "music";
+            };
+          };
+        };
+      }
+    ];
+  };
+  cfg = system.config;
+  shell = builtins.head cfg.services.openshell.shells;
+  names = map lib.getName shell.packages;
+  units = cfg.systemd.services;
+  sockets = cfg.systemd.sockets;
+  agent = cfg.services.agent;
+  errors = map (c: c.message) (lib.filter (c: !c.assertion) cfg.assertions);
+in
+assert lib.assertMsg (errors == [ ]) (builtins.toJSON errors);
+assert agent.model == "claude-sonnet-5-6";
+assert lib.hasInfix "personal-assistant" agent.prompt;
+assert server.services.voice.allowedHosts == [ "mjolnir" "logos" ];
+assert cfg.services.agentTools.weatherLocation == "Istanbul";
+assert cfg.services.agentTools.groups.chat.config.smsPrefix == "sms_";
+assert lib.elem "music" cfg.services.agentTools.groups.chat.tools;
+assert lib.all (name: lib.elem name cfg.services.agentTools.groups.nextcloud.tools)
+  [ "calendar" "tasks" "contacts" "cloud_files" "cloud_search" "cloud_api" ];
+assert builtins.attrNames agent.settings == [ "httpTimeout" "model" "shellSocket" ];
+assert shell.name == "assistant" && shell.command == [ "/bin/assistant" "serve" ];
+assert lib.all (name: lib.elem name names)
+  [ "gh" "curl" "rsync" "fct" "fct-cp" "fct-rsync" "mpc" "logos" "files" "assistant" ];
+assert !lib.elem "android-tools" names && !lib.elem "fct-rm" names && !lib.elem "fct-mv" names;
+assert !shell.network && builtins.attrNames shell.tcp == [ "web" ];
+assert shell.tcp.web.host == "host.openshell.internal" && shell.tcp.web.port == 3130;
+assert units."matrix-assistant-device@".environment.MPD_HOST == agent.phoneAddress;
+assert units."matrix-assistant-device@".environment.MPD_PORT == "6600";
+assert shell.providers == [ "matrix-github" ];
+assert lib.all (share: lib.hasPrefix "/var/lib/matrix-assistant/" share.source) shell.paths;
+assert (builtins.head shell.paths).readOnly;
+assert lib.hasInfix "matrix-shell-assistant:" units.matrix-openshell-shell-assistant.preStart;
+assert lib.all (s: s.socketConfig.SocketMode == "0600" && s.socketConfig.SocketUser == "owner")
+  [ sockets.matrix-assistant-tools sockets.matrix-assistant-device ];
+assert lib.elem "matrix-assistant-tools.socket" units.matrix-server-agent-tools.requires;
+assert lib.all (u: !(u.serviceConfig ? LoadCredential)
+  && lib.elem "matrix-openshell-shell-assistant.service" u.after
+  && lib.elem "matrix-assistant" u.serviceConfig.SupplementaryGroups)
+  [ units.matrix-server-assistant units.matrix-server-voice ];
+assert lib.hasInfix "device.py" units."matrix-assistant-device@".serviceConfig.ExecStart;
+assert lib.hasInfix "assistant-web.json" units.matrix-assistant-web.serviceConfig.ExecStart;
+true

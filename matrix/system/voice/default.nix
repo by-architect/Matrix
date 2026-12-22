@@ -272,7 +272,7 @@ in
         SyslogIdentifier = "matrix-voice";
         ExecStart = "${python}/bin/python3 ${src}/voice_server.py --config ${voiceConfig}";
         # agent-tools' token, read by systemd as root: the file stays agent-tools' own.
-        LoadCredential = config.services.agent.loadCredential;
+        LoadCredential = lib.mkIf (config.services.agent.shellSocket == null) config.services.agent.loadCredential;
         Restart = "always";
         RestartSec = "15s";
         ProtectHome = true;

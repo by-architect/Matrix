@@ -41,7 +41,7 @@ import time
 import aiohttp
 from aiohttp import web
 
-from agent import Agent, LimitReached
+from agent import connect, LimitReached
 
 log = logging.getLogger("voice")
 
@@ -56,8 +56,10 @@ PHRASES = {
                       "en": "I did not hear anything. Could you say that again?"},
     "agent_failed": {"tr": "Şu anda cevap veremiyorum, bir sorun oluştu.",
                      "en": "I cannot answer right now; something went wrong."},
-    "limit_reached": {"tr": "Kullanım sınırına ulaşıldı. Saat {time} sonrasında tekrar sor.",
-                      "en": "Limit reached. Ask again after {time}."},
+    "limit_reached": {"tr": "Kullanım sınırı saat {time} itibarıyla yenilenecek. Durdum. Önceki işlemleri kontrol et.",
+                      "en": "Limit reached until {time}. I stopped. Check earlier actions before repeating them."},
+    "limit_unknown": {"tr": "Kullanım sınırına ulaşıldı. Durdum. Önceki işlemleri kontrol et.",
+                      "en": "Limit reached. I stopped. Check earlier actions before repeating them."},
     "link": {"tr": "bir bağlantı", "en": "a link"},
     "more_on_screen": {"tr": "Devamı ekranda.", "en": "The rest is on the screen."},
 }
@@ -245,7 +247,7 @@ class Server:
 
     @web.middleware
     async def guard(self, request, handler):
-        if self.allowed and request.remote not in self.allowed:
+        if request.remote not in self.allowed:
             log.warning("refused %s: not an allowed address", request.remote)
             return web.json_response({"error": "this address may not use the voice service"}, status=403)
         if self.token:
@@ -267,9 +269,10 @@ class Server:
             answer = await ask_agent(self.agent, session_of(request), transcript, language)
             ok, error = True, ""
         except LimitReached as limit:
-            log.warning("agent: limit reached until %s", limit.reset_text())
-            answer = phrase("limit_reached", language).format(time=limit.reset_text())
-            ok, error = False, f"limit reached until {limit.reset_text()}"
+            log.warning("agent: limit reached")
+            answer = (phrase("limit_reached", language).format(time=limit.reset_text())
+                      if limit.reset_known else phrase("limit_unknown", language))
+            ok, error = False, "limit reached"
         except Exception as problem:  # noqa: BLE001 -- spoken to the user
             log.error("agent: %s", problem)
             answer, ok, error = phrase("agent_failed", language), False, str(problem)
@@ -286,8 +289,7 @@ class Server:
             audio, audio_type = b"", ""
             error = error or f"speech output failed: {problem}"
         timings["tts"] = round(time.monotonic() - started, 2)
-        log.info("%s %s: %r -> %r %s", "ok" if ok else "FAIL", language, transcript[:80],
-                 answer[:80], timings)
+        log.info("%s %s %s", "ok" if ok else "FAIL", language, timings)
         return web.json_response({
             "ok": ok, "error": error, "transcript": transcript, "language": language,
             "answer": answer, "spoken": spoken.replace("\n", " "),
@@ -360,7 +362,7 @@ class Server:
         return web.Response(body=audio, content_type=audio_type)
 
     async def reset(self, request):
-        self.agent.reset(session_of(request))
+        await self.agent.reset(session_of(request))
         return web.json_response({"ok": True})
 
     async def health(self, _request):
@@ -376,7 +378,7 @@ class Server:
 async def run(config):
     server = Server(config)
     server.http = aiohttp.ClientSession()
-    server.agent = Agent(server.http, config["agent"], config["conversationsPath"])
+    server.agent = connect(server.http, config["agent"], config["conversationsPath"])
     app = web.Application(middlewares=[server.guard], client_max_size=25 * 1024 * 1024)
     app.router.add_post("/v1/ask", server.ask)
     app.router.add_post("/v1/ask-text", server.ask_text)

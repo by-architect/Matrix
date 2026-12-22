@@ -19,6 +19,7 @@ was cut short is not kept, so asking again later starts it over.
 """
 
 import asyncio
+import hashlib
 import itertools
 import json
 import logging
@@ -28,7 +29,7 @@ import time
 
 import aiohttp
 
-from llm_client import LimitReached, LLMError, complete
+from llm_client import LimitReached, LLMError, complete, retry_after_seconds
 
 log = logging.getLogger("agent")
 
@@ -38,7 +39,18 @@ MAX_TOOL_CHARS = 40000
 MAX_KEPT_TOOL_CHARS = 4000
 PROTOCOL = "2025-06-18"
 
-__all__ = ["Agent", "LimitReached", "LLMError"]
+__all__ = ["Agent", "connect", "LimitReached", "LLMError"]
+
+
+class AskUser(Exception):
+    """No more actions this turn, even if the model sent several together."""
+
+
+def connect(session, config, state_dir):
+    if config.get("shellSocket"):
+        from assistant_client import ShellClient
+        return ShellClient(config["shellSocket"], config["httpTimeout"])
+    return Agent(session, config, state_dir)
 
 
 def text_of(content):
@@ -74,11 +86,14 @@ def read_token(config):
 
 
 class Agent:
-    def __init__(self, session, config, state_dir):
+    def __init__(self, session, config, state_dir, *, command=None):
         self.session = session
         self.config = config
         self.state_dir = state_dir
-        self.token = read_token(config)
+        # Only the in-sandbox worker supplies the command runner and uses
+        # a private Unix connector in place of bearer credentials.
+        self.command = command
+        self.token = None if command else read_token(config)
         self.ids = itertools.count(1)
         self.tool_list = None
         self.tool_list_at = 0.0
@@ -92,7 +107,8 @@ class Agent:
         try:
             async with self.session.post(
                 self.config["mcpUrl"], json=body,
-                headers={"Authorization": f"Bearer {self.token}"},
+                headers={"Authorization": f"Bearer {self.token}"} if self.token else {},
+                allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=timeout),
             ) as response:
                 raw = await response.text()
@@ -121,6 +137,14 @@ class Agent:
                     "parameters": tool.get("inputSchema") or {"type": "object", "properties": {}},
                 },
             } for tool in listed.get("tools") or []]
+            if self.command:
+                self.tool_list.append({"type": "function", "function": {
+                    "name": "shell",
+                    "description": "Run a command inside the assistant OpenShell sandbox. "
+                                   "Use one array element per argument. No shell expansion.",
+                    "parameters": {"type": "object", "required": ["argv"], "properties": {
+                        "argv": {"type": "array", "items": {"type": "string"}, "minItems": 1}}},
+                }})
             self.tool_list_at = time.monotonic()
             log.info("%d tools from agent-tools", len(self.tool_list))
         return self.tool_list
@@ -131,15 +155,25 @@ class Agent:
             parsed = json.loads(arguments or "{}")
         except ValueError:
             return f"ERROR: the arguments were not valid JSON: {arguments[:200]}"
+        if not isinstance(parsed, dict):
+            return "ERROR: expected a JSON object."
+        if name == "shell" and self.command:
+            return await self.command(parsed.get("argv"))
         started = time.monotonic()
         try:
             result = await self.rpc("tools/call", {"name": name, "arguments": parsed},
                                     timeout=self.config.get("toolTimeout", 600))
         except (LLMError, asyncio.TimeoutError) as error:
             log.warning("tool %s failed: %s", name, error)
-            return f"ERROR: the tool could not be run: {error}"
+            raise AskUser(f"No result from {name}. Check for changes before repeating it.") from error
         text = "\n".join(part.get("text", "") for part in result.get("content") or []
                          if isinstance(part, dict) and part.get("type") == "text")
+        meta = result.get("_meta") or {}
+        if "matrix/limit" in meta:
+            delay = retry_after_seconds({"Retry-After": meta["matrix/limit"]})
+            raise LimitReached(text, delay)
+        if meta.get("matrix/ask"):
+            raise AskUser(text)
         log.info("tool %s %s in %.1fs", name, "FAIL" if result.get("isError") else "ok",
                  time.monotonic() - started)
         return ("ERROR: " + text) if result.get("isError") else text
@@ -147,6 +181,11 @@ class Agent:
     # -- conversations -------------------------------------------------------
 
     def path(self, conversation):
+        if self.command:
+            # Distinct room IDs can differ only by punctuation or beyond
+            # the filename length limit. Never share their histories.
+            name = hashlib.sha256(conversation.encode()).hexdigest()
+            return os.path.join(self.state_dir, name + ".json")
         name = re.sub(r"[^A-Za-z0-9_.-]", "_", conversation)[:120]
         return os.path.join(self.state_dir, name + ".json")
 
@@ -165,7 +204,7 @@ class Agent:
             json.dump(turns[-self.config.get("historyTurns", 12):], handle, ensure_ascii=False)
         os.replace(temporary, path)
 
-    def reset(self, conversation):
+    async def reset(self, conversation):
         try:
             os.remove(self.path(conversation))
         except FileNotFoundError:
@@ -203,6 +242,7 @@ class Agent:
         turns = self.load(conversation)
         turn = [{"role": "user", "content": text}]
         steps = self.config.get("maxSteps", 16)
+        ask_user = False
         for step in range(steps):
             payload = {
                 "model": self.config["model"],
@@ -214,7 +254,7 @@ class Agent:
             if tools:
                 payload["tools"] = tools
                 # The last round answers with what it has, instead of one more call.
-                payload["tool_choice"] = "none" if step == steps - 1 else "auto"
+                payload["tool_choice"] = "none" if ask_user or step == steps - 1 else "auto"
             reply = await complete(self.session, self.config, payload)
             choice = (reply.get("choices") or [{}])[0]
             message = choice.get("message") or {}
@@ -227,10 +267,19 @@ class Agent:
                 turn.append({"role": "assistant", "content": answer})
                 self.save(conversation, turns + [turn])
                 return answer
+            if payload.get("tool_choice") != "auto":
+                raise LLMError("The model requested another action when only an answer was allowed.")
             turn.append({"role": "assistant", "content": words or None, "tool_calls": calls})
             for call in calls:
                 function = call.get("function") or {}
-                result = await self.call_tool(function.get("name") or "", function.get("arguments"))
+                if ask_user:
+                    result = "Skipped pending clarification."
+                else:
+                    try:
+                        result = await self.call_tool(function.get("name") or "", function.get("arguments"))
+                    except AskUser as question:
+                        ask_user = True
+                        result = f"Ask the user to choose before continuing. {question}"
                 turn.append({"role": "tool", "tool_call_id": call.get("id"),
                              "content": clipped(result, MAX_TOOL_CHARS)})
         # Unreachable while the last round forbids tool calls; kept as a stop.

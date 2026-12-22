@@ -10,9 +10,8 @@
 #   3. {datetime} in `prompt` becomes the current time on every question.
 #   4. When the subscription's limit is reached it does not wait: the room
 #      or the phone says "limit reached" and when it resets.
-#   5. No service of its own: the assistant (modules/server/assistant) and the
-#      voice service (matrix/system/voice) import it and run it, each with
-#      agent-tools' token handed over by systemd (LoadCredential).
+#   5. With matrix/system/assistant-shell the room and voice service use
+#      a single worker in OpenShell. Standalone clients run the loop locally.
 #
 # Use it:      import it in a host: imports = [ …/modules/server/agent ];
 #              (the assistant and voice modules import it themselves; it brings agent-tools and cliproxyapi)
@@ -30,7 +29,7 @@ in
     model = lib.mkOption {
       type = lib.types.str;
       default = "claude-haiku-5-5(xhigh)";
-      example = "claude-sonnet-5-5(high)";
+      example = "claude-sonnet-5-6";
       description = ''
         Model that answers and calls the tools.
 
@@ -102,11 +101,20 @@ in
       description = "Bearer key for `endpoint`: the key CLIProxyAPI's clients send.";
     };
 
+    shellSocket = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      internal = true;
+      description = "Shared worker socket when the assistant runs in OpenShell.";
+    };
+
     settings = lib.mkOption {
       type = lib.types.attrs;
       internal = true;
       readOnly = true;
-      default = {
+      default = if cfg.shellSocket != null then {
+        inherit (cfg) model httpTimeout shellSocket;
+      } else {
         inherit (cfg) model prompt maxTokens maxSteps historyTurns httpTimeout endpoint apiKey;
         fullTurns = 3;
         mcpUrl = tools.url;
@@ -123,6 +131,7 @@ in
       default = pkgs.runCommand "matrix-agent-src" { } ''
         mkdir -p $out
         cp ${./agent.py} $out/agent.py
+        cp ${./assistant_client.py} $out/assistant_client.py
         cp ${import ../synapse/llm-client-lib.nix { inherit pkgs; }} $out/llm_client.py
       '';
       description = "agent.py and the client library it uses, to copy next to a program.";

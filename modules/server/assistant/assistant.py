@@ -40,13 +40,13 @@ import urllib.parse
 
 import aiohttp
 
-from agent import Agent, LimitReached, LLMError
+from agent import connect, LimitReached, LLMError
 from matrix_client import Matrix
 
 log = logging.getLogger("assistant")
 
-HELP = ("Ask me anything about your calendar, tasks, chats, mail, Nextcloud files, "
-        "GitHub issues, music or the web, in plain words. Photos, files and voice messages "
+HELP = ("Ask about your calendar, tasks, contacts, chats, mail, Nextcloud files, "
+        "GitHub, calls, apps and music on Logos, prayer times or weather. Photos, files and voice messages "
         "work too. !reset starts a fresh conversation.")
 
 ATTACHMENTS = {"m.image": "photo", "m.file": "file", "m.audio": "recording", "m.video": "video"}
@@ -99,6 +99,11 @@ async def accept_invites(matrix, config, rooms, batch):
     invited = (batch.get("rooms") or {}).get("invite") or {}
     for room_id, room in invited.items():
         events = (room.get("invite_state") or {}).get("events") or []
+        inviter = next((e.get("sender") for e in events if e.get("type") == "m.room.member"
+                        and e.get("state_key") == matrix.user_id
+                        and e.get("content", {}).get("membership") == "invite"), None)
+        if inviter not in config["allowedSenders"]:
+            continue
         name = next((e.get("content", {}).get("name") for e in events
                      if e.get("type") == "m.room.name"), None)
         if name not in config["rooms"] and room_id not in rooms.values():
@@ -106,7 +111,7 @@ async def accept_invites(matrix, config, rooms, batch):
             continue
         try:
             await matrix.join(room_id)
-            if name and rooms.get(name) != room_id:
+            if name in config["rooms"] and rooms.get(name) != room_id:
                 rooms[name] = room_id
                 save_rooms(config["statePath"], rooms)
             log.info("joined %s (%s)", name or room_id, room_id)
@@ -157,6 +162,8 @@ async def handle(matrix, agent, config, warned, locks, pending, room_id, event):
     if event.get("type") != "m.room.message" or event.get("sender") == matrix.user_id:
         return
     content = event.get("content") or {}
+    if content.get("org.matrix.agent.outgoing"):
+        return
     msgtype = content.get("msgtype")
     if msgtype != "m.text" and msgtype not in ATTACHMENTS:
         return
@@ -211,8 +218,7 @@ async def flush_later(matrix, agent, config, locks, pending, room_id, note, wait
     if note not in pending.get(room_id, []):
         return  # a message took it along
     notes = pending.pop(room_id, [])
-    text = "\n\n".join(notes + ["[Nothing else was said with it: say in a sentence or two what it "
-                                 "is, and do what it plainly asks for, or ask what to do with it.]"])
+    text = "\n\n".join(notes + ["[Describe the attachment briefly and ask what to do with it.]"])
     async with locks[room_id]:
         await answer(matrix, agent, config, room_id, text, False)
 
@@ -221,17 +227,18 @@ async def answer(matrix, agent, config, room_id, body, reset):
     dots = asyncio.create_task(keep_typing(matrix, room_id))
     try:
         if reset:
-            agent.reset(room_id)
+            await agent.reset(room_id)
             reply = "Fresh start: I have forgotten this room's conversation."
         else:
             reply = await agent.ask(room_id, body)
     except LimitReached as limit:
-        log.warning("%s: limit reached until %s", room_id, limit.reset_text())
-        reply = (f"Limit reached: the Claude usage limit is used up until {limit.reset_text()}. "
-                 "Ask again after that.")
+        until = f" until {limit.reset_text()}" if limit.reset_known else ""
+        log.warning("%s: limit reached%s", room_id, until)
+        reply = (f"Claude limit reached{until}. Stopped without retrying. "
+                 "Check any earlier actions before repeating them.")
     except asyncio.TimeoutError:
         reply = (f"The agent did not answer within {config['agent']['httpTimeout'] // 60} minutes. "
-                 "Ask for something smaller, or try again.")
+                 "Check for changes before repeating the request.")
     except (LLMError, aiohttp.ClientError) as error:
         log.error("%s: %s", room_id, error)
         reply = f"That went wrong: {error}"
@@ -252,8 +259,8 @@ async def run(config):
     pending = collections.defaultdict(list)   # room -> notes of files not yet passed on
     async with aiohttp.ClientSession() as session:
         matrix = await Matrix.login(session, config["homeserver"], config["login"], config["password"])
-        agent = Agent(session, config["agent"],
-                      os.path.join(os.path.dirname(config["statePath"]), "conversations"))
+        agent = connect(session, config["agent"],
+                        os.path.join(os.path.dirname(config["statePath"]), "conversations"))
         rooms = await ensure_rooms(matrix, config)
         log.info("answering in %s as %s, with %s",
                  ", ".join(config["rooms"]), matrix.user_id, config["agent"]["model"])

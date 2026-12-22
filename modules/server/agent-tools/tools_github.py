@@ -51,7 +51,7 @@ import time
 
 import aiohttp
 
-from agent_common import ToolError, ago, choice, clip, need, number
+from agent_common import ChoiceRequired, ToolError, ago, assistant_request, choice, clip, need, number
 
 API = "https://api.github.com"
 
@@ -369,7 +369,7 @@ def register(registry, config, context):
         if not text:
             if not required:
                 return None
-            raise ToolError("No repository was named. Ask the user which repository they mean -- "
+            raise ChoiceRequired("No repository was named. Ask the user which repository they mean -- "
                             "do not choose one yourself. Their repositories, most recently worked on "
                             f"first: {await repo_names()}")
         link = REPO_LINK.search(text)
@@ -388,11 +388,11 @@ def register(registry, config, context):
                     owner, name = found[0]["full_name"].split("/", 1)
                     break
                 if len(found) > 1:
-                    raise ToolError(f"several of the user's repositories match {text!r}: "
+                    raise ChoiceRequired(f"several of the user's repositories match {text!r}: "
                                     + ", ".join(repo["full_name"] for repo in found[:10])
                                     + ". Ask the user which one.")
             else:
-                raise ToolError(f"none of the user's repositories is called {text!r}. Ask the user; "
+                raise ChoiceRequired(f"none of the user's repositories is called {text!r}. Ask the user. "
                                 f"theirs are: {await repo_names()}")
         name = name.removesuffix(".git")
         if not owner or not name or "/" in name:
@@ -446,11 +446,13 @@ def register(registry, config, context):
         info = await repository(owner, name)
         try:
             return info, check(info)
+        except ChoiceRequired:
+            raise
         except ToolError:
             info = await repository(owner, name, fresh=True)
             return info, check(info)
 
-    def board_for(info, wanted=None):
+    def board_for(info, wanted=None, *, optional=False):
         """The board this repository's issues go on, or None."""
         boards = info["boards"]
         if wanted:
@@ -463,8 +465,13 @@ def register(registry, config, context):
                 return partial[0]
             raise ToolError(f"{info['name']} has no board called {wanted!r}; its boards: "
                             + (", ".join(board["title"] for board in boards) or "none"))
-        open_boards = [board for board in boards if not board["closed"]]
-        return (open_boards or boards or [None])[0]
+        candidates = [board for board in boards if not board["closed"]] or boards
+        if assistant_request.get() and len(candidates) > 1:
+            if optional:
+                return None
+            raise ChoiceRequired("Which GitHub board? " + ", ".join(
+                f"{board['title']} (#{board['number']})" for board in candidates))
+        return candidates[0] if candidates else None
 
     # --------------------------------------------------------------- board
 
@@ -643,8 +650,8 @@ def register(registry, config, context):
             return (exact or matches)[0]
         if not matches:
             raise ToolError(f"no issue on {info['name']} is titled like {text!r}")
-        board = board_for(info)
-        raise ToolError("several match; call again with issue = one number:\n"
+        board = board_for(info, optional=True)
+        raise ChoiceRequired("Several issues match. Ask for one issue number.\n"
                         + "\n".join(issue_line(issue, board) for issue in matches[:10]))
 
     # ---------------------------------------------------------------- tool
@@ -751,7 +758,7 @@ def register(registry, config, context):
             issue = await find_issue(owner, name, info, reference)
             full = (await github().graphql(FULL_ISSUE_QUERY, owner=owner, name=name,
                                            number=issue["number"]))["repository"]["issue"]
-            board = board_for(info)
+            board = board_for(info, arguments.get("board"), optional=True)
             lines = [issue_line(full, board, me), full["url"]]
             if full.get("assignees", {}).get("nodes"):
                 lines.append("assigned to " + ", ".join(a["login"] for a in full["assignees"]["nodes"]))
@@ -773,9 +780,10 @@ def register(registry, config, context):
             sort = choice(arguments, "sort", ["created", "updated", "comments"], "created")
 
             def filters(info):
-                board = board_for(info, arguments.get("board"))
+                filtered = any(arguments.get(k) for k in ("column", "progress", "status"))
+                board = board_for(info, arguments.get("board"), optional=not filtered and op != "off_board")
                 wanted = []
-                if arguments.get("column") or arguments.get("progress") or arguments.get("status"):
+                if filtered:
                     if not board:
                         raise ToolError(f"{info['name']} is linked to no board")
                     wanted = wanted_values(board, arguments)
@@ -937,7 +945,7 @@ def register(registry, config, context):
         moves = arguments.get("column") or arguments.get("progress") or arguments.get("status")
 
         def target(info):
-            board = board_for(info, arguments.get("board"))
+            board = board_for(info, arguments.get("board"), optional=not moves)
             if not moves:
                 return board, []
             if not board:

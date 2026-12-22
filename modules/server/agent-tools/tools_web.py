@@ -24,7 +24,7 @@ from html.parser import HTMLParser
 
 import aiohttp
 
-from agent_common import ToolError, choice, clip, need, number
+from agent_common import ToolError, assistant_request, choice, clip, need, number, parse_when, zone_of
 
 USER_AGENT = "Mozilla/5.0 (X11; Linux x86_64) matrix-agent-tools/1.0"
 MAX_BYTES = 3 * 1024 * 1024
@@ -131,8 +131,12 @@ def register(registry, config, context):
         kwargs.setdefault("max_redirects", 5)
         async with context.session.get(url, headers=headers, timeout=timeout(seconds),
                                        **kwargs) as response:
-            body = await response.content.read(MAX_BYTES + 1)
-            return response, body
+            body = bytearray()
+            async for chunk in response.content.iter_chunked(65536):
+                body.extend(chunk)
+                if len(body) > MAX_BYTES:
+                    break
+            return response, bytes(body[:MAX_BYTES + 1])
 
     async def get_json(url, seconds=15):
         response, body = await get(url, seconds, headers={"Accept": "application/json"})
@@ -142,6 +146,9 @@ def register(registry, config, context):
 
     # -------------------------------------------------------------- fetching
     async def fetch(url, offset, length, links):
+        # The proxy checks the actual destination at connect time, even
+        # if DNS changed after the initial public address check.
+        proxy = (context.config.get("assistant") or {}).get("webProxy") if assistant_request.get() else None
         if "://" not in url:
             url = "https://" + url
         # Redirects are followed by hand, so each address is checked before
@@ -150,7 +157,7 @@ def register(registry, config, context):
         for _ in range(6):
             await public_only(url)
             try:
-                response, body = await get(url, 25, allow_redirects=False)
+                response, body = await get(url, 25, allow_redirects=False, proxy=proxy)
             except asyncio.TimeoutError:
                 raise ToolError(f"{url} did not answer within 25 seconds")
             except aiohttp.ClientError as error:
@@ -312,26 +319,48 @@ def register(registry, config, context):
                         f"{daily['precipitation_probability_max'][i]}%")
         return "\n".join(rows)
 
+    async def prayer_times(arguments):
+        city = str(arguments.get("location") or default_place).strip()
+        if not city:
+            raise ToolError("Ask which city to use for prayer times.")
+        day = parse_when(arguments.get("date") or "today", zone_of(zone_name)).date()
+        query = urllib.parse.urlencode({"city": city, "country": arguments.get("country") or "Turkey",
+                                        "method": 13})
+        url = f"https://api.aladhan.com/v1/timingsByCity/{day:%d-%m-%Y}?{query}"
+        data = (await get_json(url)).get("data") or {}
+        meta = data.get("meta") or {}
+        times = data.get("timings") or {}
+        names = ("Fajr", "Sunrise", "Dhuhr", "Asr", "Maghrib", "Isha")
+        if (data.get("date", {}).get("gregorian", {}).get("date") != day.strftime("%d-%m-%Y")
+                or meta.get("method", {}).get("id") != 13 or not all(times.get(k) for k in names)):
+            raise ToolError("Could not verify the date and Diyanet prayer times for that location.")
+        return (f"{city}, {day} ({meta.get('timezone', 'local time')}, AlAdhan, Diyanet method 13)\n"
+                + "\n".join(f"{k} {times[k]}" for k in names))
+
     @registry.tool(
         "web",
         "The internet: read a web page as text (fetch; long pages continue with "
         "offset), search the web (search), check whether the internet works from "
         "the server (check; for another machine use device what=internet), the "
         "location of an IP address or of the server's own (ip), and the weather "
-        "with a 3-day forecast (weather).",
+        "with a 3-day forecast (weather), or daily prayer times (prayer_times, Diyanet method).",
         {
-            "op": {"type": "string", "enum": ["fetch", "search", "check", "ip", "weather"]},
+            "op": {"type": "string", "enum": ["fetch", "search", "check", "ip", "weather", "prayer_times"]},
             "url": {"type": "string", "description": "For fetch: the address"},
             "query": {"type": "string", "description": "For search: what to look for"},
             "ip": {"type": "string", "description": "For ip: the address; empty for the server's own"},
-            "location": {"type": "string", "description": "For weather: a city; default the home city"},
+            "location": {"type": "string", "description": "City for weather or prayer times, default home"},
+            "country": {"type": "string", "description": "Country for prayer times, default Turkey"},
+            "date": {"type": "string", "description": "Prayer date YYYY-MM-DD, today or tomorrow"},
             "offset": {"type": "integer", "description": "For fetch: where to continue reading"},
             "links": {"type": "boolean", "description": "For fetch: also list the page's links"},
             "limit": {"type": "integer", "description": "For search: how many results (default 6)"},
         },
         ["op"], timeout=60)
     async def web(arguments):
-        op = choice(arguments, "op", ["fetch", "search", "check", "ip", "weather"])
+        op = choice(arguments, "op", ["fetch", "search", "check", "ip", "weather", "prayer_times"])
+        if op == "prayer_times":
+            return await prayer_times(arguments)
         if op == "fetch":
             return await fetch(need(arguments, "url"), number(arguments, "offset", 0, 0, 10**8),
                                6000, bool(arguments.get("links")))

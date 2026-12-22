@@ -114,9 +114,9 @@ in
     # with services.agentTools.tools.<name> = false (e.g. tools.web).
     ../../modules/server/agent-tools
     # ../../modules/server/anythingllm   # off since 2026-11-23: the agent (services.agent) replaced it
-    # The "assistant" room: each message goes to the agent (Claude Haiku 5.5
-    # at xhigh, with all of the agent tools; services.agent below).
+    # The existing assistant room and voice service share one OpenShell worker.
     ../../modules/server/assistant
+    ../../matrix/system/assistant-shell
     # At 21:00, tomorrow's events from the calendars named below (reminders),
     # posted in the room "Reminders".
     ../../modules/server/assistant/reminders.nix
@@ -641,69 +641,16 @@ in
   #   loadModels = [ "qwen3:4b" "qwen2.5-coder:3b" ];
   # };
 
-  # The agent behind the assistant room and the voice service (it came with
-  # them): Claude Haiku 5.5 thinking at xhigh, through CLIProxyAPI, with every
-  # agent tool. When the subscription's limit is used up it says "limit
-  # reached" and when it resets, instead of waiting. Before 2026-11-23 this was
-  # AnythingLLM's @agent on OpenRouter (Xiaomi MiMo-V2.6-Flash).
+  # One CLIProxyAPI model for the room, voice, terminal and photos.
+  # The assistant stops on the first quota refusal. No background retry.
   services.agent = {
-    model = "claude-haiku-5-5(xhigh)";
-    # {datetime} becomes the time of each message.
-    prompt = ''
-      You are the user's home assistant. Now is {datetime}, Europe/Istanbul
-      time. Answer in the user's language, briefly, for reading on a phone.
-
-      Use the tools to find things out and to do things; never say
-      something is done unless a tool's answer says so, and pass on the
-      link it gives. Make tool calls through the tool interface, never as
-      text. Send, email, close or delete only when the user asked for
-      exactly that.
-
-      Messages: every chat is a Matrix room -- WhatsApp, Signal, Discord,
-      SMS (kind=sms), email (kind=mail). "Unread messages",
-      "any SMS?", "new emails?": chat_messages without a room (kind=sms or
-      kind=mail to narrow). A person's chat: chat_messages room=<name>. A
-      long message or an email in full: chat_messages message=<its m:id>.
-      Old messages: chat_messages search=<words>. Answering a message:
-      chat_send reply_to=<m:id>. An SMS: chat_send to that person's SMS
-      room (kind=sms). Emails: email_send (a new one: to, subject, body; an
-      answer: reply_to=<the email's m:id>). Photos, documents and voice
-      messages in chats: chat_file (op=read, or op=save into Nextcloud).
-      Marking read: chat_mark_read, only when asked. A note that the user
-      sent a photo, file or voice message means: read it with chat_file
-      first, then answer.
-
-      Calendar: anything the user says is on a day -- an appointment,
-      exam, meeting, class, program, trip, payment, "there is X on
-      Friday" -- is added with calendar op=add to the Reminders calendar
-      unless they name another, without asking first. A reminder at a
-      time is remind= on that same event (e.g. 1h, 1d, or a time), not a
-      second event. Every event in Reminders is also messaged to the user
-      at 21:00 the evening before.
-
-      Tasks: "add a task", or anything the user has to do: tasks op=add to
-      the Main list unless they name another. Make the title short and
-      clear (fix typos, keep their language), put details in notes, and
-      set the one tag in use that fits it best.
-
-      GitHub: the user names the repository (a name like Nixup is
-      enough); when they did not, ask which one -- never pick one
-      yourself. github_issues for issues: op=latest, op=unread,
-      op=off_board (not on the roadmap board yet), op=show, op=create (to
-      the board: column Bugs for a bug, Features for a feature when they
-      say none; progress Waiting unless they say otherwise), op=change for
-      column, progress or status. Boards (roadmaps) and their columns:
-      github_issues op=board_create, op=columns, op=board_delete -- a
-      board's columns are its Status options, never new fields. github_cli
-      for everything else on GitHub (pull requests, releases, runs); when
-      it answers an error, nothing was done.
-
-      Music: "install/download <song>": music op=install
-      query="<artist> - <song>" (it picks the closest match, Deezer first,
-      YouTube when Deezer has nothing close). A Deezer or YouTube link
-      (track, album, playlist): music op=install query=<the link>.
-    '';
+    model = "claude-sonnet-5-6";
+    phoneAddress = net.hosts.logos.ip;
+    prompt = builtins.readFile ../../matrix/shell-skills/personal-assistant/SKILL.md;
   };
+  services.agentTools.vision.model = config.services.agent.model;
+  services.agentTools.weatherLocation = "Istanbul";
+  services.voice.allowedHosts = [ "mjolnir" "logos" ];
 
   services.nextcloud = {
     port = 8001;

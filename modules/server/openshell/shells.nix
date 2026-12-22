@@ -76,6 +76,17 @@ let
         description = "Long-running program and arguments. Leave empty for OpenShell's interactive login shell.";
       };
       network = lib.mkEnableOption "access to the host's HTTP and SOCKS proxy";
+      tcp = mkOption {
+        type = types.attrsOf (types.submodule {
+          options = {
+            binary = mkOption { type = types.nonEmptyStr; };
+            host = mkOption { type = types.nonEmptyStr; };
+            port = mkOption { type = types.port; };
+          };
+        });
+        default = { };
+        description = "Named direct TCP connections, each for one program, host and port.";
+      };
     };
   };
 
@@ -235,7 +246,10 @@ let
       read_write = [ "/tmp" "/dev/null" "/dev/pts" "/dev/ptmx" ];
     };
     landlock.compatibility = "best_effort";
-    network_policies = lib.optionalAttrs shell.network {
+    network_policies = lib.mapAttrs' (name: rule: lib.nameValuePair "matrix_tcp_${name}" {
+      endpoints = [ { inherit (rule) host port; protocol = "tcp"; tls = "skip"; } ];
+      binaries = [ { path = rule.binary; } ];
+    }) shell.tcp // lib.optionalAttrs shell.network {
       matrix_network = config.lib.openshellNetwork.networkRule;
     };
   });
@@ -256,7 +270,7 @@ let
   entries = map entryFor cfg.shells;
   registry = lib.listToAttrs (map ({ shell, spec, ... }: lib.nameValuePair shell.name {
     inherit spec;
-    inherit (shell) network;
+    inherit (shell) network tcp;
     packages = packageNames shell;
   }) entries);
   service = { shell, image, spec }:

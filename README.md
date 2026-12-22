@@ -21,6 +21,44 @@
 <details>
 <summary><h3>assistant</h3></summary>
 
+Use the existing assistant room, speak from Logos or open `matrix shell assistant` on mjolnir. All three use the same [personal assistant skill](matrix/shell-skills/personal-assistant/SKILL.md). Each room, voice session and the terminal keep separate histories. Send `!help` or `!reset` in the room. In the terminal, use `assistant reset`.
+
+The assistant asks when a name, number, app or destination is unclear. It can read and send messages in rooms your Synapse account has joined, including bridged mail and SMS. End-to-end encrypted messages and attachments need a client with the decryption keys. Sending a text to a new number waits for the SMS bridge to confirm the room. Delivery can still be pending on the phone.
+
+Nextcloud supplies contacts, calendars, tasks and files. New events go to **Reminders** and new tasks to **Main** unless you name another list. Weather and prayer times default to Istanbul. AlAdhan calculates the prayer times with the Turkish Diyanet method (13). Times may differ from the published timetable.
+
+Try these commands on mjolnir after applying the host settings.
+
+```sh
+matrix shell status assistant
+matrix shell assistant assistant ask "When is the next prayer?"
+matrix shell assistant
+# Inside the shell
+assistant tools
+assistant ask "What is on my calendar tomorrow?"
+assistant call tasks '{"op":"list"}'
+mpc status
+logos apps vlc
+logos search fdroid VLC
+files list nebuchadnezzar:Documents
+files du logos:Download
+files copy nebuchadnezzar:Documents/notes.txt logos:Download/notes-copy.txt
+```
+
+**Phone and files**
+
+- `logos call NUMBER` starts a call on Logos. `logos search play QUERY` and `logos search fdroid QUERY` return package names. `logos install STORE PACKAGE` and `logos remove PACKAGE` change the phone immediately. Play or Aurora Store may need you to finish on the phone. Removal asks Android to keep app data. The next strict Logos rebuild can reverse manual app changes.
+- `mpc` controls playback on Logos, including search, queue additions, play, pause, next, previous (`prev`) and volume. The server keeps the phone's Android debugging connection and restricts it to the listed actions.
+- `files` reads files and copies files or folders to unused names in existing folders. Use `mjolnir:` or `nebuchadnezzar:` for home folders, `storage:` for the server's storage disk, `logos:` for shared phone storage, `card:` for its memory card and `work:` for `/sandbox/work`. Remote devices need to be online. Host home folders stay outside the shell. Hidden paths, links, known credential names and private service directories are excluded. Keep secrets in the designated private folders.
+- Use `du`, `rsync --ignore-existing`, `fct cp`, `fct rsync`, `fct status` and `fct log` in the writable work area. Nextcloud file commands also enforce new names and block moves, deletion and sharing links.
+- `curl` goes through a public web proxy on ports 80 and 443. `gh` uses the gateway's GitHub sign-in. **Programs in this shell can use the assistant's tools and GitHub permissions.** Only run trusted commands here.
+
+**Setup**
+
+Apply the updated configurations with `matrix build logos` and `matrix build mjolnir` once the changes are on main. Logos supplies the shared storage links, music player and SMS bridge. Its Dicio entry keeps the manually installed voice client across rebuilds. The server starts the shell and connects the existing room and voice services. New conversations start with empty history.
+
+The model in `hosts/mjolnir/default.nix` is `claude-sonnet-5-6`. Check that the local CLIProxyAPI lists that exact name. The first quota response stops the request without retry or model change. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
+
 </details>
 
 <details>
@@ -224,6 +262,7 @@ Use `matrix shell` on the machine that owns the sandbox. It selects the local ga
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
 | `providers` | Additional OpenShell credential providers to attach by name. |
 | `network` | Set to `true` to allow the host proxy at `host.openshell.internal:3129`. This allows access to private services too. Configure clients explicitly, for example with `curl --proxy http://host.openshell.internal:3129`. |
+| `tcp` | Named direct connections with an executable path in `binary`, a `host` and a `port`. Each rule permits that program to send raw traffic to that address. The default is empty. |
 
 Extra packages, host shares and providers start empty. Proxy access starts off. Use real paths without symbolic links. For a single file, the service creates a hard link under `services.openshell.dataPath`, so the file must be on the same filesystem. Sharing a folder works across filesystems.
 
@@ -656,6 +695,10 @@ Run `setup-server-vaultwarden.sh` to update the domain or rotate the admin token
 
 <details>
 <summary><h3>voice</h3></summary>
+
+Point the Dicio voice client on Logos at mjolnir's private address on port `8013`. The app sends recordings to `/v1/ask`. Mjolnir transcribes Turkish or English, asks the assistant and returns speech and text. Say “next track” or “müziği duraklat” to control the music player on Logos.
+
+Use the same session name for follow-up answers. The service also accepts `/v1/ask-text` for typed input and `/v1/reset` to forget a voice conversation. Only mjolnir and Logos are configured for voice access. Matrix voice messages use the server's transcription service and stay in their room's conversation.
 
 </details>
 

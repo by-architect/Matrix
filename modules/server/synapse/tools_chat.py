@@ -57,7 +57,7 @@ import urllib.parse
 
 import aiohttp
 
-from agent_common import (ToolError, choice, clip, flag, local_time, need, number,
+from agent_common import (ChoiceRequired, ToolError, assistant_request, choice, clip, flag, local_time, need, number,
                           parse_when, seconds_of, zone_of)
 from file_reader import sniff
 
@@ -223,6 +223,7 @@ class Chat:
         self.own_bots = set(config.get("ownBots") or [])
         self.auto_join = set(config.get("autoJoin") or [])
         self.joining = set()
+        self.sms_lock = asyncio.Lock()
         self.refs = collections.OrderedDict()   # short ref -> (room id, event id)
         self.ready = asyncio.Event()
         self.problem = "still connecting to Matrix"
@@ -465,6 +466,9 @@ class Chat:
 
     def match(self, query, kind=None):
         """Rooms that answer to `query`, best first."""
+        if (query or "").strip().startswith("!"):
+            room = self.rooms.get(query.strip())
+            return [(100, room)] if room and self.in_kind(room, kind) else []
         wanted = (query or "").strip().lower()
         number_wanted = digits(wanted)
         scored = []
@@ -476,7 +480,7 @@ class Chat:
                 continue
             label = room.label(self.me).lower()
             members = " ".join((room.members.get(u) or "") + " " + u for u in room.senders).lower()
-            if wanted == room.id.lower() or wanted == room.alias.lower():
+            if wanted == room.alias.lower():
                 score = 100
             elif wanted == label:
                 score = 90
@@ -616,6 +620,10 @@ class Chat:
         return found, results.get("count", len(found))
 
     async def send_content(self, room, content):
+        if assistant_request.get():
+            # A message sent as the owner to the assistant's own room
+            # must never be treated as a fresh instruction from the owner.
+            content = dict(content, **{"org.matrix.agent.outgoing": True})
         self._txn += 1
         data = await self.request(
             "PUT", f"rooms/{urllib.parse.quote(room.id)}/send/m.room.message/agent{self._txn}",
@@ -627,6 +635,49 @@ class Chat:
         if relates:
             content["m.relates_to"] = relates
         return await self.send_content(room, content)
+
+    async def sms_room(self, number):
+        """Use the local SMS bridge's number identity and wait for its ready notice."""
+        prefix = self.config.get("smsPrefix")
+        if not prefix:
+            raise ToolError("This server has no SMS bridge for new numbers.")
+        number = re.sub(r"[ ()-]", "", number)
+        if not re.fullmatch(r"\+?[0-9]{3,15}", number):
+            raise ChoiceRequired("Which single phone number should receive the text?")
+        digits_only = number.lstrip("+")
+        # The bridge adds '+' for long international numbers. Do not silently
+        # change a short international number into a local one.
+        international = len(digits_only) > 10 and not digits_only.startswith("0")
+        if number.startswith("+") and not international:
+            raise ChoiceRequired("The SMS bridge cannot verify this international number. Which SMS room?")
+        address = ("+" if international else "") + digits_only
+        ghost = f"@{prefix}{digits_only}:{self.config['serverName']}"
+        async with self.sms_lock:
+            existing = [room for room in self.rooms.values()
+                        if ghost in room.members or ghost in room.heroes
+                        or any(m["sender"] == ghost for m in room.messages)]
+            if len(existing) == 1 and self.kind_of(existing[0]) == "sms":
+                return existing[0]
+            # The bridge groups some national/international forms by their
+            # last ten digits. Never send to an approximate match.
+            candidates = existing or [room for _, room in self.match(number, "sms")]
+            if candidates:
+                raise ChoiceRequired("Which SMS room should receive this text? Check the full number.\n"
+                                     + "\n".join(f"{r.label(self.me)}  id={r.id}" for r in candidates[:10]))
+            created = await self.request("POST", "createRoom", body={
+                "name": f"SMS: {address}", "preset": "private_chat", "invite": [ghost],
+            }, timeout=20)
+            for _ in range(30):
+                room = self.rooms.get(created["room_id"])
+                if room:
+                    for message in room.messages:
+                        if message["sender"] != ghost or message["msgtype"] != "m.notice":
+                            continue
+                        if message["text"].startswith(f"Texts to {address} go out from your phone"):
+                            return room
+                        raise ChoiceRequired("The SMS bridge did not confirm a new chat. Which existing SMS room?")
+                await asyncio.sleep(0.5)
+        raise ChoiceRequired("The SMS bridge did not confirm the new room. No text sent. Check the room first.")
 
     async def mark_read(self, room):
         if not room.messages:
@@ -705,11 +756,13 @@ def pick(chat, query, kind, purpose):
     matches = chat.match(query, kind)
     if not matches:
         hint = f" among {kind} rooms" if kind and kind not in ("all", "any") else ""
+        if purpose == "send":
+            raise ChoiceRequired(f"No room matches {query!r}{hint}. Which chat should receive it?")
         raise ToolError(f"no room matches {query!r}{hint}; chat_rooms lists them")
     best_score = matches[0][0]
-    best = [room for score, room in matches if score == best_score]
-    if len(best) > 1 and purpose == "send":
-        raise ToolError("several rooms match; call again with kind= or with the room id as to=:\n"
+    best = [room for score, room in matches if score == best_score or best_score < 90]
+    if len(best) > 1:
+        raise ChoiceRequired("Several rooms match. Ask which room to use.\n"
                         + "\n".join(f"{chat.describe(room, with_preview=False)}  id={room.id}"
                                     for room in best[:10]))
     return best[0]
@@ -747,6 +800,7 @@ def register(registry, config, context):
             "kind": {"type": "string", "enum": kinds, "description": "Default all. " + kind_help},
             "unread_only": {"type": "boolean"},
             "limit": {"type": "integer", "description": "How many rooms (default 30)"},
+            "offset": {"type": "integer", "description": "How many rooms to skip for the next page"},
         }, [], timeout=60)
     async def chat_rooms(arguments):
         await chat.wait()
@@ -756,8 +810,10 @@ def register(registry, config, context):
             rooms = [room for room in rooms if chat.unread(room)]
         rooms.sort(key=lambda room: -room.last_ts())
         limit = number(arguments, "limit", 30, 1, 300)
-        rows = [chat.describe(room) for room in rooms[:limit]]
-        more = f"\n… and {len(rooms) - limit} more rooms" if len(rooms) > limit else ""
+        offset = number(arguments, "offset", 0, 0, 10**8)
+        end = offset + limit
+        rows = [f"{chat.describe(room)}  id={room.id}" for room in rooms[offset:end]]
+        more = f"\n… {len(rooms) - end} more rooms, continue with offset={end}" if len(rooms) > end else ""
         people = [room for room in rooms if chat.in_kind(room, "people")]
         total = sum(len(chat.unread(room)) for room in people)
         head = (f"{len(rooms)} rooms ({len(people)} with people, {total} unread messages there)"
@@ -898,7 +954,7 @@ def register(registry, config, context):
     @registry.tool(
         "chat_send",
         "Send a message as the user into one chat: a person's WhatsApp/Signal/Discord chat, "
-        "an SMS thread (it goes out as a text message), or any room. reply_to=<m:id> answers "
+        "an SMS thread (kind=sms and a full number can start a new one), or any room. reply_to=<m:id> answers "
         "that message. file=<m:id> sends the file of that message (a photo, a PDF) along; "
         "cloud_file=<Nextcloud path> sends a file from the user's Nextcloud. Emails go with "
         "email_send. Only when the user asked to send it, with the text they want.",
@@ -923,8 +979,15 @@ def register(registry, config, context):
             relates = {"m.in_reply_to": {"event_id": target["id"]}}
             if target.get("thread"):
                 relates.update({"rel_type": "m.thread", "event_id": target["thread"], "is_falling_back": False})
-        if (arguments.get("to") or "").strip():
-            named = pick(chat, arguments["to"], kind, "send")
+        dest = (arguments.get("to") or "").strip()
+        file_sent = arguments.get("file") or arguments.get("cloud_file")
+        if dest:
+            if kind == "sms" and re.fullmatch(r"[+0-9 ()-]+", dest) and config.get("smsPrefix"):
+                if room or file_sent:
+                    raise ToolError("Send only text to a number. For a reply use reply_to alone.")
+                named = await chat.sms_room(dest)
+            else:
+                named = pick(chat, dest, kind, "send")
             if room is not None and named.id != room.id:
                 raise ToolError("reply_to is a message in another room than to")
             room = named
@@ -932,8 +995,10 @@ def register(registry, config, context):
             raise ToolError("to is required: the room or person to send to")
         if chat.kind_of(room) == "mail":
             raise ToolError("that is a mailbox; send or answer emails with email_send")
+        if chat.kind_of(room) == "sms" and file_sent:
+            raise ToolError("SMS supports text only.")
         sent = []
-        if arguments.get("file") or arguments.get("cloud_file"):
+        if file_sent:
             content = await attachment(arguments)
             if relates and not text:
                 content["m.relates_to"] = relates
@@ -942,6 +1007,8 @@ def register(registry, config, context):
         if text:
             await chat.send(room, text, relates=relates)
             sent.append(clip(text, 300))
+        if chat.kind_of(room) == "sms":
+            return f"Submitted to the SMS bridge in {room.label(chat.me)}. Delivery is unconfirmed."
         return f"Sent to {room.label(chat.me)} [{chat.kind_of(room)}]: " + " and ".join(sent)
 
     # -------------------------------------------------------- mark read
@@ -1077,10 +1144,10 @@ def register(registry, config, context):
         boxes = [room for _, room in chat.match(arguments.get("from") or "", mail_kind)
                  if allowed_rooms is None or room.id in allowed_rooms]
         if not boxes:
-            raise ToolError("no mailbox room matches " + repr(arguments.get("from") or ""))
-        if len(boxes) > 1 and not arguments.get("from"):
-            raise ToolError("which mailbox should it come from? from= one of:\n" + "\n".join(
-                f"{room.label(chat.me)} {room.topic}".strip() for room in boxes))
+            raise ChoiceRequired("Which mailbox? No mailbox matches " + repr(arguments.get("from") or ""))
+        if len(boxes) > 1:
+            raise ChoiceRequired("Which mailbox should it come from?\n" + "\n".join(
+                f"{room.label(chat.me)} {room.topic}  id={room.id}" for room in boxes))
         room = boxes[0]
         # The recipient list must be a single space-delimited argument.
         request = await chat.send(room, f"!pm send {','.join(recipients)}\n{subject}\n{body}")

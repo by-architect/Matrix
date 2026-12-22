@@ -8,12 +8,29 @@ its ToolError would be a different class from the one the server catches.
 """
 
 import datetime
+from contextvars import ContextVar
 import re
 from zoneinfo import ZoneInfo
+
+# Per request, so a concurrent, independently authenticated MCP connection
+# does not inherit the shell's file permissions or change them.
+assistant_request = ContextVar("assistant_request", default=False)
 
 
 class ToolError(Exception):
     """A failure phrased for the model: what was wrong, and what to do instead."""
+
+
+class ChoiceRequired(ToolError):
+    """Stop this turn's actions and ask the user to choose."""
+
+
+class ModelLimit(ToolError):
+    """CLIProxyAPI refused a tool's model request."""
+
+    def __init__(self, retry_after):
+        super().__init__("Claude usage limit reached while reading the attachment.")
+        self.retry_after = retry_after
 
 
 # ---------------------------------------------------------------------------

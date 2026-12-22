@@ -36,7 +36,7 @@ import zipfile
 
 import aiohttp
 
-from agent_common import ToolError, clip
+from agent_common import ModelLimit, ToolError, clip
 
 TEXT_LIMIT = 20000
 MAX_BYTES = 40 * 1024 * 1024
@@ -305,18 +305,13 @@ class Reader:
                 timeout=aiohttp.ClientTimeout(total=150),
             ) as response:
                 status = response.status
-                retry_after = response.headers.get("Retry-After", "")
+                if status == 429:
+                    raise ModelLimit(response.headers.get("Retry-After", ""))
                 data = await response.json(content_type=None)
         except asyncio.TimeoutError:
             raise ToolError("the vision model did not answer within 150 seconds")
         except (aiohttp.ClientError, ValueError) as error:
             raise ToolError(f"cannot reach the vision model: {error}")
-        if status == 429:
-            # The Claude subscription's limit (CLIProxyAPI): said as such, so
-            # the agent passes it on instead of retrying.
-            wait = f" for about {int(retry_after) // 60 + 1} more minutes" if retry_after.isdigit() else ""
-            raise ToolError(f"limit reached: the Claude usage limit is used up{wait}, so the picture "
-                            "cannot be read now")
         if status != 200 or not isinstance(data, dict) or data.get("error"):
             problem = (data.get("error") if isinstance(data, dict) else None) or data
             if isinstance(problem, dict):
@@ -467,6 +462,8 @@ class Reader:
         try:
             text, _ = await self.transcribe(data, mime)
             lines.append("What is said in it: " + (text or "(nothing, or no sound)"))
+        except ModelLimit:
+            raise
         except ToolError as error:
             lines.append(f"Its sound could not be read: {error}")
         return "video", "\n".join(lines)

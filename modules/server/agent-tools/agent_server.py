@@ -42,7 +42,7 @@ from aiohttp import web
 # file. Put first on the path before importing it.
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
-from agent_common import ToolError  # noqa: E402 -- needs the path above
+from agent_common import ChoiceRequired, ModelLimit, ToolError, assistant_request  # noqa: E402
 
 log = logging.getLogger("agent-tools")
 
@@ -88,10 +88,26 @@ class Tool:
         return self._description
 
     def listing(self):
+        schema, description = self.input_schema, self.description
+        if assistant_request.get() and self.name in ("cloud_files", "cloud_api"):
+            properties = dict(schema["properties"])
+            if self.name == "cloud_files":
+                description = ("List or read Nextcloud user files, write a new text file, create a folder, "
+                               "or copy a single file to a new dest. Existing files cannot be replaced.")
+                properties["op"] = {"type": "string", "enum": ["list", "read", "mkdir", "write", "copy"]}
+                properties["dest"] = {"type": "string", "description": "New path for a copy"}
+                properties.pop("with")
+                properties.pop("read_only")
+            else:
+                description = ("Read Nextcloud app data via OCS GET or calendar and address book data "
+                               "via DAV. Use the dedicated tools for files and changes.")
+                properties["method"] = {"type": "string", "enum": ["GET", "PROPFIND", "REPORT"]}
+                properties.pop("data")
+            schema = dict(schema, properties=properties)
         return {
             "name": self.name,
-            "description": self.description,
-            "inputSchema": self.input_schema,
+            "description": description,
+            "inputSchema": schema,
             "annotations": {
                 "readOnlyHint": self.read_only,
                 "destructiveHint": self.destructive,
@@ -190,10 +206,17 @@ class Server:
         self.context = context
         self.token = token
 
+    def available(self):
+        # Use the sandbox gh with its own OpenShell sign-in. Never run
+        # caller-supplied command arguments under the tool server account.
+        if assistant_request.get():
+            return {k: v for k, v in self.registry.tools.items() if k != "github_cli"}
+        return self.registry.tools
+
     async def call_tool(self, name, arguments):
-        tool = self.registry.tools.get(name)
+        tool = self.available().get(name)
         if tool is None:
-            available = ", ".join(sorted(self.registry.tools))
+            available = ", ".join(sorted(self.available()))
             return {"content": [{"type": "text", "text":
                     f"There is no tool called {name}. Available: {available}"}],
                     "isError": True}
@@ -201,21 +224,27 @@ class Server:
             arguments = {}
 
         started = time.monotonic()
+        meta = {}
         try:
             text = await asyncio.wait_for(tool.handler(arguments), tool.timeout)
             error = False
         except ToolError as problem:
             text, error = str(problem), True
+            if isinstance(problem, ChoiceRequired):
+                meta["matrix/ask"] = True
+            if isinstance(problem, ModelLimit):
+                meta["matrix/limit"] = problem.retry_after
         except asyncio.TimeoutError:
             text, error = (f"{name} did not finish within {tool.timeout} seconds. "
-                           "Ask for less, or try again later."), True
+                           "Check earlier actions before repeating them."), True
+            meta["matrix/ask"] = True
         except Exception as problem:  # noqa: BLE001 -- reported, not hidden
             log.exception("%s failed", name)
             text, error = f"{name} failed: {problem.__class__.__name__}: {problem}", True
 
         log.info("%s %s %s in %.1fs", "FAIL" if error else "ok", name,
-                 summarize(arguments), time.monotonic() - started)
-        return {"content": [{"type": "text", "text": str(text)}], "isError": error}
+                 "" if assistant_request.get() else summarize(arguments), time.monotonic() - started)
+        return {"content": [{"type": "text", "text": str(text)}], "isError": error, "_meta": meta}
 
     async def answer(self, message):
         """One request in, one response out (None for a notification)."""
@@ -244,7 +273,7 @@ class Server:
             return rpc_result(ident, {})
         if method == "tools/list":
             return rpc_result(ident, {"tools": [
-                tool.listing() for _, tool in sorted(self.registry.tools.items())
+                tool.listing() for _, tool in sorted(self.available().items())
             ]})
         if method == "tools/call":
             return rpc_result(ident, await self.call_tool(
@@ -272,7 +301,10 @@ class Server:
             return web.Response(status=405, headers={"Allow": "POST"})
         if request.method == "DELETE":
             return web.Response(status=405, headers={"Allow": "POST"})
+        return await self.dispatch(request)
 
+    async def dispatch(self, request):
+        """Authenticated network clients and the private assistant socket share the registry."""
         try:
             body = await request.json()
         except (ValueError, UnicodeDecodeError):
@@ -289,6 +321,36 @@ class Server:
             return web.Response(status=202)
         return web.json_response(replies if batch else replies[0],
                                  dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+    def assistant_app(self, config):
+        """Only on the owner-only Unix socket. Keep the model key on the host."""
+        async def tools(request):
+            token = assistant_request.set(True)
+            try:
+                return await self.dispatch(request)
+            finally:
+                assistant_request.reset(token)
+
+        async def complete(request):
+            body = await request.json()
+            if not isinstance(body, dict) or body.get("model") != config["model"] or body.get("stream"):
+                raise web.HTTPBadRequest(text="Use the configured assistant model without streaming.")
+            headers = {"Authorization": "Bearer " + config["apiKey"]}
+            async with self.context.session.post(
+                config["endpoint"], json=body, headers=headers, allow_redirects=False,
+                timeout=aiohttp.ClientTimeout(total=config["httpTimeout"]),
+            ) as response:
+                if response.status == 429:
+                    return web.Response(status=429, headers={
+                        "Retry-After": response.headers.get("Retry-After", "")})
+                if response.status != 200:
+                    return web.Response(status=502, text=f"CLIProxyAPI returned {response.status}")
+                return web.Response(body=await response.read(), content_type="application/json")
+
+        app = web.Application(client_max_size=16 * 1024 * 1024)
+        app.router.add_post("/mcp", tools)
+        app.router.add_post("/v1/chat/completions", complete)
+        return app
 
 
 # ---------------------------------------------------------------------------
@@ -332,12 +394,20 @@ async def run(config):
     await runner.setup()
     site = web.TCPSite(runner, config["address"], config["port"])
     await site.start()
+    assistant = None
+    if config.get("assistant"):
+        from shell_socket import activation_socket
+        assistant = web.AppRunner(server.assistant_app(config["assistant"]), access_log=None)
+        await assistant.setup()
+        await web.SockSite(assistant, activation_socket("matrix-assistant-tools.socket")).start()
     log.info("serving %d tools on http://%s:%s/mcp: %s", len(registry.tools),
              config["address"], config["port"], ", ".join(sorted(registry.tools)))
 
     try:
         await asyncio.Event().wait()
     finally:
+        if assistant:
+            await assistant.cleanup()
         await runner.cleanup()
         await context.stop()
 

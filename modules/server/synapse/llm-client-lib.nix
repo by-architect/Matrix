@@ -60,7 +60,8 @@ class LimitReached(LLMError):
 
     def __init__(self, message, retry_after):
         super().__init__(message)
-        self.retry_after = max(0, int(retry_after))
+        self.reset_known = retry_after is not None
+        self.retry_after = max(0, int(retry_after)) if self.reset_known else DEFAULT_RETRY_SECONDS
         self.reset_at = time.time() + self.retry_after
 
     def reset_text(self):
@@ -134,10 +135,7 @@ async def complete(session, cfg, payload):
             body = await response.text()
             if response.status == 429:
                 wait = retry_after_seconds(response.headers)
-                raise LimitReached(
-                    f"{cfg['endpoint']} -> 429 {body.strip()[:300]}",
-                    DEFAULT_RETRY_SECONDS if wait is None else wait,
-                )
+                raise LimitReached(f"{cfg['endpoint']} -> 429 {body.strip()[:300]}", wait)
             if response.status != 200:
                 # The body, not just the code: it names the model or key that
                 # was wrong, which is the whole diagnosis and is lost if only
