@@ -420,6 +420,7 @@ in
     address = net.self.ip;
     primary = false;
     projectHosts = [ "nebuchadnezzar" "mjolnir" ];
+    skillPool = ../../matrix/skills;
   };
   # Keep the same provider policy and loopback URL as mjolnir. Only model
   # requests travel to its subscription service over the tailnet.

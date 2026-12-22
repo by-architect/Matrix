@@ -313,7 +313,8 @@ let
     persistentTerminals = false;
     t3Web = "http://${config.programs.openshell.serverDnsName}:${toString config.programs.openshell.t3code.port}";
     agentEnv = projectEnv;
-    inherit (cfg) projectHosts address dataPath cpu;
+    inherit (cfg) projectHosts skillPool address dataPath cpu;
+    syncSkills = import ./sync-skills.nix;
     inherit (os) dnsName;
     image = "${projectImage.imageName}:${projectImage.imageTag}";
   });
@@ -373,6 +374,15 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = "Machines offered by pm shell. Include this host to enable local project sandboxes.";
+    };
+    skillPool = lib.mkOption {
+      type = lib.types.nullOr lib.types.path;
+      default = null;
+      description = ''
+        Folder of public skills to offer in pm shell skill.
+        Each skill has its own folder with a SKILL.md file. Nix packages this
+        directory. The picker also reads Common/skills under the projects root.
+      '';
     };
     address = lib.mkOption {
       type = lib.types.str;
