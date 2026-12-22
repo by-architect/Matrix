@@ -5,8 +5,8 @@
 # failure" lines); a phone has no journal and writes no line for a wrong PIN. What it has:
 #
 #   1. Android's own count of wrong guesses, per user (dumpsys lock_settings, SoftwareRateLimiter):
-#      numFailures, and when the last one was (timeSinceBootOfLastFailure). It is read every 2
-#      seconds. The time is what tells a new wrong guess, not the count: a right PIN typed right
+#      numFailures, and when the last one was (timeSinceBootOfLastFailure). It is read once a
+#      second. The time is what tells a new wrong guess, not the count: a right PIN typed right
 #      after a wrong one sets the count back to 0, but not that time.
 #   2. Android's log (logcat) for the fingerprint sensor: "onAuthenticationFailed" from the
 #      fingerprint reader is a finger it did not know.
@@ -15,7 +15,7 @@
 # status, ..., log), appended to a file in the login user's home, which the PCs read over SSH:
 # `matrix log password` (every machine), the monitor (Security), the desktop popups, and the
 # "Matrix" room on mjolnir, where a wrong PIN notifies at once, every time. A wrong PIN is "fail"
-# (an alert); a fingerprint miss is "warn", posted quietly: a wet finger is not someone else.
+# (an alert). A fingerprint miss is a "warn" record in the log.
 #
 # What it saw last is kept (/var/lib/password-watch), so a restart (each build) reports nothing
 # twice, and a wrong guess made while it was down is still reported, once.
@@ -139,7 +139,7 @@ in
           { echo "$boot"; for id in "''${!seen[@]}"; do echo "$id ''${seen[$id]}"; done; } > "$state.new"
           mv "$state.new" "$state"
         fi
-        sleep 2
+        sleep 1
       done
       echo "logcat stopped"
       exit 1

@@ -18,7 +18,7 @@ with patch.dict(sys.modules, aiohttp=Mock()):
     import tools_chat
     import shell_mail
     from agent_common import ToolError
-import matrix_mail
+import shell_client
 
 
 BOT = "@postmoogle:test"
@@ -73,7 +73,8 @@ class MailTest(unittest.IsolatedAsyncioTestCase):
         return room
 
     async def run_mail(self, *args):
-        query = matrix_mail.arguments(["synapse", *args])
+        service, query = shell_client.arguments(["synapse", *args])
+        self.assertEqual(service, "synapse")
         return await shell_mail.dispatch(self.chat, self.config, self.email_send, query)
 
     async def test_rooms_history_unread_and_full_message(self):
@@ -169,20 +170,23 @@ class MailTest(unittest.IsolatedAsyncioTestCase):
             path = folder + "/mail.sock"
             listener.bind(path)
             listener.listen()
-            with patch.object(shell_mail, "activation_socket", return_value=listener), patch.object(matrix_mail, "SOCKET", path):
+            with patch.object(shell_mail, "activation_socket", return_value=listener), \
+                    patch.dict(shell_client.SOCKETS, synapse=path):
                 task = asyncio.create_task(shell_mail.serve(self.chat, self.config, self.email_send))
                 try:
-                    result = await asyncio.to_thread(matrix_mail.request, {"action": "rooms"})
+                    result = await asyncio.to_thread(shell_client.request, "synapse", {"action": "rooms"})
                     self.assertIn(BOX, result["output"])
-                    result = await asyncio.to_thread(matrix_mail.request, {"action": "chat_rooms"})
+                    result = await asyncio.to_thread(shell_client.request, "synapse", {"action": "chat_rooms"})
+                    self.assertIn("error", result)
+                    result = await asyncio.to_thread(shell_client.request, "synapse", {"op": "add", "title": "test"})
                     self.assertIn("error", result)
                 finally:
                     task.cancel()
                     await asyncio.gather(task, return_exceptions=True)
 
     def test_client_handles_offline_host_and_untrusted_terminal_output(self):
-        with patch.object(matrix_mail, "request", side_effect=ConnectionError), self.assertRaisesRegex(SystemExit, "mjolnir"):
-            matrix_mail.main(["synapse", "rooms"])
-        with patch.object(matrix_mail, "request", return_value={"output": "Mail\x1b[0m"}), redirect_stdout(io.StringIO()) as out:
-            matrix_mail.main(["synapse", "rooms"])
+        with patch.object(shell_client, "request", side_effect=ConnectionError), self.assertRaisesRegex(SystemExit, "mjolnir"):
+            shell_client.main(["synapse", "rooms"])
+        with patch.object(shell_client, "request", return_value={"output": "Mail\x1b[0m"}), redirect_stdout(io.StringIO()) as out:
+            shell_client.main(["synapse", "rooms"])
         self.assertNotIn("\x1b", out.getvalue())

@@ -251,6 +251,7 @@ Use `matrix shell` on the machine that owns the sandbox. It selects the local ga
 | --- | --- |
 | `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
 | `packages` | Extra Nix packages for this sandbox only. |
+| `agentInstructions` | Extra instructions appended to the shared rules for Codex and Claude in this shell. Applies only when Matrix manages the agent's home. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
@@ -276,9 +277,31 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 
 When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history inside the sandbox. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
 
-#### Reviewing issues and mail on nebuchadnezzar
+#### Managing Nextcloud tasks, issues and mail on nebuchadnezzar
 
-The `project-manager` shell has Git, GitHub, GitLab, Codex and a `matrix synapse` command for the Postmoogle mailbox rooms. **It can read all of `~/Projects` at `/sandbox/Projects`, including each project's `secrets/` folder.** The share is read-only and the general network proxy stays off.
+The `project-manager` shell has Git, GitHub, GitLab, Codex, `matrix tasks` for Nextcloud and `matrix synapse` for the Postmoogle mailbox rooms. **It can read all of `~/Projects` at `/sandbox/Projects`, including each project's `secrets/` folder.** The share is read-only and the general network proxy stays off.
+
+Apply mjolnir's configuration first, then nebuchadnezzar's. Save any private shell files before rebuilding the laptop because the new image replaces this sandbox. Both logins stay on mjolnir. The laptop forwards separate private connections over SSH through `matrix-nextcloud-tasks` and `matrix-synapse-mail`. The shell can start offline. Tasks and mail work once both machines are connected.
+
+##### Nextcloud Tasks
+
+Run `pm shell project-manager codex` on the laptop and ask “What tasks are due by Friday?” or “Add a task to review the release notes tomorrow.” Codex uses the same Nextcloud lists as the Matrix assistant. New tasks go to **Main** unless you name another list. Codex changes tasks on request and leaves the work described in them for you.
+
+To check the connection without changing anything, run `pm shell project-manager matrix tasks list`. Inside the shell, you can also run the commands directly.
+
+```sh
+matrix tasks list --list Main --due-before tomorrow
+matrix tasks add "Review release notes" --due tomorrow --priority high
+matrix tasks edit "Review release notes" --due friday --notes "Check the upgrade steps"
+matrix tasks done "Review release notes"
+matrix tasks list --include-done --text "release notes"
+```
+
+Use the exact list name with `add --list`. For similar task titles, copy the value after `id=` from the listing in place of the title. Use `matrix tasks edit --help` for the available fields, including `--reopen`. If a connection drops, check the list before repeating a change.
+
+**Any program in this shell can read tasks and change writable lists on the configured account.** The task connection allows listing, adding, editing and completing tasks. It blocks deletion and access to files, events and contacts. To disable it, remove `services.nextcloud.agentTools.shellTasksUser` on mjolnir and rebuild that host.
+
+##### Issues and mail
 
 Use `pm shell project-manager` from anywhere on the laptop to open a terminal, or add the command and its arguments. Inside the shell, run the command directly, for example `matrix synapse rooms`.
 
@@ -303,7 +326,7 @@ pm shell project-manager matrix synapse send --from you@example.com --to them@ex
 pm shell project-manager matrix synapse reply m:abc234 --body "Thanks for confirming."
 ```
 
-Apply mjolnir's configuration first, then nebuchadnezzar's. The laptop's `matrix-synapse-mail` service forwards a private socket over SSH to mjolnir's chat service. The login stays on mjolnir. Only the configured Postmoogle mailboxes are available through the socket. The shell starts offline and mail works once both machines are connected.
+Only the configured Postmoogle mailboxes are available through the mail connection.
 
 </details>
 
@@ -556,6 +579,14 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 
 <details>
 <summary><h3>synapse</h3></summary>
+
+#### Matrix
+
+The [Matrix room bridge](modules/server/synapse/matrix.nix) on `mjolnir` alerts the room owners about wrong PINs and passwords, failed SSH logins and suspicious access. Each failure goes ahead of queued routine messages, even when several attempts come from the same address. Logos checks for failed unlocks once a second.
+
+Each log reconnects independently and reads recent entries again to catch failures that happened offline. The bridge remembers which entries it has posted. Delivery still depends on a working connection to the device and to Synapse.
+
+Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
 
 #### GitHub
 

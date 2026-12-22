@@ -1,7 +1,7 @@
 # matrix-bridge-script — the Python program behind matrix.nix.
 #
 # Follows `matrix log` on every machine and posts each new record into one
-# Matrix room: SSH logins and machines going up or down come at once as one
+# Matrix room: failed logins and machines going up or down come at once as one
 # short line each, security and device trouble notifies, the rest is quiet,
 # of a log that writes every minute only the important records come, every
 # digestMinutes in one message. File changes (fct) and other failures and
@@ -21,10 +21,10 @@ with nothing to change.
 
 What it adds is deciding what deserves a notification:
 
-  short      an SSH login ("✅ ssh 12:29 -> nebuchadnezzar 100.64.0.12:46176")
+  short      a failed SSH login ("❌ ssh 12:29 -> nebuchadnezzar 100.64.0.12:46176")
              and a machine going up or down ("⚡ logos 10:47 07-11-2026 reboot
              shell"): one line each, sent at once, never held for a digest.
-             More logins from one address within loginBurstSeconds are one.
+             Successful logins are optional and may be grouped by address.
   dropped    file changes (fct, fct-watch) unless postFileChanges, failures
              and warnings unless postErrors, and the rest of an SSH session
              (pam, logind): not posted, unless a rule makes them important.
@@ -32,8 +32,8 @@ What it adds is deciding what deserves a notification:
              woke up, a wrong password, a login that is not yours. Each one
              notifies at once, every time, ahead of everything waiting, with
              what happened as its first line.
-  important  other security and device trouble (the `rules`, and a device
-             that is new to the network): m.text mentioning the owners,
+  important  other security and device trouble (the `rules`, and optionally
+             new devices on selected networks): m.text mentioning the owners,
              which notifies. The same news again within repeatHours is quiet.
   quiet      everything else: m.notice, which Matrix never notifies for.
   busy       a log that writes about once a minute: its records wait, and
@@ -43,7 +43,8 @@ What it adds is deciding what deserves a notification:
              clone) and fct-watch's (files any program changed): never one by
              one. Every fileSummaryMinutes one quiet message sums them up per
              machine.
-  skipped    what `skip` takes (every sync, by default): not posted at all.
+  skipped    network scans outside newDeviceHosts and what `skip` takes
+             (syncs and SSH link updates by default).
 
 It only posts: nothing said in the room goes anywhere.
 """
@@ -89,10 +90,6 @@ JOURNAL_KINDS = {"all", "sync", "file", "build", "boot", "network-device", "pass
 SECURITY = ["boot", "password", "access"]
 ALWAYS = ["all", "system", "login"] + SECURITY
 
-# How often to look whether ssh-link saw a machine come back, which is when
-# `matrix log` is started again to follow it.
-CHECK_SECONDS = 5
-
 # The record, as `matrix log --json` prints it. epoch is left out of what
 # makes two records the same: the journal and a file copy of one record can
 # disagree on it by a second, while date, written once, is the same in both.
@@ -108,11 +105,6 @@ STATUS = {
 NEW_DEVICE = ("🆕", "#b0006e")
 URGENT = ("🚨", "#c0392b")
 GREY = "#8a8a8a"
-
-# Where ssh-link keeps each machine's state (up or down, since when). A
-# machine that came back is followed again at once rather than at the next
-# refresh.
-SSH_LINK_STATE = "/run/matrix-ssh"
 
 # How many records may wait in line to be sent one by one. Past it, quiet
 # records go to the next digest instead: Synapse lets an account send about
@@ -300,12 +292,13 @@ class Item:
 # The rest of a login, from journald (the login kind): sshd's and logind's
 # lines, the session's own (journald files some of sshd's under
 # session-N.scope), and pam's and sudo's lines for a session.
-SSH_PROGRAMS = {"sshd", "sshd-session", "systemd-logind"}
+SSH_PROGRAMS = {"sshd", "sshd-session", "sshd-auth", "systemd-logind"}
 SESSION_SCOPE = re.compile(r"^session-\d+\.scope$")
 SESSION_LINE = re.compile(r"^pam_unix\(\S+:session\)|^\s*\S+ : TTY=")
 SSH_ACCEPTED = re.compile(r"^Accepted \S+ for \S+ from (?P<ip>\S+) port (?P<port>\d+)")
 SSH_FAILED = re.compile(
-    r"^(?:Failed \S+ for (?:invalid user )?|Invalid user )\S+ from (?P<ip>\S+) port (?P<port>\d+)")
+    r"^(?:Failed (?P<method>\S+) for (?:invalid user )?|Invalid user )"
+    r"(?P<user>\S+) from (?P<ip>\S+) port (?P<port>\d+)")
 POWER_UP = ("⚡", "#2e7d32")
 POWER_DOWN = ("💤", GREY)
 
@@ -944,6 +937,7 @@ class Bridge:
         self.learning = {}
         self.notified = {}
         self.visits = {}
+        self.unpaired_passwords = collections.deque(maxlen=cfg["backlog"])
         self.quiet_sent = []
         self.room_id = None
         self.lock = asyncio.Lock()
@@ -955,11 +949,13 @@ class Bridge:
 
     def describe(self):
         """What the room gets, for its topic and the first message."""
-        said = ("SSH logins and machines going up or down come at once, one line each. "
-                "Security alerts (a machine that started, a wrong password, a login that is "
-                "not yours) notify at once, every time; other security and device trouble "
-                "notifies; everything else is quiet; of a log that writes every minute only "
-                f"the important records come, every {self.cfg['digestMinutes']} minutes in one message.")
+        said = ("Failed logins, suspicious access, starts and wakes notify at once. "
+                "Busy logs send other important records together every "
+                f"{self.cfg['digestMinutes']} minutes.")
+        if not self.cfg["notifyLogins"]:
+            said += " Routine successful SSH logins stay in matrix log."
+        if not self.cfg["newDeviceHosts"]:
+            said += " Network scans stay in matrix log."
         if not self.cfg["postErrors"]:
             said += " Other failures and warnings are not posted."
         if not self.cfg["postFileChanges"]:
@@ -968,7 +964,7 @@ class Bridge:
             said += (" File changes (fct) come summed up every "
                      f"{self.cfg['fileSummaryMinutes']} minutes.")
         if self.skip:
-            said += " Some logs (syncs, by default) are not posted; they stay in matrix log."
+            said += " Filtered logs, including syncs and SSH link updates by default, stay in matrix log."
         return said
 
     def topic(self):
@@ -1086,7 +1082,10 @@ class Bridge:
         return important, False, waits, repeat
 
     def skipped(self, record):
-        """Whether `skip` takes a record: it is not posted at all."""
+        """Skip unselected network scans before learning devices or pacing messages."""
+        if (record.get("service") == "security-manager" and record.get("command") == "network-device"
+                and record.get("host") not in self.cfg["newDeviceHosts"]):
+            return True
         return any(matcher.takes(record) for matcher in self.skip)
 
     def summarizes(self, record, headline):
@@ -1098,12 +1097,12 @@ class Bridge:
                 and not headline and not self.rules.important(record))
 
     def dropped(self, record, headline, short):
-        """Whether a record is not posted at all: the rest of an SSH session
-        (pam, logind, disconnects), file changes unless postFileChanges, and
-        failures and warnings unless postErrors. A short line, a new device
-        and a record a rule makes important are always posted."""
-        if short or headline or self.rules.important(record):
+        """Leave out routine sessions and disabled log categories. Explicit
+        security rules, including suspicious access, always take priority."""
+        if headline or self.rules.important(record):
             return False
+        if short:
+            return short.visit is not None and short.visit[2] and not self.cfg["notifyLogins"]
         service, command = text(record.get("service")), text(record.get("command"))
         if service == "systemd" and (command in SSH_PROGRAMS or SESSION_SCOPE.match(command)
                                      or SESSION_LINE.match(text(record.get("log")))):
@@ -1112,11 +1111,37 @@ class Bridge:
             return True
         return not self.cfg["postErrors"] and text(record.get("status")) in ("fail", "warn")
 
+    def password_copy(self, record, epoch):
+        """Pair sshd's failure with the password watcher's copy in either order.
+
+        Notify on the first record. Each can match only one copy from the
+        other source, including when the watcher writes in the next second.
+        """
+        service = record.get("service")
+        if service == "systemd":
+            match = SSH_FAILED.match(text(record.get("log")))
+            if not match or match["method"] != "password":
+                return False
+            user, address = match["user"], match["ip"]
+        elif service == "security-manager" and record.get("command") == "password":
+            fields = data_fields(text(record.get("data")))
+            if fields.get("via") != "sshd" or not fields.get("from"):
+                return False
+            user, address = record.get("name"), fields["from"]
+        else:
+            return False
+        key = (record.get("host"), user, address)
+        for other in self.unpaired_passwords:
+            source, who, when = other
+            if source != service and who == key and abs(when - epoch) <= 1:
+                self.unpaired_passwords.remove(other)
+                return True
+        self.unpaired_passwords.append((service, key, epoch))
+        return False
+
     def same_visit(self, short, epoch):
-        """Whether an SSH login is part of one already posted: the same
-        machine, address and outcome within loginBurstSeconds of it. `matrix
-        log` alone opens one connection per kind, all in the same second."""
-        if short.visit is None:
+        """Group only successful SSH connections. Each failed attempt matters."""
+        if short.visit is None or not short.visit[2]:
             return False
         last = self.visits.get(short.visit)
         if last is not None and abs(epoch - last) < self.cfg["loginBurstSeconds"]:
@@ -1129,10 +1154,10 @@ class Bridge:
         for the digest, not counted against busyAfter or quietLimit. It
         notifies as the rules say (a start or a wake is urgent), a working
         login only with notifyLogins."""
-        if self.same_visit(short, epoch):
+        important, urgent = self.rules.classify(record)
+        if not urgent and self.same_visit(short, epoch):
             self.state.mark_seen([(digest, epoch, False)])
             return
-        important, urgent = self.rules.classify(record)
         login = short.visit is not None and short.visit[2]
         important = important or (login and self.cfg["notifyLogins"])
         if important and not urgent and self.repeated(record, None, epoch):
@@ -1140,7 +1165,7 @@ class Bridge:
         item = Item(record, epoch, digest, important, None, urgent, short)
         self.pending.add(digest)
         self.order += 1
-        self.queue.put_nowait((0 if urgent or short.visit is not None else 1, self.order, item))
+        self.queue.put_nowait((0 if urgent else 1, self.order, item))
 
     def ingest(self, record):
         epoch = record_epoch(record)
@@ -1156,6 +1181,9 @@ class Bridge:
             return
         short = short_message(record, now)
         if self.dropped(record, headline, short):
+            return
+        if self.password_copy(record, epoch):
+            self.state.mark_seen([(digest, epoch, True)])
             return
         if short:
             self.send_short(record, epoch, digest, short)
@@ -1289,35 +1317,11 @@ async def capture(argv, timeout, env=None):
     return out.decode("utf-8", "replace")
 
 
-def hosts_back(since):
-    """Machines ssh-link has seen come back since `since`."""
-    back = []
-    try:
-        names = os.listdir(SSH_LINK_STATE)
-    except OSError:
-        return back
-    for name in names:
-        if name.endswith(".tmp"):
-            continue
-        try:
-            with open(os.path.join(SSH_LINK_STATE, name), encoding="utf-8") as handle:
-                entry = json.load(handle)
-            if entry.get("state") == "up" and float(entry.get("since") or 0) > since:
-                back.append(entry.get("host") or name)
-        except (OSError, ValueError, TypeError, AttributeError):
-            continue
-    return back
-
-
 class Watcher:
-    """`matrix log <kinds> --watch --json`, kept running.
+    """Follow each source independently with a bounded replay on reconnect.
 
-    `matrix log --watch` follows each machine over one SSH connection per
-    kind, and a connection that drops (the laptop went to sleep) is not made
-    again. So it is started again whenever a machine comes back, and every
-    refreshMinutes anyway. Each start reads the last `backlog` records of
-    every kind again; the ones already posted are recognised and skipped,
-    and the rest (written while a machine was away) are posted then.
+    The bridge remembers the records it has posted. A failed SSH reader can
+    catch up without waiting for the hourly refresh or restarting other hosts.
     """
 
     def __init__(self, cfg, bridge):
@@ -1326,6 +1330,7 @@ class Watcher:
 
     def env(self, tmp):
         env = dict(os.environ, NO_COLOR="1", MATRIX_COLOR="never",
+                   MATRIX_LOG_REPLAY="1",
                    MATRIX_LOG_BACKLOG=str(self.cfg["backlog"]),
                    MATRIX_CURRENT_HOST_OVERRIDE=self.cfg["hostName"])
         if tmp:
@@ -1381,18 +1386,13 @@ class Watcher:
             if message:
                 log.info("matrix log: %s", message)
 
-    async def until_restart(self, proc, started):
-        exited = asyncio.ensure_future(proc.wait())
+    async def until_restart(self, proc):
         refresh = self.cfg["refreshMinutes"] * 60
-        while True:
-            done, _ = await asyncio.wait({exited}, timeout=CHECK_SECONDS)
-            if done:
-                return "it ended"
-            if refresh and time.time() - started >= refresh:
-                return "the regular restart"
-            back = hosts_back(started)
-            if back:
-                return f"{', '.join(sorted(back))} answers again"
+        try:
+            await asyncio.wait_for(proc.wait(), timeout=refresh or None)
+            return "it ended"
+        except asyncio.TimeoutError:
+            return "the regular restart"
 
     async def stop(self, proc, tmp):
         if proc.returncode is None:
@@ -1419,7 +1419,6 @@ class Watcher:
         while True:
             kinds = await self.kinds()
             tmp = tempfile.mkdtemp(prefix="matrix-bridge-")
-            started = time.time()
             log.info("following matrix log %s", " ".join(kinds))
             proc = await asyncio.create_subprocess_exec(
                 self.cfg["matrix"], "log", *kinds, "--watch", "--json",
@@ -1428,7 +1427,7 @@ class Watcher:
             readers = [asyncio.ensure_future(self.read_records(proc.stdout)),
                        asyncio.ensure_future(self.read_messages(proc.stderr))]
             try:
-                reason = await self.until_restart(proc, started)
+                reason = await self.until_restart(proc)
             finally:
                 # Also when the bridge itself is stopping: the readers over
                 # SSH must not outlive it.
@@ -1437,7 +1436,7 @@ class Watcher:
                     reader.cancel()
             log.info("starting matrix log again: %s", reason)
             if reason == "it ended":
-                await asyncio.sleep(30)
+                await asyncio.sleep(2)
 
 
 # --------------------------------------------------------------------------- main
@@ -1505,6 +1504,8 @@ async def dry_run(cfg, limit):
         if decider.dropped(record, None, short):
             dropped[(text(record.get("host")) or "?", what(record))] += 1
             continue
+        if decider.password_copy(record, epoch):
+            continue
         if short:
             if decider.same_visit(short, epoch):
                 visits += 1
@@ -1530,12 +1531,12 @@ async def dry_run(cfg, limit):
             notable.append(item)
 
     merged = f", and {visits} more logins of the same visits" if visits else ""
-    print(f"SSH logins and machines going up or down, sent at once ({len(shorts)}{merged}):")
+    print(f"SSH alerts and machines going up or down, sent at once ({len(shorts)}{merged}):")
     for item in shorts[-40:]:
         print(("  🚨 " if item.urgent else "  ") + render_record(item, now)[0])
     if not shorts:
         print("  none")
-    print(f"\nNot posted ({sum(dropped.values())}): the rest of SSH sessions"
+    print(f"\nNot posted ({sum(dropped.values())}): routine SSH activity"
           + ("" if cfg["postFileChanges"] else ", file changes")
           + ("" if cfg["postErrors"] else ", failures and warnings") + ":")
     for (host, label), count in dropped.most_common(15):
@@ -1570,7 +1571,8 @@ async def dry_run(cfg, limit):
         message = render_summary(summed, now)
         for line in (message[0] if message else "nothing worth a line").split("\n"):
             print("  " + line)
-    print("\nNew devices on the network are not shown here: that needs what the bridge has learned.")
+    if cfg["newDeviceHosts"]:
+        print("\nNew devices on the network are not shown here: that needs what the bridge has learned.")
     return 0
 
 
