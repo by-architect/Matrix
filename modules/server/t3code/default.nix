@@ -145,17 +145,7 @@ let
   projectRoot = manager.projectsRoot;
   tools = import ../openshell/tool-config.nix { inherit pkgs lib home; };
   gitConfig = tools.gitConfig true;
-  inherit (tools) tmuxConfig;
-  # Package the same TOML merger as the desktop with its pure Python library.
-  # It runs inside even an older project image, keeping its local state there.
-  codexMerge = pkgs.runCommand "project-codex-merge.pyz" {
-    nativeBuildInputs = [ pkgs.python3 ];
-  } ''
-    mkdir app
-    cp ${../../home-manager/apps/codex/merge-config.py} app/__main__.py
-    cp -r ${pkgs.python3Packages.tomli-w}/${pkgs.python3.sitePackages}/tomli_w app/
-    python3 -m zipapp app -o "$out"
-  '';
+  inherit (tools) tmuxConfig codexMerge;
   # These programs launch T3, initialise its state, and probe its local port.
   requiredPackages = {
     inherit (pkgs) coreutils curl jq;
@@ -268,6 +258,7 @@ let
         mkdir -p sandbox/.config/tmux sandbox/.config/nvim sandbox/.config/glab-cli
         cp ${tmuxConfig} sandbox/.config/tmux/tmux.conf
         cp ${tools.nvimConfig} sandbox/.config/nvim/init.lua
+        cp ${tools.vimConfig} sandbox/.vimrc
         cp ${tools.glabConfig} sandbox/.config/glab-cli/config.yml
         chmod 600 sandbox/.config/glab-cli/config.yml
         mkdir -p sandbox/Projects ${lib.escapeShellArg (builtins.dirOf (lib.removePrefix "/" projectRoot))}
@@ -324,6 +315,7 @@ let
   launcher = pkgs.runCommand "project-shell" { } ''
     mkdir "$out"
     cp ${./project_shell.py} "$out/project_shell.py"
+    cp ${../openshell/codex_preferences.py} "$out/codex_preferences.py"
     cp ${./shell_access.py} "$out/shell_access.py"
     cp ${./shell_clipboard.py} "$out/shell_clipboard.py"
   '';

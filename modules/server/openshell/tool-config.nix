@@ -42,6 +42,17 @@ in
     fi
   '') launchers);
 
+  # Merge just the supplied preferences inside the sandbox. Its own writable
+  # config, including any local trust decisions, never leaves the sandbox.
+  codexMerge = pkgs.runCommand "project-codex-merge.pyz" {
+    nativeBuildInputs = [ pkgs.python3 ];
+  } ''
+    mkdir app
+    cp ${../../home-manager/apps/codex/merge-config.py} app/__main__.py
+    cp -r ${pkgs.python3Packages.tomli-w}/${pkgs.python3.sitePackages}/tomli_w app/
+    python3 -m zipapp app -o "$out"
+  '';
+
   gitConfig = withDelta: pkgs.writeText "gitconfig" (lib.generators.toGitINI (
     builtins.intersectAttrs { init = null; push = null; submodule = null; } git
     // { user = builtins.intersectAttrs { name = null; email = null; } (git.user or { }); }

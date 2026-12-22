@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from codex_preferences import codex_preferences
 import standalone_shell as shell
 
 
@@ -61,10 +62,19 @@ def session(spec, action, command):
     args = [*cli, "exec", "-n", name, "--no-login-shell", "--workdir", "/sandbox"]
     for key, value in spec["environment"].items():
         args.extend(["--env", f"{key}={value}"])
+    if spec.get("syncCodex"):
+        preferences = codex_preferences(Path.home())
+        if preferences:
+            # Use a separate call so a direct command still gets its original
+            # arguments, standard input and terminal. No host file is mounted.
+            result = subprocess.run([*args, "--no-tty", "--", "/etc/openshell/merge-codex"],
+                                    input=json.dumps(preferences).encode(), stdout=sys.stderr)
+            if result.returncode:
+                print("matrix shell: could not refresh Codex preferences, using sandbox settings.", file=sys.stderr)
     if action == "open" or (sys.stdin.isatty() and sys.stdout.isatty()):
         args.append("--tty")
     if action == "open":
-        command = ["/bin/sh", "-i"]
+        command = [spec["environment"].get("SHELL", "/bin/bash"), "-i"]
     os.execvp("openshell", [*args, "--", *command])
 
 
