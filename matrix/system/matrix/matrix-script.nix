@@ -95,7 +95,7 @@
     local group="$1"; shift
     case "$group" in
       sync) cmd_delegate "$SYNC_CLI" sync services.sync-backup-manager "$@" ;;
-      shell) cmd_delegate "$SHELL_CLI" shell services.openshell "$@" ;;
+      shell | shells) cmd_delegate "$SHELL_CLI" "$group" services.openshell "$@" ;;
       security) cmd_delegate "$SECURITY_CLI" security services.security-manager "$@" ;;
       # The VPN lives at `matrix security shield vpn` now, next to the rest of
       # what says how exposed this machine is. `matrix vpn` stays because the
@@ -119,7 +119,7 @@
       i=$((i + 1))
       case "$arg" in
         -*) continue ;;
-        sync | shell | security | vpn | tor | vault | miracast)
+        sync | shell | shells | security | vpn | tor | vault | miracast)
           shift "$i"
           delegate_group "$arg" "$@" --help
           return $?
@@ -139,7 +139,7 @@
   # Every command and subcommand answers -h. The commands matrix fronts get
   # the whole line first, so `matrix sync restore -h` is theirs to answer.
   case "''${1:-}" in
-    sync | shell | security | vpn | tor | vault | miracast)
+    sync | shell | shells | security | vpn | tor | vault | miracast)
       group="$1"
       shift
       delegate_group "$group" "$@"

@@ -239,7 +239,7 @@ services.openshell.shells = [
 ];
 ```
 
-Use `matrix shell` on the machine that owns the sandbox. It selects the local gateway even when the default OpenShell gateway lives elsewhere. Change settings in Nix and rebuild the host to apply them.
+Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `planner` and `project-manager`. Change settings in Nix and rebuild the host to apply them.
 
 | Command | Result |
 | --- | --- |
@@ -257,6 +257,7 @@ Use `matrix shell` on the machine that owns the sandbox. It selects the local ga
 | `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
 | `packages` | Extra Nix packages for this sandbox only. |
 | `agentInstructions` | Extra instructions appended to the shared rules for Codex and Claude in this shell. Applies only when Matrix manages the agent's home. |
+| `skills` | Skill folders with a `SKILL.md` file. Nix installs these in the shell's managed Codex and Claude homes at build time. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
@@ -282,15 +283,48 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 
 When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history inside the sandbox. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
 
-#### Managing Nextcloud tasks, issues and mail on nebuchadnezzar
+#### Automatic Matrix planner on mjolnir
 
-The `project-manager` shell has Git, GitHub, GitLab, Codex, `matrix tasks` for Nextcloud and `matrix synapse` for the Postmoogle mailbox rooms. **It can read all of `~/Projects` at `/sandbox/Projects`, including each project's `secrets/` folder.** The share is read-only and the general network proxy stays off.
+The `planner` shell runs at startup, even with the laptop off. It watches new mail from configured Postmoogle mailboxes, incoming SMS and the Matrix rooms already used to save links. It reads the message, links and embedded previews visible to the Matrix account. It never visits linked sites or opens attachments.
 
-Apply mjolnir's configuration first, then nebuchadnezzar's. Save any private shell files before rebuilding the laptop because the new image replaces this sandbox. Both logins stay on mjolnir. The laptop forwards separate private connections over SSH through `matrix-nextcloud-tasks` and `matrix-synapse-mail`. The shell can start offline. Tasks and mail work once both machines are connected.
+| What arrives | Nextcloud destination |
+| --- | --- |
+| Appointments, meetings and other scheduled events | **Main** calendar |
+| Personal tasks, missions, assignments and exams | **Main** task list |
+| Project work | **Project** task list |
+
+The first run records the current state and skips old messages and tasks. The planner resumes from there after a restart. It uses mjolnir's time zone, treats date-only events as all-day events and allows an hour for timed events with no stated end. It creates missing destinations on first use. If Main already holds only tasks, the new Main calendar has a separate address.
+
+Every minute it checks both task lists for new or edited open tasks. When a project is clear, it adds its name as a tag, keeping existing tags and the list you chose. It leaves tag-only edits alone. Project names come from the immediate subfolders of Nextcloud's `Projects` folder, refreshed every 15 minutes. Add other names with `services.planner.projectTags`.
+
+The host keeps both account logins. A private connection passes one pending item to the shell at a time. **The configured Codex provider receives message text or changed task details and project names.** The shell has no project files, general network proxy or mail-sending command. The host checks the proposed changes before writing. Pending work stays on mjolnir in `/var/lib/matrix-agent-tools/planner.sqlite3`.
+
+Check the results in Nextcloud. Codex can misread a date or describe the same item differently. The planner skips matching titles with the same start or due time in the destination. A Matrix edit can update an entry it created if you have left it unchanged. It never deletes entries or sends replies. Remove cancelled entries yourself.
+
+Settings live under `services.planner` in [mjolnir's configuration](hosts/mjolnir/default.nix). Nix installs [plan-inbox](matrix/shell-skills/plan-inbox/SKILL.md) in `planner` and [manage-inbox](matrix/shell-skills/manage-inbox/SKILL.md) in `project-manager`. Neither shell needs a skill picker.
+
+Run these commands on mjolnir.
+
+| Command | Result |
+| --- | --- |
+| `matrix shell status planner` | Check the sandbox. |
+| `matrix shell planner planner status` | See whether the first Matrix and task scans finished, how many projects are known and how many jobs are pending or failed. |
+| `matrix shell planner planner retry-failed` | Retry only jobs that exhausted five attempts. |
+
+#### Managing Nextcloud tasks, issues and mail on mjolnir and nebuchadnezzar
+
+Each machine starts its own `project-manager` shell with Git, GitHub, GitLab, Codex, `matrix tasks` for Nextcloud and `matrix synapse` for the Postmoogle mailbox rooms. **The shell can read every project on that machine, including each project's `secrets/` folder.** The share at `/sandbox/Projects` is read-only and the general network proxy stays off.
+
+| Host | Projects folder | Mail and tasks |
+| --- | --- | --- |
+| mjolnir | `~/Storage/Projects` | Direct connections to the local services, even while the laptop is off. |
+| nebuchadnezzar | `~/Projects` | Separate SSH connections to mjolnir through `matrix-nextcloud-tasks` and `matrix-synapse-mail`. |
+
+Both logins stay on mjolnir. Run `matrix shells project-manager codex` there to open Codex, or use `ssh -t mjolnir matrix shell project-manager codex` from the laptop to work with the server's projects.
 
 ##### Nextcloud Tasks
 
-Run `pm shell project-manager codex` on the laptop and ask “What tasks are due by Friday?” or “Add a task to review the release notes tomorrow.” Codex uses the same Nextcloud lists as the Matrix assistant. New tasks go to **Main** unless you name another list. Codex changes tasks on request and leaves the work described in them for you.
+Run `pm shell project-manager codex` on either machine and ask “What tasks are due by Friday?” or “Add a task to review the release notes tomorrow.” Codex uses **Main** for personal tasks and **Project** for project work unless you name another list. The `matrix tasks add` command defaults to **Main**. Use `--list Project` to select the project list directly.
 
 To check the connection without changing anything, run `pm shell project-manager matrix tasks list`. Inside the shell, you can also run the commands directly.
 
@@ -308,7 +342,7 @@ Use the exact list name with `add --list`. For similar task titles, copy the val
 
 ##### Issues and mail
 
-Use `pm shell project-manager` from anywhere on the laptop to open a terminal, or add the command and its arguments. Inside the shell, run the command directly, for example `matrix synapse rooms`.
+Use `pm shell project-manager` from any directory on either machine to open a terminal, or add the command and its arguments. Inside the shell, run the command directly, for example `matrix synapse rooms`.
 
 ```sh
 pm shell project-manager codex
@@ -594,6 +628,10 @@ The bridge also mentions the owners when a NixOS host starts applying security f
 The bridge checks [official NixOS announcements](https://nixos.org/blog/announcements-rss.xml) and warns the owners once per newer stable release, including one already available when it starts. It compares the announcement with the release running on `mjolnir`. The notice links to the announcement and makes no changes to any host.
 
 Each log reconnects independently and reads recent entries again to catch failures that happened offline. The bridge remembers which entries it has posted. Delivery still depends on a working connection to the device and to Synapse.
+
+The bridge checks storage on each trusted computer and phone at startup and every minute. It tracks mounted physical disks, internal phone storage and memory cards separately. Each gets an **amber warning at 80% used** and a **red critical alert at 90%**. The message names the host and storage location and shows the percentage used, free space and total size.
+
+Healthy disks stay quiet. If usage stays high, the room repeats the alert every six hours by default. Freeing space resets the alert for the next increase. A device going offline does not reset its alerts or delay checks on other devices. The room uses its own limits, so desktop warnings stay unchanged.
 
 Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
 

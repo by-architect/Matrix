@@ -54,7 +54,7 @@ class StandaloneShellTest(unittest.TestCase):
     def matrix(self, *args):
         spec = self.home / "notes.json"
         spec.write_text(json.dumps(self.spec))
-        registry = {"notes": dict(spec=str(spec), packages=["vim"], network=False)}
+        registry = {"notes": dict(spec=str(spec), packages=["vim"], network=False, skills=["example"])}
         with redirect_stdout(io.StringIO()) as stdout:
             matrix_shell.main(registry, list(args))
         return stdout.getvalue()
@@ -73,6 +73,7 @@ class StandaloneShellTest(unittest.TestCase):
         self.spec.update(environment={"EDITOR": "vim"}, providers=["example"])
         config = json.loads(self.matrix("config", "notes"))
         self.assertEqual(config["packages"], ["vim"])
+        self.assertEqual(config["skills"], ["example"])
         self.assertFalse(config["network"])
         self.assertNotIn("image", config)
         for action, field in [("package", "packages"), ("env", "environment"),

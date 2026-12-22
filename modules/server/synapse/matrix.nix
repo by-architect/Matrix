@@ -19,11 +19,13 @@
 #      anything else waiting, with what happened as its first line; one from
 #      a machine that was away is still posted when it comes back (up to
 #      urgentCatchUpHours later).
-#   5. Other security and device trouble is important: the VPN failing, a boot that
-#      ended in a crash, a disk running low, a USB disk that stopped
-#      answering, kernel disk, USB and memory errors, a disk that did not
-#      mount. It is sent as a mention of the owners, which notifies; the same
-#      news again within repeatHours does not. Other posted records like
+#   5. Every minute the room checks current disk usage on each monitored
+#      computer and phone. It warns at 80% used and goes critical at 90%.
+#      Each disk gets its own reminder after storage-watch.remindHours.
+#      Other important events include the VPN failing, a boot that ended
+#      in a crash, a USB disk that stopped answering, kernel disk, USB and
+#      memory errors, or a disk that did not mount. These events mention
+#      the owners once within repeatHours. Other posted records like
 #      rebuilds are quiet notices. Syncs (sync-backup-manager's
 #      rsync, Syncthing, git-sync, vdirsyncer) are not posted at all
 #      (`skip`); they stay in `matrix log`.
@@ -57,6 +59,12 @@ let
   cfg = config.services.synapse.bridges.matrix;
   user = config.services.synapse.user;   # the main user, whom Synapse's bridges run as
   hostName = config.networking.hostName;
+  # Use the same trusted machines as matrix log. Only connection details
+  # belong in the bridge configuration, never a machine's private keys.
+  net = (import ../../../matrix/helpers/network-helper.nix { }).forHost hostName;
+  storageHosts = lib.mapAttrs (_: h: { inherit (h) ip sshPort user system; })
+    (lib.filterAttrs (_: h: h.nixos || h.seraph)
+      (net.reachable // lib.optionalAttrs (net.hosts ? ${hostName}) { ${hostName} = net.self; }));
   statePath = "${config.services.synapse.dataPath}/matrix";
   serverName = config.services.synapse.serverName;
 
@@ -78,8 +86,11 @@ let
     homeserver = "http://127.0.0.1:${toString config.services.synapse.port}";
     matrix = "${cfg.matrixPackage}/bin/matrix";
     nixosRelease = config.system.nixos.release;
-    inherit password hostName;
+    inherit password hostName storageHosts;
+    ssh = "${pkgs.openssh}/bin/ssh";
+    storageRemindHours = config.services.storage-watch.remindHours or 6;
     inherit (cfg) login displayName roomName exclude skip rules newDeviceHosts repeatHours
+      storageWarnPercent storageCriticalPercent
       digestMinutes digestStatuses busyAfter quietLimit digestLines fileSummaryMinutes
       backlog catchUpHours urgentCatchUpHours refreshMinutes
       postFileChanges postErrors notifyLogins loginBurstSeconds;
@@ -341,7 +352,8 @@ in
         # ── devices ──────────────────────────────────────────────────────
         # A boot that did not end cleanly: a crash, a freeze or a power cut.
         { match = { service = "security-manager"; command = "boot"; status = "fail"; }; }
-        # A disk is low on space, or almost full.
+        # Storage errors, including unreadable disks and exhausted inodes.
+        # Space usage has its own thresholds and reminders below.
         { match = { service = "storage-watch"; status = [ "warn" "fail" ]; }; }
         # A USB disk stopped answering and had to be remounted.
         { match = { service = "drive-recover"; status = [ "warn" "fail" ]; }; }
@@ -360,12 +372,24 @@ in
       description = ''
         Which records are important or urgent; the first rule that takes a record decides.
 
-        A record no rule takes is quiet, like a rebuild or a daily disk report.
+        A record no rule takes is quiet, like a rebuild.
         A failure, warning or file change is then left out entirely
         (postErrors, postFileChanges). Rules here replace the
         default list; add to it with `lib.mkAfter [ … ]` (or mkBefore, to win
         over it).
       '';
+    };
+
+    storageWarnPercent = lib.mkOption {
+      type = lib.types.ints.between 1 99;
+      default = 80;
+      description = "Disk usage percentage that triggers a warning in the Matrix room.";
+    };
+
+    storageCriticalPercent = lib.mkOption {
+      type = lib.types.ints.between 2 100;
+      default = 90;
+      description = "Disk usage percentage that triggers a critical alert in the Matrix room.";
     };
 
     repeatHours = lib.mkOption {
@@ -565,6 +589,11 @@ in
 
   config = lib.mkMerge [
     {
+      assertions = [{
+        assertion = cfg.storageWarnPercent < cfg.storageCriticalPercent;
+        message = "The Matrix room storage warning must come before its critical alert.";
+      }];
+
       # A warning, not an assertion: a host that has the bridge before its
       # password should still build.
       warnings = lib.optional (password == "") ''

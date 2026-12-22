@@ -103,6 +103,7 @@ in
     # ../../modules/server/ollama                         # Runs AI language models on this machine, for AnythingLLM
     # ../../modules/server/openshell                      # Claude Code and Codex on the subscriptions, in locked-down sandboxes
     # ../../modules/server/oracle                         # Scheduled AI reports, posted into Matrix rooms
+    # ../../modules/server/planner                        # Turn Matrix room updates into Nextcloud events and tasks in OpenShell
     # ../../modules/server/rsshub                         # RSS feeds for sites that have none (RSSHub)
     # ../../modules/server/simplelogin                    # Email aliases: a new address for every site, all reaching your mailbox
     # ../../modules/server/stemdeck                       # Splits songs into vocals, drums, bass and more, in the browser
@@ -805,6 +806,7 @@ in
   # services.openshell.selfCheck = true;                  # Ask Claude Code and Codex a sum, each from a throwaway sandbox, after each…
   # services.openshell.shells = [ ];                      # Independent sandboxes to start on this machine at boot
   #   each entry has:
+  #     agentInstructions = "";                           # Additional instructions for Codex and Claude in this shell's managed homes
   #     command = [ ];                                    # Long-running program and arguments
   #     environment = { };                                # Literal, non-secret variables supplied to OpenShell
   #     name = …;                                         # Unique sandbox name, up to 19 lowercase letters, digits and single hyphens
@@ -815,6 +817,7 @@ in
   #       paths.source = …;                               # Existing host path, absolute or starting with ~/ for the OpenShell user
   #       paths.target = …;                               # Location of this share below /sandbox
   #     providers = [ ];                                  # Additional OpenShell providers to attach by name
+  #     skills = [ ];                                     # Skill directories to install in this shell's managed agent homes at build…
   # services.openshell.user = …;                          # The main user, who gets the gateway's client certificate
 
   # ---- modules/server/oracle -------------------------------------------
@@ -842,6 +845,15 @@ in
   #     room = …;                                         # Name of the room to report into
   #     title = "";                                       # Heading put above the answer
   # services.oracle.user = …;                             # The user the oracle runs as, who also owns its folders: the machine's main…
+
+  # ---- modules/server/planner ------------------------------------------
+  # services.planner.calendar = "Main";                   # Nextcloud calendar for scheduled events
+  # services.planner.intervalSeconds = 60;                # Seconds between checks for changes to Nextcloud tasks
+  # services.planner.linkRooms = [ ];                     # Matrix room IDs whose messages and link previews the planner reads
+  # services.planner.personalList = "Main";               # Nextcloud list for exams, assignments and personal tasks
+  # services.planner.projectList = "Project";             # Nextcloud list for project tasks
+  # services.planner.projectTags = [ ];                   # Additional project names to use as tags
+  # services.planner.projectsFolder = null;               # Nextcloud folder whose immediate directory names supply project tags
 
   # ---- modules/server/rsshub -------------------------------------------
   # services.rsshub.browser = false;                      # Use the image with a Chromium browser inside
@@ -1104,6 +1116,8 @@ in
   #   each entry has:
   #     match = { };                                      # Record fields the rule needs, as matrix log --json prints them
   #     pattern = null;                                   # A regular expression the record's text must contain
+  # services.synapse.bridges.matrix.storageCriticalPercent = 90;  # Disk usage percentage that triggers a critical alert in the Matrix room
+  # services.synapse.bridges.matrix.storageWarnPercent = 80;  # Disk usage percentage that triggers a warning in the Matrix room
   # services.synapse.bridges.matrix.urgentCatchUpHours = 168;  # Hours back an urgent record may be and still be posted
 
   # ---- modules/server/synapse/message-log.nix --------------------------

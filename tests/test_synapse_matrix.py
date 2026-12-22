@@ -17,10 +17,10 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def evaluate(expr):
+def evaluate(expr, vault="/nonexistent"):
     return json.loads(subprocess.check_output(
         ["nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--json", "-E", expr],
-        cwd=ROOT))
+        cwd=ROOT, env={**os.environ, "MATRIX_VAULT_FILE": str(vault)}))
 
 
 def load(name):
@@ -36,17 +36,46 @@ with patch.dict(sys.modules, aiohttp=Mock()), patch.object(sys, "path", sys.path
     room = load("matrix-bridge-script")
 
 
-DEFAULTS = evaluate("""
-  let
-    module = import ./modules/server/synapse/matrix.nix {
-      config.services.synapse.admin.username = "owner";
-      config.networking.hostName = "mjolnir";
-      pkgs = {};
-      lib.mkOption = option: option;
-      lib.concatStringsSep = builtins.concatStringsSep;
-    };
-  in builtins.mapAttrs (_: option: option.default or null) module.options.services.synapse.bridges.matrix
-""")
+def bridge_config():
+    """Render the service's actual config using sample hosts and the real access rules."""
+    with tempfile.TemporaryDirectory() as folder:
+        vault = Path(folder) / "hosts.json"
+        names = ("mjolnir", "nebuchadnezzar", "logos", "samsung", "osiris")
+        vault.write_text(json.dumps({"version": 3, "items": {
+            "matrix-host-" + name: dict(user="test", ip=name, sshPort=2222, public=name == "osiris")
+            for name in names
+        }}))
+        command = evaluate("""
+          let
+            lib = builtins // {
+              mkOption = option: option;
+              mkMerge = builtins.foldl' (a: b: a // b) {};
+              mkIf = cond: attrs: if cond then attrs else {};
+              optionalAttrs = lib.mkIf;
+              filterAttrs = keep: attrs: builtins.removeAttrs attrs
+                (builtins.filter (n: !(keep n attrs.${n})) (builtins.attrNames attrs));
+            };
+            pkgs = {
+              openssh = "/ssh";
+              python3.withPackages = _: "python";
+              runCommand = _: _: _: "bridge";
+              writeText = _: text: text;
+              writeShellScriptBin = _: text: text;
+            };
+            config.networking.hostName = "mjolnir";
+            config.system.nixos.release = "26.05";
+            config.services.synapse = {
+              admin.username = "owner"; serverName = "test"; dataPath = "/unused"; port = 8008;
+              bridges.matrix = (builtins.mapAttrs (_: opt: opt.default or null)
+                module.options.services.synapse.bridges.matrix) // { matrixPackage = "/matrix"; password = "test"; };
+            };
+            module = import ./modules/server/synapse/matrix.nix { inherit config lib pkgs; };
+          in module.config.systemd.services.matrix-server-synapse-matrix.serviceConfig.ExecStart
+        """, vault)
+    return json.JSONDecoder().raw_decode(command.split(" --config ", 1)[1])[0]
+
+
+DEFAULTS = bridge_config()
 LOG = evaluate("(import ./matrix/system/matrix/common-script.nix {}) + (import ./matrix/system/matrix/log-script.nix {})")
 
 
@@ -65,9 +94,127 @@ def pin(tries):
                   data=f"via=lock-screen user=0 tries={tries}", log=f"Wrong PIN ({tries} in a row)")
 
 
+class StorageAlerts(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.cfg = DEFAULTS.copy()
+        self.state = room.State(":memory:")
+        self.addCleanup(self.state.db.close)
+        self.bridge = room.Bridge(self.cfg, self.state, None)
+        self.bridge.post = AsyncMock()
+        self.storage = self.bridge.storage
+
+    @staticmethod
+    def disk(percent, mount="/"):
+        return dict(mount=mount, device="/dev/example", percent=percent, state="ok",
+                    size=100 * 2**30, free=(100 - percent) * 2**30)
+
+    async def check(self, host, *disks):
+        with patch.object(room, "capture", AsyncMock(return_value=json.dumps(disks))):
+            await self.storage.check(host)
+
+    def test_only_trusted_computers_and_phones_are_checked(self):
+        self.assertEqual(self.storage.hosts, {
+            name: dict(ip=name, user="test", sshPort=2222, system=system)
+            for name, system in (("mjolnir", "nixos"), ("nebuchadnezzar", "nixos"),
+                                 ("logos", "android"), ("samsung", "android"))
+        })
+        self.assertEqual(self.cfg["storageRemindHours"], 6)
+
+    async def test_thresholds_and_escalation_on_each_volume_and_host(self):
+        await self.check("mjolnir", self.disk(79))
+        self.bridge.post.assert_not_awaited()
+        await self.check("mjolnir", self.disk(80), self.disk(90, "/mnt/data & backups"))
+        await self.check("nebuchadnezzar", self.disk(94))
+        await self.check("mjolnir", self.disk(89))
+        await self.check("mjolnir", self.disk(90))
+        warning, drive, remote, critical = self.bridge.post.await_args_list
+        for message in (warning, drive, remote, critical):
+            self.assertTrue(message.args[2])
+        self.assertIn("mjolnir · / · Storage warning · 80% used", warning.args[0])
+        self.assertIn("20.0 GB free of 100.0 GB", warning.args[0])
+        self.assertIn("/mnt/data &amp; backups", drive.args[1])
+        self.assertIn("nebuchadnezzar · / · Storage critical · 94% used", remote.args[0])
+        self.assertIn("mjolnir · / · Storage critical · 90% used", critical.args[0])
+        self.assertNotEqual(warning.args[1].split(">")[0], critical.args[1].split(">")[0])
+        self.assertFalse(self.bridge.digest)
+
+    async def test_restarts_missing_readings_reminders_and_recovery(self):
+        with patch.object(room.time, "time", return_value=100):
+            await self.check("nebuchadnezzar", self.disk(92))
+        self.storage = room.Storage(self.bridge)
+        with patch.object(room.time, "time", return_value=200):
+            await self.check("nebuchadnezzar")
+            await self.check("nebuchadnezzar", dict(self.disk(0), state="unreadable"), {}, self.disk(98))
+            self.assertEqual(self.bridge.post.await_count, 1)
+        with patch.object(room.time, "time", return_value=100 + 6 * 3600):
+            await self.check("nebuchadnezzar", self.disk(98))
+            self.assertEqual(self.bridge.post.await_count, 2)
+            await self.check("nebuchadnezzar", self.disk(84))
+            await self.check("nebuchadnezzar", self.disk(60))
+            self.assertEqual(self.bridge.post.await_count, 2)
+            await self.check("nebuchadnezzar", self.disk(80))
+            self.assertEqual(self.bridge.post.await_count, 3)
+
+    async def test_android_internal_storage_and_cards(self):
+        output = ("banner\n/storage/emulated/0|f2fs|4096|1000|200|200\n"
+                  "/storage/ABCD-1234|exfat|4096|1000|100|100\n"
+                  "/storage/EEEE-FFFF|tmpfs|4096|1000|2|2\n"
+                  "/storage/1234-5678|exfat|4096|0|0|0\n")
+        with patch.object(room, "capture", AsyncMock(return_value=output)) as read:
+            for host in ("logos", "samsung"):
+                await self.storage.check(host)
+                command = read.await_args.args[0]
+                self.assertIn("test@" + host, command)
+                self.assertIn("-S", command)
+                self.assertIn("/storage/emulated/0", command[-1])
+        self.assertEqual(self.bridge.post.await_count, 4)
+        for i, host in enumerate(("logos", "samsung")):
+            internal, card = self.bridge.post.await_args_list[2*i:2*i+2]
+            self.assertIn(f"{host} · Internal storage · Storage warning · 80% used", internal.args[0])
+            self.assertIn(f"{host} · SD card /storage/ABCD-1234 · Storage critical · 90% used", card.args[0])
+
+    def test_phone_command_reads_internal_storage_once_and_each_card(self):
+        with tempfile.TemporaryDirectory() as directory:
+            storage = Path(directory) / "storage"
+            for name in ("emulated/0", "self", "ABCD-1234", "other card"):
+                (storage / name).mkdir(parents=True)
+            (storage / "self/primary").symlink_to(storage / "emulated/0")
+            command = room.PHONE_STORAGE.replace("/storage/", "./storage/")
+            output = subprocess.check_output(["bash", "-c", command], cwd=directory, text=True)
+        rows = [line.split("|") for line in output.splitlines()]
+        self.assertCountEqual([row[0] for row in rows],
+                              ["./storage/emulated/0", "./storage/ABCD-1234", "./storage/other card"])
+        self.assertTrue(all(len(row) == 6 and int(row[2]) > 0 for row in rows))
+
+    async def test_unavailable_readings_keep_the_computers_own_warnings(self):
+        with patch.object(room, "capture", AsyncMock(return_value="")):
+            await self.storage.check("nebuchadnezzar")
+        self.bridge.ingest(record("storage-watch", "disk", "warn", host="nebuchadnezzar",
+                                  name="/", data="used=91%"))
+        self.assertTrue(self.bridge.queue.get_nowait()[2].important)
+        await self.check("mjolnir", self.disk(81), dict(self.disk(0, "/mnt"), state="unreadable"))
+        self.bridge.ingest(record("storage-watch", "disk", "warn", name="/mnt", data="used=94%"))
+        self.assertTrue(self.bridge.queue.get_nowait()[2].important)
+
+    async def test_duplicate_logs_are_filtered_but_disk_faults_are_preserved(self):
+        await self.check("mjolnir", self.disk(89))
+        self.bridge.post.reset_mock()
+        self.bridge.ingest(record("storage-watch", "disk", "warn", name="/", data="used=91%"))
+        self.assertTrue(self.bridge.queue.empty())
+        self.bridge.ingest(record("storage-watch", "disk", "warn", name="/", log="unreadable"))
+        self.bridge.ingest(record("storage-watch", "disk", "fail", name="/var",
+                                  data="used=32% inodes=96%", log="96% of inodes used"))
+        self.assertEqual(self.bridge.queue.qsize(), 2)
+        self.bridge.post.side_effect = [RuntimeError("offline"), None]
+        with self.assertRaisesRegex(RuntimeError, "offline"):
+            await self.check("mjolnir", self.disk(92))
+        await self.check("mjolnir", self.disk(92))
+        self.assertEqual(self.bridge.post.await_count, 2)
+
+
 class MatrixRoom(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.cfg = dict(DEFAULTS, hostName="mjolnir", owners=["@owner:test"], nixosRelease="26.05")
+        self.cfg = DEFAULTS.copy()
         self.state = room.State(":memory:")
         self.addCleanup(self.state.db.close)
         self.state.set("room_id", "!alerts:test")
@@ -207,6 +354,39 @@ class MatrixRoom(unittest.IsolatedAsyncioTestCase):
             self.assertIn(event["host"], message["body"])
             self.assertIn("Starting security update for curl, openssl", message["body"])
             self.assertEqual(message["m.mentions"]["user_ids"], self.cfg["owners"])
+
+    async def test_computer_storage_watch_to_room_mention(self):
+        # Exercise the installed status command and the Matrix payload. The
+        # same physical disk mounted twice produces one alert at the room's
+        # 80% threshold, while the desktop still considers it healthy.
+        script = evaluate("""(import ./matrix/helpers/printer-helper-lib.nix {})
+                           + (import ./matrix/system/storage-watch/storage-watch-script.nix {})""")
+        with tempfile.TemporaryDirectory() as directory:
+            folder = Path(directory)
+            (folder / "exclude").write_text("[]")
+            (folder / "mounts").write_text(json.dumps({"filesystems": [
+                {"source": "/dev/example", "target": "/", "fstype": "ext4"},
+                {"source": "/dev/example", "target": "/nix/store", "fstype": "ext4"},
+                {"source": "tmpfs", "target": "/tmp", "fstype": "tmpfs"},
+            ]}))
+            status = folder / "storage-watch"
+            status.write_text("""#!/usr/bin/env bash
+                set -euo pipefail
+                cd "$(dirname "$0")"
+                EXCLUDE_FILE=exclude STORAGE_WATCH_MOUNTS_OVERRIDE=mounts
+                WARN_PERCENT=90 FAIL_PERCENT=95
+                timeout() { echo '4096 1000 200 200 1000 800'; }
+                lsblk() { echo 'example disk'; }
+            """ + script)
+            status.chmod(0o755)
+            with patch.object(room, "DISK_STATUS", str(status)):
+                await asyncio.wait_for(self.bridge.storage.check("mjolnir"), timeout=3)
+        self.session.put.assert_called_once()
+        message = self.session.put.call_args.kwargs["json"]
+        self.assertEqual(message["msgtype"], "m.text")
+        self.assertEqual(message["m.mentions"], {"user_ids": ["@owner:test"]})
+        self.assertIn("mjolnir · / · Storage warning · 80% used", message["body"])
+        self.assertIn(room.STATUS["warn"][1], message["formatted_body"])
 
     def test_network_scans_links_and_routine_sessions_never_reach_the_room(self):
         self.cfg["postErrors"] = True

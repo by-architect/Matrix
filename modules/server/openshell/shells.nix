@@ -55,6 +55,11 @@ let
         default = "";
         description = "Additional instructions for Codex and Claude in this shell's managed homes.";
       };
+      skills = mkOption {
+        type = types.listOf types.path;
+        default = [ ];
+        description = "Skill directories to install in this shell's managed agent homes at build time.";
+      };
       environment = mkOption {
         type = types.attrsOf types.str;
         default = { };
@@ -90,6 +95,13 @@ let
     ) paths;
 
   checks = shell: [
+    {
+      assertion = let names = map (path: baseNameOf (toString path)) shell.skills; in
+        lib.length names == lib.length (lib.unique names)
+        && lib.all (name: builtins.match "[a-z0-9]+(-[a-z0-9]+)*" name != null) names
+        && lib.all (path: builtins.pathExists (path + "/SKILL.md")) shell.skills;
+      message = "OpenShell '${shell.name}' needs distinct, lowercase skill folders containing SKILL.md.";
+    }
     {
       assertion = !builtins.elem shell.name reserved;
       message = "services.openshell.shells name '${shell.name}' is reserved by another OpenShell service.";
@@ -174,6 +186,12 @@ let
   installTools = shell:
     let
       has = hasProgram shell;
+      installSkills = home: lib.concatMapStrings (skill: let
+        dest = "sandbox/${home}/skills/${baseNameOf (toString skill)}";
+      in ''
+        mkdir -p ${dest}
+        cp -R ${skill}/. ${dest}/
+      '') shell.skills;
       mail = has "notmuch" && shell.environment ? MAILDIR;
       launchers = tools.providerLaunchers (credentialsFor shell)
         // lib.optionalAttrs mail { notmuch = tools.notmuchLauncher; };
@@ -197,9 +215,11 @@ let
     '' + lib.optionalString (syncCodex shell) ''
       install -d -m700 sandbox/.codex
       install -Dm644 ${agentWorkflow shell} sandbox/.codex/AGENTS.md
+      ${installSkills ".codex"}
       install -Dm755 ${mergeCodex} etc/openshell/merge-codex
     '' + lib.optionalString (defaultClaude shell) ''
       install -Dm644 ${agentWorkflow shell} sandbox/.claude/CLAUDE.md
+      ${installSkills ".claude"}
     '' + lib.optionalString mail ''
       install -Dm600 ${tools.notmuchConfig shell.environment.MAILDIR} sandbox/.notmuch-config
     '' + tools.installLaunchers launchers;
@@ -258,6 +278,7 @@ let
     inherit spec;
     inherit (shell) network;
     packages = packageNames shell;
+    skills = map (skill: baseNameOf (toString skill)) shell.skills;
   }) entries);
   service = { shell, image, spec }:
     let
