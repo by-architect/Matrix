@@ -482,6 +482,19 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 <details>
 <summary><h3>synapse</h3></summary>
 
+#### AI models
+
+The [Artificial Analysis bridge](modules/server/synapse/artificial-analysis.nix) sends the **AI models** room one summary of four top 10 lists. After that it mentions the room owners when a language model enters a list. Moving within a list stays quiet. If a model enters several lists at once, the owners get one alert.
+
+| Color | Top 10 | How models are ranked |
+| --- | --- | --- |
+| Blue | Fastest | Most output tokens per second |
+| Green | Cheapest | Lowest cost per million tokens |
+| Orange | Best price/performance | Most Intelligence Index points per dollar at one million tokens |
+| Purple | Most intelligent | Highest Intelligence Index score |
+
+Prices assume three input tokens for each output token. Free models count toward cheapest and skip the price/performance calculation. Each model gets one spot per list, using its best setting for that measure. The ranks also appear in plain text.
+
 </details>
 
 <details>
