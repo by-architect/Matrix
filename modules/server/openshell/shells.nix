@@ -8,7 +8,7 @@ let
   cli = pkgs.callPackage ../../system/apps/openshell/package.nix { };
   scripts = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [ ./matrix_shell.py ./standalone_shell.py ];
+    fileset = lib.fileset.unions [ ./matrix_shell.py ./standalone_shell.py ./codex_preferences.py ];
   };
   tools = import ./tool-config.nix {
     inherit pkgs lib;
@@ -107,8 +107,16 @@ let
     }
   ];
 
-  # Only the selected tools get their settings and sign-ins. Nothing here
-  # depends on a project or requires the host to run T3.
+  # OpenShell exec sessions don't inherit the image environment. Send the
+  # same locations on create and exec, including commands run without Bash.
+  baseEnv = {
+    HOME = "/sandbox";
+    SHELL = "/bin/bash";
+    XDG_CONFIG_HOME = "/sandbox/.config";
+  };
+  codexHome = "/sandbox/.codex";
+
+  # Only the selected tools get their settings and sign-ins.
   packageNames = shell: map lib.getName shell.packages;
   selected = shell: tool: builtins.elem tool (packageNames shell);
   credentialsFor = shell: lib.filterAttrs (_: spec: selected shell spec.binary) cfg.projectCredentials;
@@ -118,7 +126,9 @@ let
     let
       has = hasProgram shell;
       editor = lib.findFirst has null [ "nvim" "vim" "nano" ];
-      defaults = lib.optionalAttrs (editor != null) { EDITOR = editor; VISUAL = editor; }
+      defaults = baseEnv
+        // lib.optionalAttrs (editor != null) { EDITOR = editor; VISUAL = editor; }
+        // lib.optionalAttrs (selected shell "codex") { CODEX_HOME = codexHome; }
         // lib.optionalAttrs (has "git") { GIT_CONFIG_SYSTEM = "/etc/gitconfig"; }
         // lib.optionalAttrs (selected shell "gh") { GH_NO_UPDATE_NOTIFIER = "1"; }
         // lib.optionalAttrs (selected shell "glab") {
@@ -139,6 +149,13 @@ let
         ++ lib.optional (selected shell "claude-code") "claude"
         ++ lib.optional (selected shell "codex") "codex");
     };
+
+  # An explicitly redirected or shared Codex home belongs to the user.
+  syncCodex = shell: selected shell "codex" && shell.environment.CODEX_HOME == codexHome
+    && !lib.any (path: lib.hasPrefix "${codexHome}/" "${path.target}/") shell.paths;
+  mergeCodex = pkgs.writeShellScript "merge-codex" ''
+    exec ${pkgs.python3}/bin/python3 -I ${tools.codexMerge} ${codexHome}/config.toml -
+  '';
 
   installTools = shell:
     let
@@ -163,20 +180,23 @@ let
       install -Dm600 ${tools.glabConfig} sandbox/.config/glab-cli/config.yml
     '' + lib.optionalString (selected shell "codex") ''
       install -Dm644 ${codexConfig} etc/codex/config.toml
+    '' + lib.optionalString (syncCodex shell) ''
+      install -d -m700 sandbox/.codex
+      install -Dm755 ${mergeCodex} etc/openshell/merge-codex
     '' + lib.optionalString mail ''
       install -Dm600 ${tools.notmuchConfig shell.environment.MAILDIR} sandbox/.notmuch-config
     '' + tools.installLaunchers launchers;
 
-  # OpenShell falls back to /bin/sh for a detached login shell. Keep the
-  # base limited to that shell and basic file commands like ls and pwd.
+  # OpenShell picks Bash for a detached login when it is installed.
+  # Keep /bin/sh for scripts that request it explicitly.
   imageFor = shell: pkgs.dockerTools.streamLayeredImage {
     name = "localhost/matrix-shell-${shell.name}";
-    contents = shell.packages ++ [ pkgs.dockerTools.binSh pkgs.coreutils ]
+    contents = shell.packages ++ [ pkgs.dockerTools.binSh pkgs.bashInteractive pkgs.coreutils ]
       ++ lib.optional (shell.providers != [ ]) pkgs.dockerTools.caCertificates;
     extraCommands = ''
       mkdir -p etc tmp sandbox
       chmod 1777 tmp
-      printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' 'sandbox:x:${uid}:1000:sandbox:/sandbox:/bin/sh' >etc/passwd
+      printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' 'sandbox:x:${uid}:1000:sandbox:/sandbox:/bin/bash' >etc/passwd
       printf '%s\n' 'root:x:0:' 'sandbox:x:1000:' >etc/group
       ${installTools shell}
     '';
@@ -184,8 +204,9 @@ let
     config = {
       User = "${uid}:1000";
       WorkingDir = "/sandbox";
+      Env = lib.mapAttrsToList (key: value: "${key}=${value}") shell.environment;
       # Docker requires a command when OpenShell inspects the account files.
-      Cmd = if shell.command == [ ] then [ "/bin/sh" ] else shell.command;
+      Cmd = if shell.command == [ ] then [ "/bin/bash" ] else shell.command;
     };
   };
 
@@ -209,6 +230,7 @@ let
       image = imageFor shell;
       spec = pkgs.writeText "openshell-${shell.name}.json" (builtins.toJSON {
         inherit (shell) name environment paths providers command;
+        syncCodex = syncCodex shell;
         gateway = config.networking.hostName;
         policy = policyFor shell;
         image = "${image.imageName}:${image.imageTag}";

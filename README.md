@@ -76,6 +76,12 @@
 <details>
 <summary><h3>git-sync</h3></summary>
 
+`mjolnir` and `nebuchadnezzar` keep the `main` branch of [Matrix](https://github.com/by-architect/Matrix) in `~/Matrix`. The `git-sync-Matrix` timer checks every 30 minutes. It skips other branches and stops if updating would require merging local commits.
+
+`nx-rebuild-main` and `nx-update` use the same source and folder. Both clone a missing checkout. `nx-update` also updates `flake.lock` and leaves the change for review. Use `nx-rebuild-here` to build from your current folder.
+
+If `~/Matrix` still contains a previous repository with unrelated history, keep that folder as a private backup under another name. The next sync or rebuild can then clone Matrix into `~/Matrix`.
+
 </details>
 
 <details>
@@ -158,7 +164,7 @@
 
 #### Independent sandboxes at startup
 
-Set `services.openshell.shells` in `hosts/<machine>/default.nix`. NixOS starts each entry after that machine's OpenShell gateway is ready. The list starts empty and works independently of `pm shell` and T3. A name alone gives you `/bin/sh` and the basic commands in GNU coreutils, including `ls`, `pwd` and `cat`.
+Set `services.openshell.shells` in `hosts/<machine>/default.nix`. NixOS starts each entry after that machine's OpenShell gateway is ready. The list starts empty and works independently of project shells and T3. A name alone gives you **Bash** and the basic commands in GNU coreutils, including `ls`, `pwd` and `cat`. Scripts can still use `/bin/sh`.
 
 ```nix
 services.openshell.shells = [
@@ -193,12 +199,12 @@ Use `matrix shell` on the machine that owns the sandbox. It selects the local ga
 | `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
 | `packages` | Extra Nix packages for this sandbox only. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
-| `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. OpenShell supplies basic session variables such as `HOME` and `USER`. |
+| `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
 | `providers` | Additional OpenShell credential providers to attach by name. |
 | `network` | Set to `true` to allow the host proxy at `host.openshell.internal:3129`. This allows access to private services too. Configure clients explicitly, for example with `curl --proxy http://host.openshell.internal:3129`. |
 
-Extra packages, host shares, environment settings and providers all start empty. Proxy access starts off. Use real paths without symbolic links. For a single file, the service creates a hard link under `services.openshell.dataPath`, so the file must be on the same filesystem. Sharing a folder works across filesystems.
+Extra packages, host shares and providers start empty. Proxy access starts off. Use real paths without symbolic links. For a single file, the service creates a hard link under `services.openshell.dataPath`, so the file must be on the same filesystem. Sharing a folder works across filesystems.
 
 **Keep important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards its private files. Removing an entry stops the managed sandbox. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
 
@@ -214,6 +220,8 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 | `pkgs.gh`, `pkgs.glab` | Each tool gets the permissions of its account token, including writes, even with `network = false`. GitLab also gets the host selection and display preferences. |
 | `config.services.openshell.claudePackage`, `pkgs.codex` | The matching model provider and local relay settings. Selecting `pkgs.codex` installs `services.openshell.codexPackage` so the binary understands the shared shortcuts and model. |
 | `pkgs.notmuch` | With `environment.MAILDIR` set to a mail folder inside the shell, Notmuch keeps a private index and refreshes it before searches, counts, address lookups and message display. |
+
+When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history inside the sandbox. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
 
 #### Reviewing issues and mail on nebuchadnezzar
 
@@ -391,7 +399,7 @@ Shells set the standard web proxy variables for HTTP and HTTPS. For other TCP cl
 
 In new project shells, Java downloads go through a relay at `127.0.0.1:3129` inside the shell. It passes traffic to the same host proxy and uses at most 64 of OpenShell's 96 connections. It releases the connection to the host when the server closes, even if Gradle keeps its end open. This leaves room for other tools during builds.
 
-Git uses the Matrix author and branch defaults. The terminal also shares Neovim and GitLab preferences. With networking on, Codex and Claude can run the installed tools and use the host proxy. OpenShell signs `gh` and `glab` in through the owning machine's vault. **Both tools can do everything their tokens allow**, including posting comments, updating GitHub Projects and deleting data. Any process in the project shell can invoke these tools.
+Git uses the Matrix author and branch defaults. The terminal also shares Vim, Neovim and GitLab preferences. With networking on, Codex and Claude can run the installed tools and use the host proxy. OpenShell signs `gh` and `glab` in through the owning machine's vault. **Both tools can do everything their tokens allow**, including posting comments, updating GitHub Projects and deleting data. Any process in the project shell can invoke these tools.
 
 OpenShell supplies each credential only to the configured program at its service's HTTPS address. Additional tools that need credentials require a matching `services.openshell.projectCredentials` entry for the program, vault item, header, variable and destination. Adding a package alone grants no vault access.
 
@@ -1119,7 +1127,7 @@ Press Enter for a local preview. Answer **yes** to import the three notes into t
 | `matrix-system-services` | Repository addresses, watched projects, feeds, calendars, room identifiers and storage locations |
 | `matrix-desktop-settings` | Private desktop preferences, coordinates, connection profiles and device identifiers |
 
-The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. To change the synced repository, update `gitUrl` in `matrix-system-services`. A first install without a local vault copy takes its clone address from `MATRIX_REPO_URL`.
+The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. The Matrix repository address comes from the host files. The installer defaults to [Matrix on GitHub](https://github.com/by-architect/Matrix) and accepts `MATRIX_REPO_URL` as an override. Older vault notes can keep their unused `gitUrl` field.
 
 Desktop activation combines [public defaults](modules/home-manager/desktop/dank-material-shell/defaults) with the local vault copy when a settings file is missing. Existing files in `~/.config/DankMaterialShell/` keep local edits. To restore a file from the vault, move the local file aside and activate the desktop again. Android Studio workspaces and Deemix queues stay local.
 

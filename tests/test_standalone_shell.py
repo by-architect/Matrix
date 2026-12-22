@@ -101,7 +101,87 @@ class StandaloneShellTest(unittest.TestCase):
             for args in [("open", "notes"), ("notes",)]:
                 self.matrix(*args)
                 self.assertEqual(self.calls[-1], (*self.cli, "start", "notes"))
-                execute.assert_called_with("openshell", [*base, "--tty", "--", "/bin/sh", "-i"])
+                execute.assert_called_with("openshell", [*base, "--tty", "--", "/bin/bash", "-i"])
+
+    def test_explicit_shell_and_its_environment_apply_to_interactive_and_direct_commands(self):
+        self.spec["environment"] = {"HOME": "/sandbox", "SHELL": "/bin/sh", "XDG_CONFIG_HOME": "/sandbox/.config"}
+        self.existing("Ready")
+        with patch.object(matrix_shell.os, "execvp") as execute:
+            for args, command in [((), ["/bin/sh", "-i"]), (("git", "status"), ["git", "status"])]:
+                self.matrix("notes", *args)
+                argv = execute.call_args.args[1]
+                self.assertEqual(argv[argv.index("--") + 1:], command)
+                for key, value in self.spec["environment"].items():
+                    self.assertIn(f"{key}={value}", argv)
+
+    def test_codex_preferences_refresh_before_open_and_exec_without_host_access_settings(self):
+        self.spec.update(syncCodex=True, environment={"CODEX_HOME": "/sandbox/.codex"}, providers=["codex"])
+        self.existing("Ready")
+        (self.home / ".codex").mkdir()
+        with patch.object(matrix_shell.os, "execvp") as execute, patch.object(matrix_shell.subprocess, "run") as merge:
+            merge.return_value.returncode = 0
+            for model, command in [("one", ()), ("two", ("codex", "exec", "some task"))]:
+                (self.home / ".codex/config.toml").write_text(f"""
+model = "{model}"
+model_reasoning_effort = "high"
+model_provider = "host"
+sandbox_mode = "workspace-write"
+notify = ["host-hook"]
+[model_providers.host.auth]
+command = "host-only"
+[projects."/home/project"]
+trust_level = "trusted"
+[tui]
+vim_mode_default = true
+alternate_screen = "always"
+notifications = false
+[tui.keymap.global]
+copy = ["ctrl-shift-c"]
+""")
+                self.matrix("notes", *command)
+                self.assertEqual(merge.call_args.args[0], [
+                    *self.cli, "exec", "-n", "notes", "--no-login-shell", "--workdir", "/sandbox",
+                    "--env", "CODEX_HOME=/sandbox/.codex", "--no-tty", "--", "/etc/openshell/merge-codex"])
+                self.assertEqual(json.loads(merge.call_args.kwargs["input"]), {
+                    "model": model, "model_reasoning_effort": "high",
+                    "tui": {"vim_mode_default": True, "alternate_screen": "always", "notifications": False,
+                            "keymap": {"global": {"copy": ["ctrl-shift-c", "alt-y"]}}},
+                })
+                argv = execute.call_args.args[1]
+                self.assertEqual(argv[argv.index("--") + 1:], list(command) or ["/bin/bash", "-i"])
+            self.assertEqual(merge.call_count, 2)
+
+    def test_no_preference_transfer_for_unselected_tools_or_management_actions(self):
+        self.existing("Ready")
+        with patch.object(matrix_shell, "codex_preferences") as read, patch.object(matrix_shell.os, "execvp"):
+            self.matrix("notes")
+            self.spec["syncCodex"] = True
+            self.existing("Ready")
+            for action in ("config", "status", "start", "stop"):
+                self.matrix(action, "notes")
+            read.assert_not_called()
+
+    def test_absent_or_unreadable_preferences_do_not_block_launch(self):
+        self.spec["syncCodex"] = True
+        self.existing("Ready")
+        with patch.object(matrix_shell.os, "execvp") as execute, patch.object(matrix_shell.subprocess, "run") as merge:
+            self.matrix("notes", "codex")
+            (self.home / ".codex").mkdir()
+            (self.home / ".codex/config.toml").write_text("[invalid")
+            with redirect_stderr(io.StringIO()):
+                self.matrix("notes")
+            merge.assert_not_called()
+            self.assertEqual(execute.call_count, 2)
+
+    def test_failed_codex_refresh_warns_and_still_opens_the_shell(self):
+        self.spec["syncCodex"] = True
+        self.existing("Ready")
+        with patch.object(matrix_shell, "codex_preferences", return_value={"model": "test"}), \
+                patch.object(matrix_shell.subprocess, "run", return_value=subprocess.CompletedProcess([], 1)), \
+                patch.object(matrix_shell.os, "execvp") as execute, redirect_stderr(io.StringIO()) as stderr:
+            self.matrix("notes")
+            self.assertIn("could not refresh Codex", stderr.getvalue())
+            self.assertEqual(execute.call_args.args[1][-2:], ["/bin/bash", "-i"])
 
     def test_pick_chooses_only_configured_shells_and_preserves_command_flags(self):
         self.existing("Ready")
@@ -109,7 +189,7 @@ class StandaloneShellTest(unittest.TestCase):
             pick.return_value = subprocess.CompletedProcess([], 0, stdout="notes\n")
             for args in [("--pick",), ("open", "--pick")]:
                 self.matrix(*args)
-                self.assertEqual(execute.call_args.args[1][-4:], ["--tty", "--", "/bin/sh", "-i"])
+                self.assertEqual(execute.call_args.args[1][-4:], ["--tty", "--", "/bin/bash", "-i"])
             pick.assert_called_with(["fzf", "--reverse", "--prompt", "Shell > "],
                                     input="notes", text=True, stdout=subprocess.PIPE)
             self.matrix("--pick", "gh", "issue", "list", "--help")

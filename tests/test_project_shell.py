@@ -9,6 +9,7 @@ from unittest.mock import patch
 from urllib.parse import parse_qs, urlsplit
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/server/t3code"))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/server/openshell"))
 import project_shell as shell
 import project_portal as portal
 
