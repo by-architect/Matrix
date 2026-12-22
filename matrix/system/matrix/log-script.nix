@@ -342,6 +342,7 @@
   #   newest   the whole history, newest first (the newest $cap, when set)
   #   backlog  the last $cap records, oldest first
   #   follow   new records as they are written, until killed
+  #   replay   the last $cap records and new ones in a single read
   log_source_script() {
     local kind="$1" host="$2" how="$3" cap="$4" path selector
     path="$(log_path_for "$kind" "$host")"
@@ -365,6 +366,7 @@
         # by name when that happens rather than holding a deleted inode and
         # going silent. --retry so a path that does not exist yet is waited for.
         follow) printf 'tail -F -n 0 --retry "%s" 2>/dev/null\n' "$path" ;;
+        replay) printf 'exec tail -F -n %s -s 0.25 "%s" 2>/dev/null\n' "$cap" "$path" ;;
       esac
       return 0
     fi
@@ -383,6 +385,9 @@
         ;;
       backlog)
         printf 'journalctl -n %s -o json --no-pager %s 2>/dev/null || true\n' "$cap" "$selector"
+        ;;
+      replay)
+        printf 'exec journalctl -f -n %s -o json --no-pager %s 2>/dev/null\n' "$cap" "$selector"
         ;;
       # Retrying rather than exiting means a unit that starts later gets
       # picked up, and saying so once beats a silent terminal. -n 0, because
@@ -558,7 +563,7 @@
   }
 
   log_watch() {
-    local i fmt="$LOG_FMT"
+    local i fmt="$LOG_FMT" how=follow cap="" retry=0
     log_sources "$@"
     if [ "''${#LOG_S_HOST[@]}" -eq 0 ]; then
       note "no host keeps a log called $*"
@@ -566,7 +571,17 @@
     fi
     [ "$MATRIX_LOG_NOTIFY" = 1 ] && fmt=notify
 
-    log_watch_backlog
+    # The room bridge remembers what it posted. Give each source its own
+    # continuous history + follow read, including on reconnect. An offline
+    # machine cannot hold up the others, and there is no gap before -f.
+    # Interactive watches and desktop popups keep their sorted opening screen.
+    if [ "$fmt" = json ] && [ "''${MATRIX_LOG_REPLAY:-0}" = 1 ]; then
+      how=replay
+      cap="''${LOG_LIMIT:-$MATRIX_LOG_BACKLOG}"
+      [[ "$cap" =~ ^[0-9]+$ ]] || { fail "Invalid log backlog"; return 1; }
+    else
+      log_watch_backlog
+    fi
 
     # Each source's pipeline (ssh/tail source + local renderer) is started
     # under `setsid`, which makes that pipeline's own shell both a new session
@@ -585,8 +600,14 @@
     # `sleep infinity &` below is what is waited on instead: a plain background
     # job whose wait a signal to the group genuinely interrupts.
     MATRIX_LOG_PGID_DIR="$(mktemp -d)"
+    MATRIX_LOG_SLEEP_PID=""
     cleanup() {
       local f
+      # A bridge restart signals just this shell. Its sleeper must also
+      # close the output pipes before the bridge can finish waiting on us.
+      if [ -n "$MATRIX_LOG_SLEEP_PID" ]; then
+        kill "$MATRIX_LOG_SLEEP_PID" 2>/dev/null || true
+      fi
       for f in "$MATRIX_LOG_PGID_DIR"/*; do
         [ -e "$f" ] || continue
         # KILL, not TERM: a reachability probe blocked inside connect() would
@@ -595,43 +616,58 @@
       done
       rm -rf "$MATRIX_LOG_PGID_DIR"
     }
-    trap cleanup EXIT INT TERM
+    trap cleanup EXIT
+    trap 'exit 0' INT TERM
 
     for i in "''${!LOG_S_HOST[@]}"; do
       local host="''${LOG_S_HOST[$i]}" kind="''${LOG_S_KIND[$i]}" structured=0
       log_kind_structured "$kind" "$host" && structured=1
+      if [ "$how" = replay ]; then
+        # Retry security logs promptly without making every file on an
+        # offline machine open another SSH connection every two seconds.
+        case "$kind" in
+          password | login | access | boot) retry=2 ;;
+          *) retry=30 ;;
+        esac
+      fi
 
       # NOTE: no single quotes anywhere in this block. It is the argument of
       # bash -c '...', so one apostrophe silently ends the string.
       setsid --fork bash -c '
-        echo "$BASHPID" > "$1"
+        echo "$BASHPID" > "$1" || exit 0
         host="$2"; ip="$3"; port="$4"; user="$5"; current_host="$6"; script="$7"; fmt="$8"
         # What this kind is read from, for the connecting line only. A
         # file-backed kind names its path, so a quiet screen says which file
         # it is waiting on.
-        source="$9"; structured="''${10}"
+        source="$9"; structured="''${10}"; retry="''${11}"
+        keepalive=(-o ServerAliveInterval=15)
+        if [ "$retry" != 0 ]; then
+          keepalive=(-o ServerAliveInterval=5 -o ServerAliveCountMax=2)
+        fi
         tab="$(printf "\t")"; us="$(printf "\037")"; rs="$(printf "\036")"
         # A newline on its own: $(...) drops trailing ones, so the dot keeps it.
         nl="$(printf "\n.")"; nl="''${nl%.}"
-        if [ "$host" = "$current_host" ]; then
-          [ "$fmt" = json ] || printf "%s[%s]%s %swatching own %s...%s\n" \
-            "$C_ACCENT" "$host" "$C_RESET" "$C_DIM" "$source" "$C_RESET" >&2
-          bash -c "$script"
-        else
-          # A short timeout on just this probe: an unreachable host blocks in
-          # connect(), and a signal only interrupts that once it returns.
-          if ! ssh -o ConnectTimeout=2 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+        read_source() {
+          if [ "$host" = "$current_host" ]; then
+            [ "$fmt" = json ] || printf "%s[%s]%s %swatching own %s...%s\n" \
+              "$C_ACCENT" "$host" "$C_RESET" "$C_DIM" "$source" "$C_RESET" >&2
+            bash -c "$script"
+            return
+          fi
+          if [ "$retry" = 0 ] && ! ssh -n -o ConnectTimeout=2 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
                 -p "$port" "$user@$ip" true 2>/dev/null; then
             printf "%s[%s]%s %sunreachable, not watching%s\n" \
               "$C_ACCENT" "$host" "$C_RESET" "$C_ERROR" "$C_RESET" >&2
-            exit 0
+            return
           fi
           [ "$fmt" = json ] || printf "%s[%s]%s %swatching %s via ssh...%s\n" \
             "$C_ACCENT" "$host" "$C_RESET" "$C_DIM" "$source" "$C_RESET" >&2
-          ssh -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
-            -o ServerAliveInterval=15 -p "$port" "$user@$ip" \
+          ssh -n -o ConnectTimeout=5 -o BatchMode=yes -o StrictHostKeyChecking=accept-new \
+            "''${keepalive[@]}" -p "$port" "$user@$ip" \
             "bash -c '"'"'$script'"'"'" 2>/dev/null
-        fi | jq -R -r --unbuffered --arg mode "$fmt" --arg structured "$structured" \
+        }
+        while [ -e "$1" ]; do
+          read_source | jq -R -r --unbuffered --arg mode "$fmt" --arg structured "$structured" \
               --arg outcomes 0 "$LOG_JQ" 2>/dev/null \
            | while IFS= read -r line; do
                rec="''${line#*"$tab"}"
@@ -644,13 +680,17 @@
                  printf "%s\n" "''${rec//"$rs"/"$nl"}"
                fi
              done
+          [ "$retry" = 0 ] && break
+          sleep "$retry"
+        done
       ' _ "$MATRIX_LOG_PGID_DIR/$i" "$host" "''${LOG_S_IP[$i]}" "''${LOG_S_PORT[$i]}" "''${LOG_S_USER[$i]}" \
-        "$CURRENT_HOST" "$(log_source_script "$kind" "$host" follow "")" "$fmt" \
-        "$(log_source_label "$kind" "$host")" "$structured" &
+        "$CURRENT_HOST" "$(log_source_script "$kind" "$host" "$how" "$cap")" "$fmt" \
+        "$(log_source_label "$kind" "$host")" "$structured" "$retry" &
     done
 
     sleep infinity &
-    wait $!
+    MATRIX_LOG_SLEEP_PID=$!
+    wait "$MATRIX_LOG_SLEEP_PID"
   }
 
   # --- desktop notifications -----------------------------------------------------

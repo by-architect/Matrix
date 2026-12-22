@@ -120,17 +120,50 @@ Run these commands from any folder. Leave off the host name to work on the curre
 | --- | --- |
 | `matrix build [host]` | Pull the latest `main` in `~/Matrix`, refresh the vault and switch to the new NixOS system. |
 | `matrix update [host]` | Pull `main`, run `nix flake update`, commit changes to `flake.lock` alone and push to the configured repository. Then refresh the vault and build. |
+| `matrix security-update [host]` | Check the running system for known security problems and apply a tested Nixpkgs update when one is available. |
 | `matrix clean [host]` | Delete old system and user generations and collect unused Nix files. This can remove rollback options. |
 
-For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of the three commands for the same host while it is busy shows the running log. The second command is never queued.
+For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of these commands while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued.
 
-All three commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
+These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
 Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. A failed pull, update, commit or push stops the build.
 
 Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands and permissions, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. This first rebuild may ask for the current sudo password. The installer pulls and rebuilds the checkout without updating the flake inputs.
 
 For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. Use `matrix build samsung adb` for a USB cable.
+
+#### Automatic security updates
+
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. New hosts default to off. Each host needs working vault access and permission to push to `main` without a prompt.
+
+| To check | Run on the host |
+| --- | --- |
+| Next scheduled check | `systemctl --user list-timers matrix-security-update.timer` |
+| Last scheduled run | `journalctl --user -u matrix-security-update.service -n 80` |
+| Check now or follow a running job | `matrix security-update` |
+
+The three most recent checks have their own `~/.local/state/matrix/builds/security-*.log` files. During an automatic update, `matrix build` and `matrix update` both follow that same log. Run the original command again after the job finishes if you still need it.
+
+1. Matrix checks the packages and dependencies reachable from `/run/current-system`. Matching happens locally. The first scan downloads several years of vulnerability data. Old generations, standalone user profiles, Android apps and packages inside containers are outside this check.
+2. When it finds a match, Matrix pulls `main` in `~/Matrix` and tries `nix flake update nixpkgs nixpkgs-unstable` in a temporary copy. It stops on local edits, unpublished commits or changes to other inputs. It skips revisions already running and avoids rebuilding a rejected candidate while the inputs and findings stay the same.
+3. Matrix refreshes the vault, builds the proposed system and checks it again. At least one affected package must change and lose a reported problem. A new package and vulnerability match blocks the update. A failed scan or build stops the job.
+4. Matrix commits and pushes only the tested `flake.lock` change, pulls it into `~/Matrix` and switches the local system. A failed push or a different revision on `main` stops the switch. If another host has already published the fix, Matrix can apply it without another commit.
+
+**Scope.** Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart. The timer stays on the release in `flake.nix`. [NixOS 26.05 support ends in December 2026](https://nixos.org/blog/announcements/2026/nixos-2605/), so the release needs a separate upgrade.
+
+#### Which security source is fastest?
+
+Publishers can announce a fix first through their own advisories. Among the public feeds checked, the [CVE Program](https://github.com/CVEProject/cvelistV5#cve-list-v5) gave the earliest general notice. A Common Vulnerabilities and Exposures (CVE) record can appear before anyone has mapped it to a Nix package or a fix has reached the configured branch.
+
+| Source | Timing and use |
+| --- | --- |
+| [CVE List](https://github.com/CVEProject/cvelistV5/releases) | The official repository refreshes about every seven minutes. Matrix reads the hourly batch of changes since midnight and keeps recent reports for 30 days. It uses simple numeric version ranges with explicit affected bounds and matching package names. This early check can miss reports when offline. |
+| [National Vulnerability Database](https://nvd.nist.gov/vuln/data-feeds) and [Vulnix](https://github.com/nix-community/vulnix) | Matrix requires a successful Vulnix scan. It matches versions and recognizes patches named for a CVE. The [pinned scanner](https://github.com/nix-community/vulnix/blob/1.12.4/src/vulnix/nvd.py) rechecks its database after two hours. The hourly CVE check can catch problems while product data is still missing here. |
+| [Nixpkgs security tracker](https://tracker.security.nixos.org/api/docs/) | The [tracker imports daily](https://github.com/NixOS/nix-security-tracker/blob/main/nix/configuration.nix). Its package and branch assessments help investigate uncertain matches. A report can have an unknown status for a release. |
+| [Nixpkgs advisories](https://github.com/NixOS/nixpkgs/security/advisories) and [OSV](https://osv-vulnerabilities.storage.googleapis.com/ecosystems.txt) | Nixpkgs advisories cover project-specific issues, including configuration problems. OSV lists many language ecosystems and lacks a Nixpkgs ecosystem. Neither provides a complete inventory check. |
+
+For example, on December 18, 2026, [the CVE record](https://cveawg.mitre.org/api/cve/CVE-2026-155683) appeared at 14:56 UTC, [the national database entry](https://services.nvd.nist.gov/rest/json/cves/2.0?cveId=CVE-2026-155683) at 15:18 UTC and [the Nixpkgs issue](https://tracker.security.nixos.org/api/v1/issues/NIXPKGS-2026-4086) on December 20. Timing varies. Package names can overlap, patches can be backported and some reports lack version data. A clean scan cannot guarantee that every problem is fixed.
 
 </details>
 
@@ -575,6 +608,14 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 
 <details>
 <summary><h3>synapse</h3></summary>
+
+#### Matrix
+
+The [Matrix room bridge](modules/server/synapse/matrix.nix) on `mjolnir` alerts the room owners about wrong PINs and passwords, failed SSH logins and suspicious access. Each failure goes ahead of queued routine messages, even when several attempts come from the same address. Logos checks for failed unlocks once a second.
+
+Each log reconnects independently and reads recent entries again to catch failures that happened offline. The bridge remembers which entries it has posted. Delivery still depends on a working connection to the device and to Synapse.
+
+Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
 
 #### GitHub
 
