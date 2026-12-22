@@ -500,6 +500,12 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 <details>
 <summary><h3>synapse</h3></summary>
 
+#### GitHub
+
+On `mjolnir`, the **GitHub** room also shows issue comments for repositories already on the watch list under your GitHub accounts. The [bridge](modules/server/synapse/github.nix) matches repository owners against `issueCommentOwners`, which uses `githubOwners` from your private settings or your GitHub login when that list is empty.
+
+Each post shows the author, issue number, title when available, a comment excerpt and a link to the comment. The existing `comments = true` setting still includes pull request conversations. An issue followed individually through `follow` sends its comments once through its own timeline.
+
 #### AI models
 
 The [Artificial Analysis bridge](modules/server/synapse/artificial-analysis.nix) sends the **AI models** room one summary of four top 10 lists. After that it mentions the room owners when a language model enters a list. Moving within a list stays quiet. If a model enters several lists at once, the owners get one alert.

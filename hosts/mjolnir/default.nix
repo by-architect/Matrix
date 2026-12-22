@@ -913,6 +913,9 @@ in
     # stars; one left out comes from `defaults`. Everything watched is public.
     bridges.github = {
       owners = [ admin ];
+      # Only repositories already on the watch list, under our GitHub accounts.
+      issueCommentOwners = if private.services.githubOwners == [ ]
+        then [ private.github.user ] else private.services.githubOwners;
       defaults = {
         releases = true;
         tags = false;

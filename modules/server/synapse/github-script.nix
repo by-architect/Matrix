@@ -584,7 +584,7 @@ def pull_items(raw):
     return items
 
 
-def comment_items(raw, kind):
+def comment_items(raw, kind, *, issues_only=False):
     """Comments, newest first: on issues and pull requests, or on their code."""
     items = []
     for comment in json.loads(raw):
@@ -598,8 +598,13 @@ def comment_items(raw, kind):
             number = tail_number(comment.get("pull_request_url"))
             pull = True
         else:
-            number = tail_number(comment.get("issue_url"))
-            pull = "/pull/" in url
+            # GitHub's issue_url uses /issues/ even for pull requests. The
+            # public comment link distinguishes the two conversations.
+            path = urllib.parse.urlsplit(url).path.rstrip("/")
+            number = tail_number(comment.get("issue_url")) or tail_number(path)
+            if issues_only and not path.endswith(f"/issues/{number}"):
+                continue
+            pull = path.endswith(f"/pull/{number}")
         items.append({
             "id": str(comment["id"]),
             "number": number,
@@ -1350,6 +1355,10 @@ class Bridge:
         self.ready = {}  # localpart -> Puppet, once it is in the room
         self.titles = {}  # (repository, number) -> an issue's title
         self.projects = {}  # GitLab link key -> the project, as GitLab describes it
+        self.followed_issues = {
+            (repo_key(link), link["number"]) for link in cfg["links"]
+            if link.get("site") == "github" and link.get("thread") == "issue"
+        }
 
     def since(self, saved):
         """When a link started being watched, as a Unix time.
@@ -1381,12 +1390,23 @@ class Bridge:
 
         kind = link["kind"]
         branch = ""
+        followed = []
         if kind in ("issues", "pulls"):
             items = issue_items(body, kind)
         elif kind == "merges":
             items = pull_items(body)
         elif kind in ("comments", "reviews"):
-            items = comment_items(body, kind)
+            items = comment_items(body, kind, issues_only=link.get("issuesOnly", False))
+            if kind == "comments" and self.followed_issues:
+                # A followed issue posts its own timeline. Record those
+                # replies quietly so dropping the follow cannot replay them.
+                repo = repo_key(link)
+                comments, items = items, []
+                for item in comments:
+                    if (repo, item["number"]) not in self.followed_issues:
+                        items.append(item)
+                    elif self.state.known(link["key"], item["id"]) is None:
+                        followed.append(item)
         else:
             title, items = feed_items(body)
             branch = link.get("branch") or ""
@@ -1402,7 +1422,7 @@ class Bridge:
 
         posts, quiet = plan(self.state, link, items, self.cfg["initialItems"], since)
         await self.enrich(link, posts)
-        return {"posts": posts, "quiet": quiet, "etag": etag, "branch": branch, "since": since}
+        return {"posts": posts, "quiet": quiet + followed, "etag": etag, "branch": branch, "since": since}
 
     async def enrich(self, link, posts):
         """Fill in what a listing leaves out, for the items about to be posted:
