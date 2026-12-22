@@ -7,14 +7,11 @@
 #      SSH: every record this repo writes, journald's own errors and logins,
 #      and every log file `matrix log` knows (but `exclude`). Each new record
 #      is posted once; what was there before the first start is not.
-#   3. An SSH login and a machine going up or down come at once, one line
-#      each: "✅ ssh 12:29 -> nebuchadnezzar 100.64.0.12:46176" (❌ when it
-#      failed), "⚡ logos 10:47 07-11-2026 reboot shell" (a start or wake),
-#      "💤 mjolnir 23:10 06-11-2026 shutdown" (or crash). More logins from
-#      one address within loginBurstSeconds are one; a login that worked is
-#      quiet unless notifyLogins. The rest of an SSH session (pam, logind),
-#      file changes (fct; postFileChanges) and failures and warnings no rule
-#      makes important (postErrors) are not posted.
+#   3. Failed SSH logins and machines going up or down come at once, one
+#      line each. By default the room leaves out routine successful logins
+#      (notifyLogins), SSH link updates (skip), network scans (newDeviceHosts),
+#      the rest of an SSH session (pam, logind), file changes (fct,
+#      postFileChanges) and other failures and warnings (postErrors).
 #   4. Security alerts are urgent (`rules`, urgent): a machine that started
 #      or woke up (the phone too), a wrong password or PIN anywhere, an SSH
 #      login from an address or with a key that is not yours, sudo refused,
@@ -22,13 +19,12 @@
 #      anything else waiting, with what happened as its first line; one from
 #      a machine that was away is still posted when it comes back (up to
 #      urgentCatchUpHours later).
-#   5. Other security and device trouble is important: a device new to this
-#      machine's network, a failed SSH login, the VPN failing, a boot that
+#   5. Other security and device trouble is important: the VPN failing, a boot that
 #      ended in a crash, a disk running low, a USB disk that stopped
 #      answering, kernel disk, USB and memory errors, a disk that did not
 #      mount. It is sent as a mention of the owners, which notifies; the same
-#      news again within repeatHours does not. Everything else (rebuilds,
-#      scans) is a notice: it never notifies. Syncs (sync-backup-manager's
+#      news again within repeatHours does not. Other posted records like
+#      rebuilds are quiet notices. Syncs (sync-backup-manager's
 #      rsync, Syncthing, git-sync, vdirsyncer) are not posted at all
 #      (`skip`); they stay in `matrix log`.
 #   6. A log that writes about every minute (busyAfter records within
@@ -45,11 +41,9 @@
 #      message sums them up per machine: how many files were created,
 #      updated, deleted and moved, where and by which program, the commands
 #      that ran, and what failed.
-#   8. A machine that was away (asleep, off the tailnet) is followed again
-#      within seconds of ssh-link seeing it answer, and what it wrote
-#      meanwhile is posted. The security kinds (boot, password, access) are
-#      followed on their own as well, so their backlog reaches back weeks,
-#      not the minutes `all` holds on a busy machine.
+#   8. Each log reconnects independently. The bridge reads recent records
+#      and follows live ones in one pass, including after a disconnect.
+#      Security logs have their own history even when `all` is busy.
 #   9. `matrix-bridge-test` shows what the newest records would become,
 #      posting nothing, to try the rules.
 #
@@ -97,16 +91,12 @@ let
     exec ${bridge}/bin/matrix-bridge --test "''${1:-1000}"
   '';
 
-  # A failed login, over SSH. "Invalid user" with a capital only: sshd also
-  # writes "Connection closed by invalid user" for the same attempt, which
-  # would notify a second time. A wrong password typed anywhere (lock screen,
-  # sudo, su, polkit, SSH, the phone's PIN) is the password kind's own record
-  # (rule below), so pam's "authentication failure" and sudo's "incorrect
-  # password attempt" lines, the same news, are not looked for here. Important,
-  # not urgent: a machine of yours with a broken key would try every few
-  # seconds.
+  # sshd logs rejected keys and other failed methods at info level too.
+  # Match the actual failure, leaving out the subsequent "Connection closed
+  # by invalid user" line. The password watcher covers local PAM failures.
   authFailures = lib.concatStringsSep "|" [
-    "Invalid user "
+    "^Invalid user "
+    "^Failed [^ ]+ for (?:invalid user )?[^ ]+ from "
     "not allowed because"            # a real user that may not log in here (root, AllowUsers)
     "Failed keyboard-interactive"
     "maximum authentication attempts"
@@ -304,8 +294,9 @@ in
         { match = { service = "syncthing"; }; }
         # The git repos and the calendar and contacts.
         { match = { service = [ "git-sync" "vdirsyncer-sync" ]; }; }
+        { match = { service = "ssh-link"; }; }
       ];
-      defaultText = lib.literalExpression "[ every sync: rsync pairs, Syncthing, git-sync, vdirsyncer ]";
+      defaultText = lib.literalExpression "[ rsync pairs, Syncthing, git-sync, vdirsyncer, ssh-link ]";
       example = lib.literalExpression ''
         # Only Syncthing's and git-sync's that went fine are left out:
         [ { match = { service = [ "syncthing" "git-sync" ]; status = [ "success" "started" ]; }; } ]
@@ -316,7 +307,7 @@ in
         An entry takes a record the way a rule does (match and pattern).
         What it takes stays in `matrix log`, and `matrix-bridge-test`
         counts it. Entries here replace the default list; add to it with
-        `lib.mkAfter [ … ]`, or set `[ ]` to post syncs again.
+        `lib.mkAfter [ … ]`, or set `[ ]` to allow syncs and link updates again.
       '';
     };
 
@@ -336,11 +327,9 @@ in
         # An SSH login from an address or with a key that is not yours, as
         # root or with a password; sudo refused; an account changed.
         { match = { command = "access"; status = [ "warn" "fail" ]; }; urgent = true; }
-        # ── security ─────────────────────────────────────────────────────
-        # (A device new to the home network is found by the bridge itself:
-        # newDeviceHosts.)
         # A failed login, over SSH.
-        { match = { service = "systemd"; }; pattern = authFailures; }
+        { match = { service = "systemd"; }; pattern = authFailures; urgent = true; }
+        # ── security ─────────────────────────────────────────────────────
         # The VPN could not connect, or Tor's switch failed.
         { match = { service = "openvpn"; status = [ "warn" "fail" ]; }; }
         { match = { service = "tor"; status = [ "warn" "fail" ]; }; }
@@ -366,9 +355,8 @@ in
       description = ''
         Which records are important or urgent; the first rule that takes a record decides.
 
-        A record no rule takes is quiet, which is everything not listed:
-        logins, rebuilds, network scans, the daily disk reports. One
-        that failed or warned, or a file change, is then not posted at all
+        A record no rule takes is quiet, like a rebuild or a daily disk report.
+        A failure, warning or file change is then left out entirely
         (postErrors, postFileChanges). Rules here replace the
         default list; add to it with `lib.mkAfter [ … ]` (or mkBefore, to win
         over it).
@@ -381,7 +369,7 @@ in
       description = ''
         Hours the same important news stays quiet after it notified.
 
-        A disk error repeated, a login tried again and again: the first one
+        A disk error repeated several times: the first one
         notifies, the repeats are posted without a notification. Numbers do
         not count, so the same error on another block is the same news. 0
         notifies every time.
@@ -390,14 +378,12 @@ in
 
     newDeviceHosts = lib.mkOption {
       type = lib.types.listOf lib.types.str;
-      default = [ hostName ];
-      defaultText = lib.literalExpression "[ this machine ]";
+      default = [ ];
       description = ''
-        Machines whose network is home: a device new there is important.
+        Machines whose network scans and new devices appear in the room.
 
-        security-manager's scans list every device on the network each
-        time; a device never seen before on one of these is announced. Not
-        the laptop by default: it sees a new network at every café.
+        Empty by default. Scans stay available in `matrix log network-device`.
+        On a listed machine a previously unseen device triggers a notification.
       '';
     };
 
@@ -489,12 +475,10 @@ in
       type = lib.types.bool;
       default = false;
       description = ''
-        Notify every SSH login that worked, with a mention.
+        Post successful SSH logins with a mention.
 
-        Off by default: each login is posted at once, as a quiet line, since
-        the machines log in to each other many times a day. A failed login
-        notifies as the rules say; a login that is not yours is an urgent
-        access alert anyway.
+        Off by default. Failed logins and suspicious access still notify
+        according to the security rules.
       '';
     };
 
@@ -502,7 +486,7 @@ in
       type = lib.types.ints.unsigned;
       default = 60;
       description = ''
-        Seconds in which more SSH logins from one address are one visit.
+        Seconds in which successful SSH logins from one address are one visit.
 
         Only the first is posted: `matrix log` alone opens one connection per
         kind, all in the same second. 0 posts every login.
@@ -568,9 +552,8 @@ in
       description = ''
         Minutes after which `matrix log` is started again anyway.
 
-        It is started again as soon as ssh-link sees a machine come back;
-        this catches a connection that died while its machine stayed up.
-        0 never does.
+        Each log reconnects on its own. This additional refresh covers a
+        reader that is still running but has stopped reporting. 0 disables it.
       '';
     };
   };

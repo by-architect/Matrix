@@ -1079,10 +1079,10 @@ in
   # services.synapse.bridges.matrix.exclude = [ "chat" ];  # Kinds of matrix log not to post
   # services.synapse.bridges.matrix.fileSummaryMinutes = 60;  # Minutes between the summaries of file changes; 0 sends them one by one
   # services.synapse.bridges.matrix.login = "matrix";     # Matrix user name the bridge logs in as
-  # services.synapse.bridges.matrix.loginBurstSeconds = 60;  # Seconds in which more SSH logins from one address are one visit
+  # services.synapse.bridges.matrix.loginBurstSeconds = 60;  # Seconds in which successful SSH logins from one address are one visit
   # services.synapse.bridges.matrix.matrixPackage = …;    # The matrix command whose logs it follows
-  # services.synapse.bridges.matrix.newDeviceHosts = [ this machine ];  # Machines whose network is home: a device new there is important.…
-  # services.synapse.bridges.matrix.notifyLogins = false;  # Notify every SSH login that worked, with a mention
+  # services.synapse.bridges.matrix.newDeviceHosts = [ ];  # Machines whose network scans and new devices appear in the room
+  # services.synapse.bridges.matrix.notifyLogins = false;  # Post successful SSH logins with a mention
   # services.synapse.bridges.matrix.owners = [ the admin user ];  # Matrix users invited to the room, as admins, and notified
   # services.synapse.bridges.matrix.password = "";        # Password of the bridge's Matrix user (login): a long random text
   # services.synapse.bridges.matrix.postErrors = false;   # Post every failure and warning, not just the important ones
@@ -1097,7 +1097,7 @@ in
   #     notify = true;                                    # Whether the records this rule takes are important
   #     pattern = null;                                   # A regular expression the record's text must contain
   #     urgent = false;                                   # Notify each record at once, every time
-  # services.synapse.bridges.matrix.skip = [ every sync: rsync pairs, Syncthing, git-sync, vdirsyncer ];  # Records not to post at all, whatever the rules say
+  # services.synapse.bridges.matrix.skip = [ rsync pairs, Syncthing, git-sync, vdirsyncer, ssh-link ];  # Records not to post at all, whatever the rules say
   #   each entry has:
   #     match = { };                                      # Record fields the rule needs, as matrix log --json prints them
   #     pattern = null;                                   # A regular expression the record's text must contain

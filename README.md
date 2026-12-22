@@ -500,6 +500,14 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 <details>
 <summary><h3>synapse</h3></summary>
 
+#### Matrix
+
+The [Matrix room bridge](modules/server/synapse/matrix.nix) on `mjolnir` alerts the room owners about wrong PINs and passwords, failed SSH logins and suspicious access. Each failure goes ahead of queued routine messages, even when several attempts come from the same address. Logos checks for failed unlocks once a second.
+
+Each log reconnects independently and reads recent entries again to catch failures that happened offline. The bridge remembers which entries it has posted. Delivery still depends on a working connection to the device and to Synapse.
+
+Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
+
 #### GitHub
 
 On `mjolnir`, the **GitHub** room also shows issue comments for repositories already on the watch list under your GitHub accounts. The [bridge](modules/server/synapse/github.nix) matches repository owners against `issueCommentOwners`, which uses `githubOwners` from your private settings or your GitHub login when that list is empty.
