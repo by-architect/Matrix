@@ -267,6 +267,41 @@ Apply mjolnir's configuration first, then nebuchadnezzar's. The laptop's `matrix
 <details>
 <summary><h3>project-manager</h3></summary>
 
+#### Prepare and commit changes with pm
+
+Codex and Claude share [the issue and commit rules](matrix/home/project-manager/agent-workflow.md). If you give no issue, they skip the tracker and write an unnumbered title. They never create an issue. For each issue you name, they reopen it if closed, mark it `working on` and switch it to `test waiting` when the work is ready to test. They leave the issue open and preserve its other labels.
+
+The agents prepare `Commit.md` in the root of the checkout and leave committing to you. Start each entry with `[FEATURE]` or `[FIX]` and a title. Prefix it with a number such as `#42` only when the change belongs to that issue. Add a `Files:` list of paths from the root. `pm c` commits each entry in order and leaves the file list out of the message.
+
+```md
+#42 [FIX] Keep users signed in
+
+- Keep the session when a request times out.
+
+Files:
+- src/login.py
+- src/session.py @1,3
+
+[FEATURE] Add a sign-out button
+
+- End the session when the user signs out.
+
+Files:
+- src/menu.py
+- src/session.py @2
+```
+
+1. Run `pm c --hunks src/session.py` to see the numbered edits in a shared file. Each group of adjacent changed lines gets one number.
+2. Use a plain path for the whole file or add `@1,3` to take just edits 1 and 3. Use each edit at most once. Only tracked text files with unchanged permissions can be split.
+3. Run `pm c --dry-run` to check the draft and preview the file lists.
+4. Run `pm c` to commit. Unlisted changes stay as they were. If you rename a file, list both paths in the same entry.
+
+A single entry can omit `Files:` to include all changes in this repository. For several entries, every entry needs a file list. If a listed file has both staged and unstaged edits, resolve that split first. The command also accepts `commit.md` or `commit-changes.md`.
+
+After each success, `pm c` removes that entry and updates the remaining edit numbers. If a commit fails, fix the problem and run `pm c` again. The draft disappears after the last success.
+
+Use `pm c "message"` for one manual commit across the checkout and its nested repositories. This leaves drafts in place. Use `pm sent <branch>` to commit the draft, sync with the branch and push, or `pm sent "message" <branch>` for a manual message.
+
 #### OpenShell projects on nebuchadnezzar and mjolnir
 
 **Each machine has one shell and one T3 environment per project.** Run `pm shell` in `~/Projects/Kaizen` or any folder below it. Both `Kaizen/branches/debug2/src` and `Kaizen/assets` open the same `kaizen` sandbox. The terminal keeps your current directory. T3 opens `/sandbox/Projects/Kaizen`. Running `pm shell` in `~/Projects` itself or outside a project exits with a message.
@@ -446,6 +481,19 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 
 <details>
 <summary><h3>synapse</h3></summary>
+
+#### AI models
+
+The [Artificial Analysis bridge](modules/server/synapse/artificial-analysis.nix) sends the **AI models** room one summary of four top 10 lists. After that it mentions the room owners when a language model enters a list. Moving within a list stays quiet. If a model enters several lists at once, the owners get one alert.
+
+| Color | Top 10 | How models are ranked |
+| --- | --- | --- |
+| Blue | Fastest | Most output tokens per second |
+| Green | Cheapest | Lowest cost per million tokens |
+| Orange | Best price/performance | Most Intelligence Index points per dollar at one million tokens |
+| Purple | Most intelligent | Highest Intelligence Index score |
+
+Prices assume three input tokens for each output token. Free models count toward cheapest and skip the price/performance calculation. Each model gets one spot per list, using its best setting for that measure. The ranks also appear in plain text.
 
 </details>
 

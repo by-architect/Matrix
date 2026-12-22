@@ -115,6 +115,7 @@ let
     XDG_CONFIG_HOME = "/sandbox/.config";
   };
   codexHome = "/sandbox/.codex";
+  agentWorkflow = ../../../matrix/home/project-manager/agent-workflow.md;
 
   # Only the selected tools get their settings and sign-ins.
   packageNames = shell: map lib.getName shell.packages;
@@ -150,9 +151,13 @@ let
         ++ lib.optional (selected shell "codex") "codex");
     };
 
-  # An explicitly redirected or shared Codex home belongs to the user.
+  # Leave explicitly redirected or shared agent homes alone.
+  privateHome = shell: home:
+    !lib.any (path: lib.hasPrefix "${home}/" "${path.target}/") shell.paths;
   syncCodex = shell: selected shell "codex" && shell.environment.CODEX_HOME == codexHome
-    && !lib.any (path: lib.hasPrefix "${codexHome}/" "${path.target}/") shell.paths;
+    && privateHome shell codexHome;
+  defaultClaude = shell: selected shell "claude-code" && shell.environment.HOME == "/sandbox"
+    && !(shell.environment ? CLAUDE_CONFIG_DIR) && privateHome shell "/sandbox/.claude";
   mergeCodex = pkgs.writeShellScript "merge-codex" ''
     exec ${pkgs.python3}/bin/python3 -I ${tools.codexMerge} ${codexHome}/config.toml -
   '';
@@ -182,7 +187,10 @@ let
       install -Dm644 ${codexConfig} etc/codex/config.toml
     '' + lib.optionalString (syncCodex shell) ''
       install -d -m700 sandbox/.codex
+      install -Dm644 ${agentWorkflow} sandbox/.codex/AGENTS.md
       install -Dm755 ${mergeCodex} etc/openshell/merge-codex
+    '' + lib.optionalString (defaultClaude shell) ''
+      install -Dm644 ${agentWorkflow} sandbox/.claude/CLAUDE.md
     '' + lib.optionalString mail ''
       install -Dm600 ${tools.notmuchConfig shell.environment.MAILDIR} sandbox/.notmuch-config
     '' + tools.installLaunchers launchers;
