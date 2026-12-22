@@ -2,8 +2,8 @@
 # does both locally so losing SSH has the same effect as stopping tail.
 { ... }:
 ''
-  # A private tmux server keeps the worker's terminal (including its own
-  # sudo timestamp) independent of the user's tmux config and clients.
+  # A private tmux server keeps the worker independent of the user's
+  # tmux config and clients.
   build_tmux() {
     TMUX="" tmux -S "$BUILD_DIR/worker.sock" -f /dev/null "$@"
   }
@@ -14,8 +14,7 @@
 
   follow_build() {
     local action="$1" host="$2" phone="$3"
-    local log pid rc mode=detached kind=build passwordless="$BUILD_PASSWORDLESS"
-    local -a flags=(-d)
+    local log pid rc kind=build
     BUILD_DIR="$HOME/.local/state/matrix/builds"
     umask 077
     mkdir -p "$BUILD_DIR"
@@ -29,22 +28,13 @@
       read -r log < "$BUILD_DIR/current"
       echo "Matrix is already working on $CURRENT_HOST. Following the running job."
     else
-      if [[ $action == clean ]]; then
-        kind=clean
-        passwordless="$CLEAN_PASSWORDLESS"
-      fi
+      if [[ $action == clean ]]; then kind=clean; fi
       log="$BUILD_DIR/$kind-$(date -u +%Y%m%dT%H%M%S.%NZ)-$host.log"
       : > "$log"
       printf '%s\n' "$log" > "$BUILD_DIR/current"
 
-      # Only authentication needs the terminal. The worker detaches the
-      # client before starting any work, then even Ctrl+C only reaches tail.
-      if [[ -t 0 && -t 1 && -z $phone && $passwordless != true ]]; then
-        mode=interactive
-        flags=()
-      fi
-      build_tmux new-session "''${flags[@]}" -s matrix -c "$HOME" \
-        "$BUILD_WORKER" "$action" "$host" "$phone" "$log" "$mode" 9>&-
+      build_tmux new-session -d -s matrix -c "$HOME" \
+        "$BUILD_WORKER" "$action" "$host" "$phone" "$log" 9>&-
       pid="$(build_pid)"
     fi
     exec 9>&-
@@ -64,7 +54,6 @@
 
   cmd_build() {
     local action="$1" host="''${2:-$CURRENT_HOST}" phone="" ip port user system adb
-    local -a tty=(-nT)
     if [[ $# -gt 3 || ! $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
       fail "Usage: matrix $action [host]"
       return 2
@@ -80,8 +69,7 @@
       case "$system" in
         nixos)
           if [[ $# == 2 ]]; then
-            if [[ -t 0 ]]; then tty=(-t); fi
-            exec ssh "''${tty[@]}" "''${SSH_OPTS[@]}" -p "$port" "$user@$ip" \
+            exec ssh -nT "''${SSH_OPTS[@]}" -p "$port" "$user@$ip" \
               "matrix --on-host $host $action"
           fi
           ;;

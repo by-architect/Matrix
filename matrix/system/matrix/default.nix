@@ -100,20 +100,35 @@ let
       adbPort = device.adb.port or null;
     }) (lib.filterAttrs (name: _: net.canReach hostName name) hostData)));
 
-  # sudo -v can ask even when the command itself is passwordless. Use the
-  # same sets as sudo-rules.nix to skip the interactive login in that case.
-  sudoCommands = lib.concatMap (set: config.services.sudo.sets.${set} or [ ])
-    (config.services.sudo.rules or [ ]);
-  passwordless = command: builtins.elem "/run/current-system/sw/bin/${command}" sudoCommands;
+  # Only the system switch and system cleanup run as root. Pin the checkout,
+  # host and commands in the Nix store so the caller cannot supply arguments.
+  matrixCheckout = "${net.self.home}/Matrix";
+  systemJob = pkgs.writeShellScript "matrix-system-${hostName}" ''
+    set -euo pipefail
+    export PATH=/run/current-system/sw/bin
+    cd /
+    [[ $# == 1 ]] || exit 2
+    case "$1" in
+      switch)
+        exec nixos-rebuild switch --flake ${lib.escapeShellArg "${matrixCheckout}#${hostName}"} --impure
+        ;;
+      clean)
+        nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system
+        exec nix-collect-garbage -d
+        ;;
+      *) exit 2 ;;
+    esac
+  '';
 
   # Use the timer's source even if ~/Matrix still tracks an older repository.
   # Hosts without a matching timer keep using the checkout's own upstream.
   mainRepo = lib.findFirst
-    (repo: repo.path == "${net.self.home}/Matrix" && repo.branch == "main")
+    (repo: repo.path == matrixCheckout && repo.branch == "main")
     null (homeCfg.git-sync.repos or [ ]);
   buildWorker = pkgs.writeShellApplication {
     name = "matrix-build-worker";
-    runtimeInputs = with pkgs; [ coreutils git openssh tmux util-linux ];
+    runtimeInputs = with pkgs; [ coreutils git openssh util-linux ];
+    runtimeEnv.MATRIX_SYSTEM_JOB = "${systemJob}";
     runtimeEnv.MATRIX_BUILD_REPO = if mainRepo == null then "" else mainRepo.url;
     text = builtins.readFile ./build-worker.sh;
   };
@@ -544,6 +559,7 @@ let
         section = "How it runs";
         items = [
           { action = "host"; desc = "This machine by default. A remote NixOS host runs its own command over SSH."; }
+          { action = "permissions"; desc = "The main user on each NixOS host can run this job without a sudo password."; }
           { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
           { action = "already busy"; desc = "Follow the current job on that host without starting another."; }
         ] ++ lib.optional (name == "build") {
@@ -810,8 +826,6 @@ let
       HOSTS_JSON="''${MATRIX_HOSTS_JSON_OVERRIDE:-${hostsJson}}"
       BUILD_TARGETS="${buildTargets}"
       BUILD_WORKER="${lib.getExe buildWorker}"
-      BUILD_PASSWORDLESS="${lib.boolToString (passwordless "nixos-rebuild")}"
-      CLEAN_PASSWORDLESS="${lib.boolToString (passwordless "nix-env" && passwordless "nix-collect-garbage")}"
       DEVICES_JSON="''${MATRIX_DEVICES_JSON_OVERRIDE:-${devicesJson}}"
       LOG_PATHS_JSON="''${MATRIX_LOG_PATHS_OVERRIDE:-${logPathsJson}}"
       LOGGER_TARGETS_JSON="''${MATRIX_LOGGER_TARGETS_OVERRIDE:-${loggerTargetsJson}}"
@@ -1038,6 +1052,17 @@ in
     {
       services.matrix.package = matrixApp;
       environment.systemPackages = [ matrixApp ];
+
+      # The main user controls the system through the configuration in ~/Matrix.
+      # Keep the worker, Git, vault and log readers outside this permission.
+      security.sudo.extraRules = [{
+        users = [ net.self.user ];
+        runAs = "root";
+        commands = map (action: {
+          command = "${systemJob} ${action}";
+          options = [ "NOSETENV" "NOPASSWD" ];
+        }) [ "switch" "clean" ];
+      }];
 
       # inotify needs one watch per folder, counted per user. The kernel's
       # default (524288 on mjolnir, from its RAM) ran out on mjolnir: its
