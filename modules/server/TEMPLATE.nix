@@ -526,7 +526,7 @@ in
 #     password = …;                                       # Its password, from the vault
 # services.synapse.formSecret = …;                        # Key Synapse signs the values of its web forms with (form_secret)
 # services.synapse.image = "matrixdotorg/synapse:v1.159.0";  # Synapse container image, pinned
-# services.synapse.ipRangeWhitelist = [ "100.64.0.0/10" ];  # Private address ranges Synapse may still connect to
+# services.synapse.ipRangeWhitelist = <the tailnet plus the Docker bridge address for a shared ntfy gateway>;  # Private address ranges Synapse may still connect to
 # services.synapse.macaroonSecretKey = …;                 # Key Synapse signs its tokens with (macaroon_secret_key)
 # services.synapse.openFirewall = true;                   # Open port in the firewall
 # services.synapse.port = 8008;                           # Host port for Synapse's client and federation API
