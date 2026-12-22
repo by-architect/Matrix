@@ -46,6 +46,13 @@ let
   # Where every server app keeps its data.
   serverData = app: "${home}/Storage/Data/AppData/server/${app}";
 
+  projectsSubdir = "Storage/Projects";
+  # Only share local connections enabled by the mail and Nextcloud modules.
+  managerSockets = lib.filter (name: builtins.hasAttr name config.systemd.sockets)
+    [ "matrix-synapse-mail" "matrix-nextcloud-tasks" ];
+  managerSocketDir = name: if builtins.elem name managerSockets then
+    builtins.dirOf (builtins.head config.systemd.sockets.${name}.listenStreams) else null;
+
   # The music library (Artists/, playlists/): on the local-storage drive, not the home disk it outgrew. Syncthing
   # keeps it the same as the phone's (matrix.machine.syncthing: music), and `sm` installs into it.
   musicLibrary = "/mnt/local-storage/Storage/Voice/Music";
@@ -618,6 +625,20 @@ in
   services.synapse.user = user;      # every bridge too
   services.serverApps.user = user;   # ~/Storage/Data/AppData/server, where they all keep their data
   services.openshell.user = user;
+  # The shell can start before the first project sync. Leave existing permissions alone.
+  systemd.tmpfiles.rules = [ "d ${home}/${projectsSubdir} :0700 :${user} :users -" ];
+  services.openshell.shells = [
+    (import ../../matrix/helpers/project-manager-shell.nix {
+      inherit pkgs;
+      projects = "~/${projectsSubdir}";
+      mailSocketDir = managerSocketDir "matrix-synapse-mail";
+      tasksSocketDir = managerSocketDir "matrix-nextcloud-tasks";
+    })
+  ];
+  systemd.services.matrix-openshell-shell-project-manager = {
+    after = map (name: "${name}.socket") managerSockets;
+    requires = map (name: "${name}.socket") managerSockets;
+  };
   services.planner = {
     linkRooms = config.services.synapse.karakeepLinks.rooms;
     projectsFolder = "Projects";
@@ -1157,7 +1178,7 @@ in
 
     # The projects live on the big data disk here, not in ~/Projects: pm,
     # pmc, the tmux project keys and the agent tools all look there.
-    home.projectsDirectory = "${home}/Storage/Projects";
+    home.projectsDirectory = "${home}/${projectsSubdir}";
 
     # adb also signs in with the keys in this folder (files ending .adb_key):
     # the laptop's, which the Samsung on the USB cable here (RZ8N93CZ8NP)

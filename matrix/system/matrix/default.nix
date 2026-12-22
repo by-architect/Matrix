@@ -519,6 +519,7 @@ let
           { action = "log <kind>"; desc = "Every event of a kind, from every host, newest first; --watch to follow"; }
           { action = "sync"; desc = "Sync pairs and borg backups: what is set up, run one now, restore"; }
           { action = "shell"; desc = "List and inspect local OpenShell sandboxes, or use shell --pick or shell NAME [COMMAND ...]"; }
+          { action = "shells"; desc = "Same as shell. Use matrix shells list to see the sandboxes on this machine"; }
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
           { action = "vault"; desc = "The vault the builds read: pull, list, renew, …, and create-key <name> (a new key, stored by itself)"; }

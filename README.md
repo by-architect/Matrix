@@ -234,7 +234,7 @@ services.openshell.shells = [
 ];
 ```
 
-Use `matrix shell` on the machine that owns the sandbox. It selects the local gateway even when the default OpenShell gateway lives elsewhere. Change settings in Nix and rebuild the host to apply them.
+Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `planner` and `project-manager`. Change settings in Nix and rebuild the host to apply them.
 
 | Command | Result |
 | --- | --- |
@@ -306,15 +306,20 @@ Run these commands on mjolnir.
 | `matrix shell planner planner status` | See whether the first Matrix and task scans finished, how many projects are known and how many jobs are pending or failed. |
 | `matrix shell planner planner retry-failed` | Retry only jobs that exhausted five attempts. |
 
-#### Managing Nextcloud tasks, issues and mail on nebuchadnezzar
+#### Managing Nextcloud tasks, issues and mail on mjolnir and nebuchadnezzar
 
-The `project-manager` shell has Git, GitHub, GitLab, Codex, `matrix tasks` for Nextcloud and `matrix synapse` for the Postmoogle mailbox rooms. **It can read all of `~/Projects` at `/sandbox/Projects`, including each project's `secrets/` folder.** The share is read-only and the general network proxy stays off.
+Each machine starts its own `project-manager` shell with Git, GitHub, GitLab, Codex, `matrix tasks` for Nextcloud and `matrix synapse` for the Postmoogle mailbox rooms. **The shell can read every project on that machine, including each project's `secrets/` folder.** The share at `/sandbox/Projects` is read-only and the general network proxy stays off.
 
-Apply mjolnir's configuration first, then nebuchadnezzar's. Save any private shell files before rebuilding the laptop because the new image replaces this sandbox. Both logins stay on mjolnir. The laptop forwards separate private connections over SSH through `matrix-nextcloud-tasks` and `matrix-synapse-mail`. The shell can start offline. Tasks and mail work once both machines are connected.
+| Host | Projects folder | Mail and tasks |
+| --- | --- | --- |
+| mjolnir | `~/Storage/Projects` | Direct connections to the local services, even while the laptop is off. |
+| nebuchadnezzar | `~/Projects` | Separate SSH connections to mjolnir through `matrix-nextcloud-tasks` and `matrix-synapse-mail`. |
+
+Both logins stay on mjolnir. Run `matrix shells project-manager codex` there to open Codex, or use `ssh -t mjolnir matrix shell project-manager codex` from the laptop to work with the server's projects.
 
 ##### Nextcloud Tasks
 
-Run `pm shell project-manager codex` on the laptop and ask “What tasks are due by Friday?” or “Add a task to review the release notes tomorrow.” Codex uses **Main** for personal tasks and **Project** for project work unless you name another list. The `matrix tasks add` command defaults to **Main**. Use `--list Project` to select the project list directly.
+Run `pm shell project-manager codex` on either machine and ask “What tasks are due by Friday?” or “Add a task to review the release notes tomorrow.” Codex uses **Main** for personal tasks and **Project** for project work unless you name another list. The `matrix tasks add` command defaults to **Main**. Use `--list Project` to select the project list directly.
 
 To check the connection without changing anything, run `pm shell project-manager matrix tasks list`. Inside the shell, you can also run the commands directly.
 
@@ -332,7 +337,7 @@ Use the exact list name with `add --list`. For similar task titles, copy the val
 
 ##### Issues and mail
 
-Use `pm shell project-manager` from anywhere on the laptop to open a terminal, or add the command and its arguments. Inside the shell, run the command directly, for example `matrix synapse rooms`.
+Use `pm shell project-manager` from any directory on either machine to open a terminal, or add the command and its arguments. Inside the shell, run the command directly, for example `matrix synapse rooms`.
 
 ```sh
 pm shell project-manager codex

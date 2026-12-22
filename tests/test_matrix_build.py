@@ -264,6 +264,17 @@ class MatrixBuild(unittest.TestCase):
         self.assertEqual(result.returncode, code, result.stdout)
         return result.stdout
 
+    def test_mjolnir_shell_commands_use_the_local_launcher(self):
+        launcher = self.root / "bin/shell-launcher"
+        launcher.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$CURRENT_HOST" "$@"\n')
+        launcher.chmod(0o700)
+        env = dict(CURRENT_HOST=self.remote.name, HOME=str(self.remote), SHELL_CLI=str(launcher))
+        for group in ("shell", "shells"):
+            for args in (["list"], ["planner", "planner", "status"],
+                         ["project-manager", "matrix", "tasks", "list", "--text", "Two words"]):
+                self.assertEqual(self.call(group, *args, **env).splitlines(), ["mjolnir", *args])
+            self.assertEqual(self.call("help", group, **env).splitlines(), ["mjolnir", "--help"])
+
     def security_fixture(self, early=None):
         check = self.root / "bin/security-check"
         source = (MODULE / "security-check.py").read_text()

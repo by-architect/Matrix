@@ -36,12 +36,6 @@ let
   cloud = import ../../matrix/helpers/cloud-helper.nix { rclone = megaDisk; };
   # Apps that get out through the DPI proxy: the host wraps their package (programs.<app>.package).
   appNetwork = import ../../matrix/helpers/app-network-helper.nix { inherit lib; osConfig = config; };
-  shellClient = pkgs.writeTextFile {
-    name = "matrix-shell-client";
-    destination = "/bin/matrix";
-    executable = true;
-    text = "#!${pkgs.python3}/bin/python3 -I\n" + builtins.readFile ../../modules/server/agent-tools/shell_client.py;
-  };
   mailSocketDir = "/var/lib/matrix-synapse-mail";
   tasksSocketDir = "/var/lib/matrix-nextcloud-tasks";
   # The shell starts offline. Each connection retries independently.
@@ -381,25 +375,10 @@ in
     proxyPort = 8017;
     selfCheck = false;  # starting the laptop offline must still work
     shells = [
-      {
-        name = "project-manager";
-        packages = with pkgs; [ git gh glab codex shellClient ];
-        skills = [ ../../matrix/shell-skills/manage-inbox ];
-        agentInstructions = ''
-          Use the manage-inbox skill for Matrix mail and Nextcloud tasks.
-          Start task lookups with `matrix tasks list`.
-        '';
-        environment = {
-          GIT_OPTIONAL_LOCKS = "0";
-          LANG = "C.UTF-8";
-        };
-        paths = [
-          { source = "~/Projects"; target = "/sandbox/Projects"; readOnly = true; }
-          # Share just the socket's directory so reconnects survive a new socket.
-          { source = mailSocketDir; target = "/sandbox/.synapse"; readOnly = true; }
-          { source = tasksSocketDir; target = "/sandbox/.nextcloud"; readOnly = true; }
-        ];
-      }
+      (import ../../matrix/helpers/project-manager-shell.nix {
+        inherit pkgs mailSocketDir tasksSocketDir;
+        projects = "~/Projects";
+      })
     ];
   };
   systemd.tmpfiles.rules = [

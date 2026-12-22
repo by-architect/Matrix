@@ -165,14 +165,16 @@ let
   };
   both = taskServer.config;
   # Use mjolnir's own destinations and link-room wiring with a sample room.
-  host = import ../hosts/mjolnir {
+  mjolnir = sockets: import ../hosts/mjolnir {
     inherit pkgs lib;
     hostName = "mjolnir";
     system = pkgs.stdenv.hostPlatform.system;
     pkgs-unstable = pkgs;
     config.services.synapse.karakeepLinks.rooms = [ "!links:local.test" ];
+    config.systemd.sockets = sockets;
     inputs = { };
   };
+  host = mjolnir planning.systemd.sockets;
   planning = (taskServer.extendModules {
     modules = [
       ({ config, lib, pkgs, ... }@args: (import ../modules/server/planner args) // { imports = [ ]; })
@@ -185,10 +187,16 @@ let
           vision = { url = "unused"; apiKey = "unused"; };
         };
         services.planner = host.services.planner;
+        services.openshell.shells = host.services.openshell.shells;
+        systemd.services.matrix-openshell-shell-project-manager =
+          host.systemd.services.matrix-openshell-shell-project-manager;
       }
     ];
   }).config;
-  planner = builtins.head planning.services.openshell.shells;
+  serverShells = lib.listToAttrs (map (shell: lib.nameValuePair shell.name shell) planning.services.openshell.shells);
+  serverManager = serverShells.project-manager;
+  managerService = planning.systemd.services.matrix-openshell-shell-project-manager;
+  planner = serverShells.planner;
   plannerConfig = planning.services.agentTools.groups.planner.config;
   plannerService = planning.systemd.services.matrix-openshell-shell-planner;
   socket = both.systemd.sockets.matrix-synapse-mail;
@@ -230,6 +238,19 @@ assert tools.empty.providers == [ ] && tools.empty.environment == baseEnv;
 assert tools.empty.skills == [ ] && manager.skills == [ ../matrix/shell-skills/manage-inbox ];
 assert lib.elem ../modules/server/planner host.imports;
 assert errors planning == [ ];
+assert builtins.attrNames serverShells == [ "planner" "project-manager" ];
+assert serverManager.skills == manager.skills && serverManager.providers == manager.providers;
+assert serverManager.environment == manager.environment && !serverManager.network;
+assert map lib.getName serverManager.packages == map lib.getName manager.packages;
+assert serverManager.paths == [
+  { source = "/home/owner/Storage/Projects"; target = "/sandbox/Projects"; readOnly = true; }
+] ++ lib.tail manager.paths;
+assert lib.all (unit: lib.elem unit managerService.requires && lib.elem unit managerService.after)
+  [ "matrix-synapse-mail.socket" "matrix-nextcloud-tasks.socket" ];
+assert !(lib.elem "matrix-planner.socket" managerService.requires);
+assert lib.hasInfix "matrix-shell-project-manager:" managerService.preStart;
+assert lib.length (builtins.head (mjolnir { }).services.openshell.shells).paths == 1;
+assert (mjolnir { }).systemd.services.matrix-openshell-shell-project-manager.requires == [ ];
 assert lib.hasInfix "agent_server.py --config" planning.systemd.services.matrix-server-agent-tools.serviceConfig.ExecStart;
 assert lib.all (name: lib.elem "matrix-${name}.socket" planning.systemd.services.matrix-server-agent-tools.requires)
   [ "synapse-mail" "nextcloud-tasks" "planner" ];
@@ -276,7 +297,9 @@ assert manager.paths == [
 ];
 assert lib.hasInfix "-L /var/lib/matrix-synapse-mail/mail.sock:/run/matrix-synapse-mail.sock mjolnir"
   laptop.systemd.services.matrix-synapse-mail.serviceConfig.ExecStart;
-assert socket.listenStreams == [ "/run/matrix-synapse-mail.sock" ];
+assert socket.listenStreams == [ "${(builtins.elemAt serverManager.paths 1).source}/mail.sock" ];
+assert socket.socketConfig.Symlinks == "/run/matrix-synapse-mail.sock";
+assert lib.hasInfix "Symlinks=/run/matrix-synapse-mail.sock" planning.systemd.units."matrix-synapse-mail.socket".text;
 assert socket.socketConfig.SocketUser == "owner" && socket.socketConfig.SocketMode == "0600";
 assert socket.socketConfig.Service == "matrix-server-agent-tools.service";
 assert lib.elem "matrix-synapse-mail.socket" both.systemd.services.matrix-server-agent-tools.requires;
@@ -285,7 +308,9 @@ assert both.services.agentTools.groups.chat.config.shellMail == {
 };
 assert lib.hasInfix "-L /var/lib/matrix-nextcloud-tasks/tasks.sock:/run/matrix-nextcloud-tasks.sock mjolnir"
   laptop.systemd.services.matrix-nextcloud-tasks.serviceConfig.ExecStart;
-assert tasks.listenStreams == [ "/run/matrix-nextcloud-tasks.sock" ];
+assert tasks.listenStreams == [ "${(builtins.elemAt serverManager.paths 2).source}/tasks.sock" ];
+assert tasks.socketConfig.Symlinks == "/run/matrix-nextcloud-tasks.sock";
+assert lib.hasInfix "Symlinks=/run/matrix-nextcloud-tasks.sock" planning.systemd.units."matrix-nextcloud-tasks.socket".text;
 assert tasks.socketConfig.SocketUser == "owner" && tasks.socketConfig.SocketMode == "0600";
 assert tasks.socketConfig.Service == "matrix-server-agent-tools.service";
 assert lib.elem "matrix-nextcloud-tasks.socket" both.systemd.services.matrix-server-agent-tools.requires;
