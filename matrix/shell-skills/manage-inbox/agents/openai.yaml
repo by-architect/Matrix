@@ -1,0 +1,3 @@
+interface:
+  display_name: "Manage mail and tasks"
+  short_description: "Read Matrix mail and manage Nextcloud tasks on request"

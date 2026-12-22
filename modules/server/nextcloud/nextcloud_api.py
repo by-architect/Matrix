@@ -370,7 +370,8 @@ class Nextcloud:
                         f"{method} {path} -> {response.status} "
                         f"{text.strip()[:300] or response.reason}"
                     )
-                return response.status, dict(response.headers), text
+                # Preserve case-insensitive ETag lookups for conditional updates.
+                return response.status, response.headers.copy(), text
         except asyncio.TimeoutError:
             raise NextcloudError(f"Nextcloud did not answer {method} {path} within {timeout}s; "
                                  "ask for a shorter range or fewer items")
@@ -461,7 +462,7 @@ class Nextcloud:
 
     # -- collections -------------------------------------------------------
 
-    async def calendars(self):
+    async def calendars(self, *, refresh=False):
         """Every calendar and task list this account can see.
 
         Birthday calendars and subscriptions are included but flagged
@@ -470,7 +471,7 @@ class Nextcloud:
         read-only" rather than as a 403.
         """
         cached_at, cached = self._calendars
-        if cached is not None and time.monotonic() - cached_at < 60:
+        if not refresh and cached is not None and time.monotonic() - cached_at < 60:
             return cached
         found = await self._list_calendars()
         self._calendars = (time.monotonic(), found)
@@ -481,7 +482,7 @@ class Nextcloud:
             f"{XML_HEADER}<d:propfind {NS_DECL}><d:prop>"
             "<d:resourcetype/><d:displayname/>"
             "<cal:supported-calendar-component-set/>"
-            "<ical:calendar-color/><d:current-user-privilege-set/>"
+            "<ical:calendar-color/><d:current-user-privilege-set/><cs:getctag/>"
             "</d:prop></d:propfind>"
         )
         entries = await self.multistatus(
@@ -515,7 +516,9 @@ class Nextcloud:
 
             name_element = entry["props"].get(f"{{{DAV}}}displayname")
             color_element = entry["props"].get(f"{{{APPLE}}}calendar-color")
+            ctag = entry["props"].get(f"{{{CALSERVER}}}getctag")
             calendars.append({
+                "ctag": ctag.text if ctag is not None else None,
                 "name": (name_element.text if name_element is not None else None)
                         or href.rstrip("/").rsplit("/", 1)[-1],
                 "href": entry["raw_href"],
@@ -525,7 +528,7 @@ class Nextcloud:
             })
         return calendars
 
-    async def make_calendar(self, name, components=("VEVENT", "VTODO")):
+    async def make_calendar(self, name, components=("VEVENT", "VTODO"), *, slug=None):
         """A new calendar called `name`, at an address made from the name.
 
         MKCALENDAR, with the display name and what it may hold set in the
@@ -534,7 +537,7 @@ class Nextcloud:
         into Nextcloud's trash still holds: then this fails, and the trash
         is where to look.
         """
-        slug = re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-") or "calendar"
+        slug = slug or re.sub(r"[^a-z0-9]+", "-", name.casefold()).strip("-") or "calendar"
         body = (
             f"{XML_HEADER}<cal:mkcalendar {NS_DECL}><d:set><d:prop>"
             f"<d:displayname>{xml_escape(name)}</d:displayname>"
