@@ -169,7 +169,9 @@
       done
     fi
 
-    pathspecs=(".")
+    # Leave local drafts out of a manual commit, even in other projects that
+    # have no ignore rule for them.
+    pathspecs=("." ":(exclude)Commit.md" ":(exclude)commit.md" ":(exclude)commit-changes.md")
     for sub in "''${subs[@]}"; do
       if ! ( cd "$dir" && git submodule status -- "$sub" >/dev/null 2>&1 ); then
         pathspecs+=(":(exclude)$sub")
@@ -670,58 +672,34 @@
       ;;
 
     c)
-      if [ $# -eq 0 ]; then
-        echo 'Usage: pm c <id> [<id> ...]   or   pm c "<commit message>"' >&2
-        exit 1
-      fi
-
-      all_ids=true
-      for arg in "$@"; do
-        if ! [[ "$arg" =~ ^#?[0-9]+$ ]]; then
-          all_ids=false
-          break
-        fi
-      done
+      case "''${1:-}" in
+        ""|--*)
+          exec python3 -I "$PM_COMMIT_HELPER" "''${verbose_flag[@]}" "$@"
+          ;;
+      esac
 
       tmp_msg="$(mktemp)"
       trap 'rm -f "$tmp_msg"' EXIT
 
-      if [ "$all_ids" = false ]; then
-        printf '%s\n' "$*" > "$tmp_msg"
-      else
-        ids=()
-        for arg in "$@"; do
-          ids+=("''${arg#\#}")
-        done
-        joined="''${ids[0]}"
-        for ((i = 1; i < ''${#ids[@]}; i++)); do
-          joined+=" #''${ids[i]}"
-        done
-
-        # Make sure the draft file is never committed itself
-        if [ ! -f .gitignore ]; then
-          touch .gitignore
-        fi
-        if ! grep -qxF "commit-changes.md" .gitignore; then
-          echo "commit-changes.md" >> .gitignore
-        fi
-
-        if [ ! -f commit-changes.md ]; then
-          echo "Error: commit-changes.md not found in current directory" >&2
+      # Older agents still write a single #{id} draft. Never interpret an old
+      # issue-number command as a literal message that commits every file.
+      if [[ "$*" =~ ^#?[0-9]+([[:space:]]+#?[0-9]+)*$ ]]; then
+        if [[ $# != 1 || -f Commit.md || -f commit.md || ! -f commit-changes.md ]] ||
+           ! grep -qF '#{id}' commit-changes.md; then
+          echo "Put each issue number in Commit.md and run pm c without a number." >&2
           exit 1
         fi
-
+        issue="''${1#\#}"
         content="$(cat commit-changes.md)"
-        content="''${content//\{id\}/$joined}"
-        printf '%s\n' "$content" > "$tmp_msg"
-      fi
-
-      head_before="$(git rev-parse HEAD 2>/dev/null || echo none)"
-      _pm_commit_recursive "." "$tmp_msg"
-      head_after="$(git rev-parse HEAD 2>/dev/null || echo none)"
-
-      if [ "$all_ids" = true ] && [ "$head_before" != "$head_after" ]; then
-        rm -f commit-changes.md
+        printf '%s\n' "''${content//\{id\}/$issue}" > "$tmp_msg"
+        head_before="$(git rev-parse HEAD 2>/dev/null || echo none)"
+        _pm_commit_recursive "." "$tmp_msg"
+        if [[ "$head_before" != "$(git rev-parse HEAD 2>/dev/null || echo none)" ]]; then
+          rm -f commit-changes.md
+        fi
+      else
+        printf '%s\n' "$*" > "$tmp_msg"
+        _pm_commit_recursive "." "$tmp_msg"
       fi
       ;;
 
@@ -896,8 +874,8 @@
       ;;
 
     sent)
-      if [ $# -lt 2 ]; then
-        echo 'Usage: pm sent <id... | "message"> <branch-x>' >&2
+      if [ $# -lt 1 ] || [[ "$1" == --dry-run || "$1" == --hunks ]]; then
+        echo 'Usage: pm sent ["message"] <branch>' >&2
         exit 1
       fi
       branch_x="''${*: -1}"

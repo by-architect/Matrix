@@ -267,6 +267,39 @@ Apply mjolnir's configuration first, then nebuchadnezzar's. The laptop's `matrix
 <details>
 <summary><h3>project-manager</h3></summary>
 
+#### Commit several issues with one command
+
+Put a `Commit.md` file at the root of the checkout. Start each entry with its issue number and title. Add a `Files:` list of paths from the root. `pm c` makes one commit per entry in order, keeping the issue number in the title and the explanation in the message. The file list stays out of the message.
+
+```md
+#42 [FIX] Keep users signed in
+
+- Keep the session when a request times out.
+
+Files:
+- src/login.py
+- src/session.py @1,3
+
+#73 [FEATURE] Add a sign-out button
+
+- End the session when the user signs out.
+
+Files:
+- src/menu.py
+- src/session.py @2
+```
+
+1. Run `pm c --hunks src/session.py` to see the numbered edits in a shared file. Each group of adjacent changed lines gets one number.
+2. Use a plain path for the whole file or add `@1,3` to take just edits 1 and 3. Use each edit at most once. Only tracked text files with unchanged permissions can be split.
+3. Run `pm c --dry-run` to check the draft and preview the file lists.
+4. Run `pm c` to commit. Unlisted changes stay as they were. If you rename a file, list both paths in the same entry.
+
+A single entry can omit `Files:` to include all changes in this repository. For several entries, every entry needs a file list. If a listed file has both staged and unstaged edits, resolve that split first. The command also accepts `commit.md` or a numbered `commit-changes.md` draft.
+
+After each success, `pm c` removes that entry and updates the remaining edit numbers. If a commit fails, fix the problem and run `pm c` again. The draft disappears after the last success.
+
+Use `pm c "message"` for one manual commit across the checkout and its nested repositories. This leaves drafts in place. Use `pm sent <branch>` to commit the draft, sync with the branch and push, or `pm sent "message" <branch>` for a manual message.
+
 #### OpenShell projects on nebuchadnezzar and mjolnir
 
 **Each machine has one shell and one T3 environment per project.** Run `pm shell` in `~/Projects/Kaizen` or any folder below it. Both `Kaizen/branches/debug2/src` and `Kaizen/assets` open the same `kaizen` sandbox. The terminal keeps your current directory. T3 opens `/sandbox/Projects/Kaizen`. Running `pm shell` in `~/Projects` itself or outside a project exits with a message.
