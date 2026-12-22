@@ -1,0 +1,299 @@
+# Independent, boot-started sandboxes on this machine's OpenShell gateway.
+{ config, pkgs, lib, ... }:
+let
+  inherit (lib) mkOption types;
+  cfg = config.services.openshell;
+  user = config.users.users.${cfg.user};
+  uid = if user.uid == null then "1000" else toString user.uid;
+  cli = pkgs.callPackage ../../system/apps/openshell/package.nix { };
+  scripts = lib.fileset.toSource {
+    root = ./.;
+    fileset = lib.fileset.unions [ ./matrix_shell.py ./standalone_shell.py ];
+  };
+  tools = import ./tool-config.nix {
+    inherit pkgs lib;
+    home = config.home-manager.users.${cfg.user} or { };
+  };
+  setup = "matrix-server-openshell-setup.service";
+  names = map (shell: shell.name) cfg.shells;
+  reserved = [ "check-claude" "check-codex" ]
+    ++ lib.optional (config.services.t3code.primary or false) config.services.t3code.sandboxName;
+
+  share = types.submodule {
+    options = {
+      source = mkOption {
+        type = types.nonEmptyStr;
+        apply = path: if lib.hasPrefix "~/" path then "${user.home}/${lib.removePrefix "~/" path}" else path;
+        description = "Existing host path, absolute or starting with ~/ for the OpenShell user.";
+      };
+      target = mkOption {
+        type = types.nonEmptyStr;
+        description = "Location of this share below /sandbox.";
+      };
+      readOnly = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Prevent writes to the host path.";
+      };
+    };
+  };
+
+  shellType = types.submodule {
+    options = {
+      name = mkOption {
+        type = types.addCheck (types.strMatching "[a-z0-9]+(-[a-z0-9]+)*")
+          (name: builtins.stringLength name <= 19);
+        description = "Unique sandbox name, up to 19 lowercase letters, digits and single hyphens.";
+      };
+      packages = mkOption {
+        type = types.listOf types.package;
+        default = [ ];
+        description = "Extra programs with their supported settings and OpenShell sign-ins.";
+      };
+      environment = mkOption {
+        type = types.attrsOf types.str;
+        default = { };
+        description = "Literal, non-secret variables supplied to OpenShell. Values are public in the Nix store.";
+      };
+      paths = mkOption {
+        type = types.listOf share;
+        default = [ ];
+        description = "Host files and directories to share with this sandbox.";
+      };
+      providers = mkOption {
+        type = types.listOf types.nonEmptyStr;
+        default = [ ];
+        description = "Additional OpenShell providers to attach by name.";
+      };
+      command = mkOption {
+        type = types.listOf types.str;
+        default = [ ];
+        description = "Long-running program and arguments. Leave empty for OpenShell's interactive login shell.";
+      };
+      network = lib.mkEnableOption "access to the host's HTTP and SOCKS proxy";
+    };
+  };
+
+  normalized = path: lib.hasPrefix "/" path && builtins.match ".*[[:cntrl:]].*" path == null
+    && lib.all (part: !builtins.elem part [ "" "." ".." ]) (lib.tail (lib.splitString "/" path));
+  validPaths = paths:
+    let targets = map (path: path.target) paths;
+    in lib.all (path: normalized path.source && normalized path.target
+      && lib.hasPrefix "/sandbox/" path.target
+      && !builtins.elem (builtins.elemAt (lib.splitString "/" path.source) 1) [ "dev" "proc" "run" "sys" ]
+      && lib.count (target: lib.hasPrefix "${path.target}/" "${target}/") targets == 1
+    ) paths;
+
+  checks = shell: [
+    {
+      assertion = !builtins.elem shell.name reserved;
+      message = "services.openshell.shells name '${shell.name}' is reserved by another OpenShell service.";
+    }
+    {
+      assertion = shell.command == [ ] || builtins.head shell.command != "";
+      message = "OpenShell '${shell.name}' needs a non-empty program name in command.";
+    }
+    {
+      assertion = validPaths shell.paths;
+      message = "OpenShell '${shell.name}' needs absolute host paths and separate targets below /sandbox. Avoid /dev, /proc, /run, /sys and relative or empty path segments.";
+    }
+    {
+      assertion = lib.all (key: builtins.match "[A-Za-z_][A-Za-z0-9_]*" key != null
+        && !lib.hasPrefix "OPENSHELL_" key
+        && builtins.match ".*[[:cntrl:]].*" shell.environment.${key} == null
+        && builtins.stringLength "${key}=${shell.environment.${key}}" <= 8192
+      ) (builtins.attrNames shell.environment);
+      message = "OpenShell '${shell.name}' needs valid variable names outside OPENSHELL_ and single-line entries up to 8 KiB.";
+    }
+  ];
+
+  # Only the selected tools get their settings and sign-ins. Nothing here
+  # depends on a project or requires the host to run T3.
+  packageNames = shell: map lib.getName shell.packages;
+  selected = shell: tool: builtins.elem tool (packageNames shell);
+  credentialsFor = shell: lib.filterAttrs (_: spec: selected shell spec.binary) cfg.projectCredentials;
+  hasProgram = shell: program: lib.any
+    (pkg: (pkg.meta.mainProgram or (lib.getName pkg)) == program) shell.packages;
+  withTools = shell:
+    let
+      has = hasProgram shell;
+      editor = lib.findFirst has null [ "nvim" "vim" "nano" ];
+      defaults = lib.optionalAttrs (editor != null) { EDITOR = editor; VISUAL = editor; }
+        // lib.optionalAttrs (has "git") { GIT_CONFIG_SYSTEM = "/etc/gitconfig"; }
+        // lib.optionalAttrs (selected shell "gh") { GH_NO_UPDATE_NOTIFIER = "1"; }
+        // lib.optionalAttrs (selected shell "glab") {
+          GITLAB_HOST = cfg.projectCredentials.matrix-gitlab.host;
+        }
+        // lib.optionalAttrs (selected shell "claude-code") {
+          ANTHROPIC_BASE_URL = "http://host.openshell.internal:${toString cfg.proxyPort}";
+          CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
+          ENABLE_CLAUDEAI_MCP_SERVERS = "false";
+        };
+    in shell // {
+      # The shared keymap and model track OpenShell's Codex release. The
+      # older nixpkgs CLI cannot parse the multi-key shortcuts.
+      packages = map (pkg: if lib.getName pkg == "codex" && pkg == pkgs.codex
+        then cfg.codexPackage else pkg) shell.packages;
+      environment = defaults // shell.environment;
+      providers = lib.unique (shell.providers ++ builtins.attrNames (credentialsFor shell)
+        ++ lib.optional (selected shell "claude-code") "claude"
+        ++ lib.optional (selected shell "codex") "codex");
+    };
+
+  installTools = shell:
+    let
+      has = hasProgram shell;
+      mail = has "notmuch" && shell.environment ? MAILDIR;
+      launchers = tools.providerLaunchers (credentialsFor shell)
+        // lib.optionalAttrs mail { notmuch = tools.notmuchLauncher; };
+      codexConfig = import ./codex-config.nix {
+        inherit pkgs;
+        port = cfg.proxyPort;
+        model = cfg.codexModel;
+      };
+    in lib.optionalString (has "git") ''
+      install -Dm644 ${tools.gitConfig (has "delta")} etc/gitconfig
+    '' + lib.optionalString (has "nvim") ''
+      install -Dm644 ${tools.nvimConfig} sandbox/.config/nvim/init.lua
+    '' + lib.optionalString (has "vim") ''
+      install -Dm644 ${tools.vimConfig} sandbox/.vimrc
+    '' + lib.optionalString (has "tmux" && tools.tmuxConfig != null) ''
+      install -Dm644 ${tools.tmuxConfig} sandbox/.config/tmux/tmux.conf
+    '' + lib.optionalString (selected shell "glab") ''
+      install -Dm600 ${tools.glabConfig} sandbox/.config/glab-cli/config.yml
+    '' + lib.optionalString (selected shell "codex") ''
+      install -Dm644 ${codexConfig} etc/codex/config.toml
+    '' + lib.optionalString mail ''
+      install -Dm600 ${tools.notmuchConfig shell.environment.MAILDIR} sandbox/.notmuch-config
+    '' + tools.installLaunchers launchers;
+
+  # OpenShell falls back to /bin/sh for a detached login shell. Keep the
+  # base limited to that shell and basic file commands like ls and pwd.
+  imageFor = shell: pkgs.dockerTools.streamLayeredImage {
+    name = "localhost/matrix-shell-${shell.name}";
+    contents = shell.packages ++ [ pkgs.dockerTools.binSh pkgs.coreutils ]
+      ++ lib.optional (shell.providers != [ ]) pkgs.dockerTools.caCertificates;
+    extraCommands = ''
+      mkdir -p etc tmp sandbox
+      chmod 1777 tmp
+      printf '%s\n' 'root:x:0:0:root:/root:/bin/sh' 'sandbox:x:${uid}:1000:sandbox:/sandbox:/bin/sh' >etc/passwd
+      printf '%s\n' 'root:x:0:' 'sandbox:x:1000:' >etc/group
+      ${installTools shell}
+    '';
+    fakeRootCommands = "chown -R ${uid}:1000 sandbox";
+    config = {
+      User = "${uid}:1000";
+      WorkingDir = "/sandbox";
+      # Docker requires a command when OpenShell inspects the account files.
+      Cmd = if shell.command == [ ] then [ "/bin/sh" ] else shell.command;
+    };
+  };
+
+  policyFor = shell: pkgs.writeText "openshell-${shell.name}-policy.yaml" (builtins.toJSON {
+    version = 1;
+    filesystem_policy = {
+      include_workdir = true;
+      read_only = [ "/bin" "/usr" "/lib" "/etc" "/proc" "/dev/urandom" "/nix/store" ];
+      read_write = [ "/tmp" "/dev/null" "/dev/pts" "/dev/ptmx" ];
+    };
+    landlock.compatibility = "best_effort";
+    network_policies = lib.optionalAttrs shell.network {
+      matrix_network = config.lib.openshellNetwork.networkRule;
+    };
+  });
+
+  # The service and the command use the same spec, including the image
+  # revision. Keep the extra display fields out of the revision check.
+  entryFor = shell:
+    let
+      image = imageFor shell;
+      spec = pkgs.writeText "openshell-${shell.name}.json" (builtins.toJSON {
+        inherit (shell) name environment paths providers command;
+        gateway = config.networking.hostName;
+        policy = policyFor shell;
+        image = "${image.imageName}:${image.imageTag}";
+      });
+    in { inherit shell image spec; };
+  entries = map entryFor cfg.shells;
+  registry = lib.listToAttrs (map ({ shell, spec, ... }: lib.nameValuePair shell.name {
+    inherit spec;
+    inherit (shell) network;
+    packages = packageNames shell;
+  }) entries);
+  service = { shell, image, spec }:
+    let
+      manage = "${pkgs.python3}/bin/python3 ${./standalone_shell.py} ${spec}";
+    in lib.nameValuePair "matrix-openshell-shell-${shell.name}" {
+      description = "OpenShell sandbox ${shell.name}";
+      wantedBy = [ "multi-user.target" ];
+      after = [ setup ];
+      requires = [ setup ];
+      partOf = [ setup ];
+      # Wait for any disks backing the requested shares. Quote spaces and
+      # escape systemd specifiers in host paths.
+      unitConfig.RequiresMountsFor = map
+        (path: builtins.toJSON (lib.replaceStrings [ "%" ] [ "%%" ] path.source))
+        shell.paths;
+      path = [ cli config.virtualisation.docker.package ];
+      preStart = ''
+        set -o pipefail
+        docker image inspect ${image.imageName}:${image.imageTag} >/dev/null 2>&1 ||
+          ${image} | docker load
+      '';
+      environment = {
+        HOME = "${cfg.dataPath}/cli";
+        XDG_CONFIG_HOME = "${cfg.dataPath}/cli/.config";
+      };
+      serviceConfig = {
+        Type = "oneshot";
+        RemainAfterExit = true;
+        ExecStart = "${manage} start";
+        ExecStop = "${manage} stop";
+        TimeoutStartSec = "20min";
+      } // lib.optionalAttrs (shell.providers != [ ]) {
+        # The first vault pull may finish after gateway setup.
+        Restart = "on-failure";
+        RestartSec = "30s";
+      };
+    };
+in
+{
+  options.services.openshell.shells = mkOption {
+    type = types.listOf shellType;
+    default = [ ];
+    apply = map withTools;
+    description = "Independent sandboxes to start on this machine at boot.";
+    example = lib.literalExpression ''
+      [ {
+        name = "notes";
+        packages = [ pkgs.ripgrep ];
+        environment.NOTES = "/sandbox/notes";
+        paths = [ { source = "~/Notes"; target = "/sandbox/notes"; } ];
+      } ]
+    '';
+  };
+  options.services.openshell.package = mkOption {
+    type = types.package;
+    internal = true;
+    readOnly = true;
+    description = "The local command used by matrix shell.";
+  };
+
+  config = {
+    services.openshell.projectCredentials = lib.mapAttrs (_: spec: lib.mkDefault spec)
+      (lib.filterAttrs (_: spec: lib.any (shell: selected shell spec.binary) cfg.shells) tools.credentials);
+    services.openshell.package = pkgs.writeShellApplication {
+      name = "matrix-shell";
+      runtimeInputs = [ cli pkgs.openssh pkgs.fzf ];
+      text = ''
+        exec ${pkgs.python3}/bin/python3 ${scripts}/matrix_shell.py \
+          ${pkgs.writeText "matrix-shells.json" (builtins.toJSON registry)} "$@"
+      '';
+    };
+    assertions = [ {
+      assertion = lib.length names == lib.length (lib.unique names);
+      message = "Each entry in services.openshell.shells must have a unique name.";
+    } ] ++ lib.concatMap checks cfg.shells;
+    systemd.services = lib.listToAttrs (map service entries);
+  };
+}

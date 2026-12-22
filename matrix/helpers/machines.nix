@@ -1,0 +1,61 @@
+# machines — every machine's matrix.machine (what it runs, its processor, its battery and its network, who it may
+# reach, its Syncthing folders, its sync pairs and backups, its named logs), read straight out of its host file,
+# without building it.
+#
+# How it works:
+#   1. Every folder in hosts/ with a default.nix is a machine. Its host file is a function; it is called with
+#      stand-ins for its arguments (config, pkgs, lib, …) that stop with an error when used, and only its
+#      matrix.machine is read. Nix reads lazily, so the rest of the file is never looked at.
+#   2. So matrix.machine is written in plain values in the host file (matrix/system/machine.nix declares it,
+#      with the same defaults as below): a value from config, pkgs, lib or another argument of the file stops
+#      here and says which. A value of the file's own let works when it uses none of them (its home, from the
+#      vault: the vault is read when that value is).
+#   3. The flake picks how to build each machine from it (system, architecture), and the network helper
+#      hands it to every module as net.hosts.<name>.machine and net.self.machine. The Matrix system reads
+#      every machine's lists from it: Syncthing which machines list a folder's id, `matrix sync` every
+#      machine's pairs and backups, `matrix log` where each machine keeps its logs.
+#
+# Use it:      machines = import …/matrix/helpers/machines.nix { };   then machines.<name>.system
+# It needs nothing passed in (not even lib), so any file can import it.
+{ }:
+
+let
+  hostsDir = ../../hosts;
+  entries = builtins.readDir hostsDir;
+  names = builtins.filter
+    (name: entries.${name} == "directory" && builtins.pathExists (hostsDir + "/${name}/default.nix"))
+    (builtins.attrNames entries);
+
+  defaults = {
+    system = "nixos";
+    access = "none";
+    architecture = "x86_64";
+    batteryExist = false;
+    consumableNetwork = false;
+    syncthing = { };
+    sync = {
+      continueOnMobileData = true; pauseOnDataSaver = false; maxMobileSyncBytes = null; hotspotHost = null;
+      continueOnBattery = true; minBatteryPercent = 0; pairs = [ ]; backups = [ ];
+    };
+    logs = { logPaths = [ ]; loggerTargets = [ ]; };
+  };
+
+  read = name:
+    let
+      file = import (hostsDir + "/${name}/default.nix");
+      wanted = if builtins.isFunction file then builtins.functionArgs file else { };
+      standIn = arg: throw ''
+        hosts/${name}/default.nix: matrix.machine must be written in plain values, but it reads ${arg}.
+        The flake and the other machines read it without building ${name}, where ${arg} is not there.'';
+      args = builtins.mapAttrs (arg: _: if arg == "hostName" then name else standIn arg) wanted;
+      body = if builtins.isFunction file then file args else file;
+      given = body.matrix.machine or { };
+    in
+    defaults // given // {
+      sync = defaults.sync // (given.sync or { });
+      logs = defaults.logs // (given.logs or { });
+      syncthing = builtins.mapAttrs (_: folder: { ignore = [ ]; requireMount = ""; fatDrive = false; } // folder)
+        (given.syncthing or { });
+    };
+in
+builtins.listToAttrs (map (name: { inherit name; value = read name; }) names)

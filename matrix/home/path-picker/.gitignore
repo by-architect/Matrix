@@ -1,0 +1,2 @@
+# cargo build output (scripts/path-picker.sh builds into ~/.cache instead)
+/target

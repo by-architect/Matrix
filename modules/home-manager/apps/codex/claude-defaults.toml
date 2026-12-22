@@ -1,0 +1,35 @@
+# Shared by the terminal app, OpenShell and T3 Code. Codex checks AGENTS.md first.
+project_doc_fallback_filenames = ["CLAUDE.md"]
+
+# Claude Code's Linux defaults for actions Codex can rebind. Ctrl+C, Ctrl+D,
+# Ctrl+V, Esc and Shift+Tab (change mode) are already handled by Codex.
+# Codex uses Ctrl+O for copy, so move copy to Claude's Ctrl+Shift+C.
+[tui.keymap.global]
+copy = ["ctrl-shift-c"]
+open_transcript = ["ctrl-o"]
+open_external_editor = ["ctrl-g", "ctrl-x ctrl-e"]
+toggle_fast_mode = ["alt-o"]
+
+[tui.keymap.chat]
+increase_reasoning_effort = ["shift-up", "ctrl-x =", "ctrl-x ctrl-="]
+decrease_reasoning_effort = ["shift-down", "ctrl-x minus", "ctrl-x ctrl-minus", "ctrl-x ctrl-_"]
+# Shift+Tab is reserved. Use Claude's alternate permission shortcut.
+next_permission_mode = ["alt-m"]
+
+[tui.keymap.composer]
+submit = ["enter", "ctrl-enter", "ctrl-x ctrl-s"]
+queue = ["tab", "ctrl-x enter"]
+undo = ["ctrl-_", "ctrl-minus", "ctrl-shift-minus", "ctrl-shift-_"]
+history_search_previous = ["ctrl-r"]
+
+[tui.keymap.editor]
+insert_newline = ["shift-enter", "ctrl-j"]
+
+[tui.keymap.pager]
+close_transcript = ["ctrl-o"]
+scroll_up = ["up", "k", "ctrl-p"]
+scroll_down = ["down", "j", "ctrl-n"]
+page_up = ["page-up", "b", "ctrl-b"]
+page_down = ["page-down", "space", "ctrl-f"]
+half_page_up = ["ctrl-u"]
+half_page_down = ["ctrl-d"]

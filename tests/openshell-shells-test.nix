@@ -1,0 +1,215 @@
+# Evaluate the actual NixOS modules without a host vault, Docker or a running gateway.
+{ nixpkgs ? <nixpkgs> }:
+let
+  pkgs = import nixpkgs { };
+  inherit (pkgs) lib;
+  base = import (nixpkgs + "/nixos/lib/eval-config.nix") {
+    system = pkgs.stdenv.hostPlatform.system;
+    specialArgs.pkgs-unstable = pkgs;
+    modules = [
+      ../modules/server/openshell
+      {
+        boot.isContainer = true;
+        system.stateVersion = "26.05";
+        networking.hostName = "local";
+        users.users.owner = { isNormalUser = true; uid = 1001; };
+        # Check the actual image inputs too. Empty option defaults alone
+        # would not catch accidental inheritance from the gateway image.
+        nixpkgs.overlays = [ (final: prev: {
+          dockerTools = prev.dockerTools // {
+            streamLayeredImage = args:
+              assert args.name != "localhost/matrix-shell-notes" || (
+                args.contents == [ final.dockerTools.binSh final.coreutils ]
+                && (args.config.Env or [ ]) == [ ]
+                && args.config.Cmd == [ "/bin/sh" ]
+                && !(lib.hasInfix "sandbox/.config" args.extraCommands)
+              );
+              assert args.name != "localhost/matrix-shell-editors" || (
+                lib.hasInfix "sandbox/.vimrc" args.extraCommands
+                && lib.hasInfix "sandbox/.config/nvim/init.lua" args.extraCommands
+                && !(lib.hasInfix "glab-cli" args.extraCommands)
+                && !(lib.hasInfix "etc/gitconfig" args.extraCommands)
+              );
+              assert args.name != "localhost/matrix-shell-project-manager" || (
+                lib.hasInfix "etc/gitconfig" args.extraCommands
+                && lib.hasInfix "sandbox/.config/glab-cli/config.yml" args.extraCommands
+                && !(lib.hasInfix "notmuch" args.extraCommands)
+                && lib.hasInfix "etc/codex/config.toml" args.extraCommands
+                && lib.elem (final.callPackage ../modules/home-manager/apps/codex/package.nix { }) args.contents
+                && lib.all (name: lib.hasInfix "etc/openshell/${name}" args.extraCommands) [ "gh" "glab" ]
+                && lib.elem final.dockerTools.caCertificates args.contents
+                && !(lib.hasInfix "sandbox/.config/nvim" args.extraCommands)
+                && lib.hasInfix "chown -R 1001:1000 sandbox" args.fakeRootCommands
+              );
+              prev.dockerTools.streamLayeredImage args;
+          };
+        }) ];
+        services.openshell = {
+          user = "owner";
+          address = "127.0.0.1";
+          dnsName = "local.test";
+          proxyKey = "unused";
+          proxyPort = 8017;
+          selfCheck = false;
+          sandboxPackages = [ pkgs.curl ];
+        };
+      }
+    ];
+  };
+  configure = shells: (base.extendModules {
+    modules = [ { services.openshell.shells = shells; } ];
+  }).config;
+  services = config: lib.filterAttrs (name: _: lib.hasPrefix "matrix-openshell-shell-" name)
+    config.systemd.services;
+  errors = config: map (c: c.message) (lib.filter (c: !c.assertion) config.assertions);
+
+  login = { name = "notes"; };
+  configured = configure [
+    login
+    {
+      name = "worker";
+      packages = [ pkgs.python3 ];
+      command = [ "/bin/python3" "-m" "http.server" ];
+      environment.DATA = "/sandbox/data";
+      paths = [ { source = "~/My data"; target = "/sandbox/data"; } ];
+      network = true;
+      providers = [ "example" ];
+    }
+  ];
+  notes = builtins.head configured.services.openshell.shells;
+  worker = builtins.elemAt configured.services.openshell.shells 1;
+  units = services configured;
+  # Force the real laptop entry without evaluating any of its vault settings.
+  laptop = import ../hosts/nebuchadnezzar {
+    inherit pkgs lib;
+    hostName = "nebuchadnezzar";
+    system = pkgs.stdenv.hostPlatform.system;
+    pkgs-unstable = pkgs;
+    config = { };
+    inputs = { };
+  };
+  withTools = configure (laptop.services.openshell.shells ++ [
+    { name = "editors"; packages = [ pkgs.vim pkgs.neovim ]; environment.EDITOR = "vim"; }
+    { name = "github"; packages = [ pkgs.gh ]; providers = [ "matrix-github" "example" ]; }
+    { name = "empty"; }
+  ]);
+  tools = lib.listToAttrs (map (shell: lib.nameValuePair shell.name shell) withTools.services.openshell.shells);
+  manager = tools.project-manager;
+  toolUnits = services withTools;
+  # Inspect the script before writeShellApplication builds it. Project actions
+  # keep their existing meaning even if a local shell shares their name.
+  pm = import ../matrix/home/project-manager {
+    inherit lib;
+    pkgs = pkgs // { writeShellApplication = args: args; };
+    config.services.project-manager = { projectsRoot = "/projects"; pmc.enable = false; };
+    osConfig.services = {
+      openshell = { shells = [ manager { name = "codex"; } ]; package = "/local"; };
+      t3code.projectHosts = [ "local" ];
+    };
+  };
+  hostPm = (builtins.head pm.config.home.packages).text;
+  sandboxPm = (builtins.head pm.options.services.project-manager.sandboxPackages.default).text;
+  # Supply just the chat modules and a synthetic mailbox. The unrelated
+  # vision service normally imported by agent-tools needs nixpkgs-unstable.
+  mailServer = (base.extendModules {
+    modules = [
+      ({ config, lib, ... }@args: (import ../modules/server/synapse/agent-tools.nix args) // { imports = [ ]; })
+      ({ config, lib, pkgs, ... }@args: (import ../modules/server/agent-tools args) // { imports = [ ]; })
+      ../modules/server/synapse/mail-fetch.nix
+      {
+        services.synapse = {
+          serverName = "local.test";
+          agentTools.shellMailUser = "owner";
+          bridges.postmoogle.fetch.accounts.inbox.address = "inbox@example.invalid";
+        };
+      }
+    ];
+  }).config;
+  socket = mailServer.systemd.sockets.matrix-synapse-mail;
+  # Inspect generated files with a synthetic home, without building an image.
+  files = import ../modules/server/openshell/tool-config.nix {
+    inherit lib;
+    pkgs = pkgs // { writeText = _: text: text; };
+    home.programs.git.settings = {
+      user = { name = "Reader"; email = "test@example.invalid"; signingKey = "private"; };
+      credential.helper = "private";
+      init.defaultBranch = "main";
+    };
+  };
+  git = files.gitConfig false;
+  mail = files.notmuchConfig "/sandbox/Mail";
+  invalid = errors (configure [
+    login login
+    { name = "bad-command"; command = [ "" ]; }
+    (login // { name = "check-claude"; })
+    (login // { name = "overlap"; paths = [
+      { source = "/a"; target = "/sandbox/foo"; }
+      { source = "/b"; target = "/sandbox/foo/bar"; }
+    ]; })
+    (login // { name = "outside"; paths = [ { source = "/a"; target = "/sandbox/../etc"; } ]; })
+    (login // { name = "bad-env"; environment.OPENSHELL_GATEWAY = "other"; })
+  ]);
+  rejected = text: lib.any (lib.hasInfix text) invalid;
+in
+assert base.config.services.openshell.shells == [ ] && services base.config == { };
+assert base.config.services.openshell.projectCredentials == { };
+assert errors withTools == [ ];
+assert lib.hasSuffix "-matrix-shell" withTools.services.openshell.package.outPath;
+assert builtins.attrNames withTools.services.openshell.projectCredentials == [ "matrix-github" "matrix-gitlab" ];
+assert tools.empty.providers == [ ] && tools.empty.environment == { };
+assert tools.editors.environment == { EDITOR = "vim"; VISUAL = "nvim"; };
+assert tools.editors.providers == [ ];
+assert tools.github.providers == [ "matrix-github" "example" ];
+assert tools.github.environment == { GH_NO_UPDATE_NOTIFIER = "1"; };
+assert manager.providers == [ "matrix-github" "matrix-gitlab" "codex" ] && !manager.network;
+assert map lib.getName manager.packages == [ "git" "gh" "glab" "codex" "matrix-synapse-mail" ];
+assert lib.elem withTools.services.openshell.codexPackage manager.packages;
+assert lib.versionAtLeast withTools.services.openshell.codexPackage.version "0.179.0";
+assert manager.environment == {
+  GH_NO_UPDATE_NOTIFIER = "1";
+  GITLAB_HOST = "gitlab.com";
+  GIT_CONFIG_SYSTEM = "/etc/gitconfig";
+  GIT_OPTIONAL_LOCKS = "0";
+  LANG = "C.UTF-8";
+};
+assert manager.paths == [
+  { source = "/home/owner/Projects"; target = "/sandbox/Projects"; readOnly = true; }
+  { source = "/var/lib/matrix-synapse-mail"; target = "/sandbox/.synapse"; readOnly = true; }
+];
+assert lib.hasInfix "-L /var/lib/matrix-synapse-mail/mail.sock:/run/matrix-synapse-mail.sock mjolnir"
+  laptop.systemd.services.matrix-synapse-mail.serviceConfig.ExecStart;
+assert socket.listenStreams == [ "/run/matrix-synapse-mail.sock" ];
+assert socket.socketConfig.SocketUser == "owner" && socket.socketConfig.SocketMode == "0600";
+assert socket.socketConfig.Service == "matrix-server-agent-tools.service";
+assert lib.elem "matrix-synapse-mail.socket" mailServer.systemd.services.matrix-server-agent-tools.requires;
+assert mailServer.services.agentTools.groups.chat.config.shellMail == {
+  bot = "@postmoogle:local.test"; mailboxes = [ "inbox@example.invalid" ];
+};
+assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
+assert !(lib.hasInfix "/local/bin/matrix-shell" sandboxPm);
+assert lib.hasInfix "matrix-shell-editors:" toolUnits.matrix-openshell-shell-editors.preStart;
+assert lib.hasInfix "matrix-shell-project-manager:" toolUnits.matrix-openshell-shell-project-manager.preStart;
+assert toolUnits.matrix-openshell-shell-project-manager.serviceConfig.Restart == "on-failure";
+assert lib.hasInfix "Reader" git && lib.hasInfix "main" git && !(lib.hasInfix "private" git);
+assert lib.all (file: lib.hasInfix "relativenumber" file && lib.hasInfix "<C-d>zz" file)
+  [ files.nvimConfig files.vimConfig ];
+assert !(lib.hasInfix "delta" git) && lib.hasInfix "delta" (files.gitConfig true);
+assert lib.hasInfix "mail_root=/sandbox/Mail" mail && lib.hasInfix "synchronize_flags=false" mail;
+assert lib.hasInfix "path=/sandbox/.local/" mail && lib.hasInfix "notmuch new --quiet" files.notmuchLauncher;
+assert errors configured == [ ];
+assert notes.packages == [ ] && notes.paths == [ ] && notes.environment == { };
+assert notes.command == [ ] && notes.providers == [ ] && !notes.network;
+assert worker.environment.DATA == "/sandbox/data" && worker.network;
+assert worker.paths == [ { source = "/home/owner/My data"; target = "/sandbox/data"; readOnly = true; } ];
+assert builtins.attrNames units == [ "matrix-openshell-shell-notes" "matrix-openshell-shell-worker" ];
+assert lib.all (unit: lib.elem "multi-user.target" unit.wantedBy
+  && lib.elem "matrix-server-openshell-setup.service" unit.after
+  && lib.elem "matrix-server-openshell-setup.service" unit.requires
+  && lib.hasSuffix " start" unit.serviceConfig.ExecStart
+  && lib.hasSuffix " stop" unit.serviceConfig.ExecStop) (builtins.attrValues units);
+assert lib.hasInfix "localhost/matrix-shell-notes:" units.matrix-openshell-shell-notes.preStart;
+assert lib.hasInfix "localhost/matrix-shell-worker:" units.matrix-openshell-shell-worker.preStart;
+assert units.matrix-openshell-shell-notes.unitConfig.RequiresMountsFor == [ ];
+assert units.matrix-openshell-shell-worker.unitConfig.RequiresMountsFor == [ ''"/home/owner/My data"'' ];
+assert lib.all rejected [ "unique name" "'bad-command'" "'check-claude'" "'overlap'" "'outside'" "'bad-env'" ];
+true

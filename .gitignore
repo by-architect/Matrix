@@ -1,0 +1,12 @@
+logs/
+commit-changes.md
+readme-changes.md
+referanced-repo/
+__pycache__/
+# Keep any remaining local copy of the former private checkout out of Git.
+/secrets/
+# Private application state and local sync metadata.
+/modules/home-manager/apps/jetbrains/config-google/
+/modules/home-manager/desktop/dank-material-shell/config/
+/modules/server/deemix/config/
+/.stfolder/

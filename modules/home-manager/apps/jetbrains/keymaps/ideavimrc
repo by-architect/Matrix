@@ -1,0 +1,232 @@
+" Basic IdeaVim settings
+set number
+set relativenumber
+set hlsearch
+set incsearch
+set ignorecase
+set smartcase
+set showmode
+set scrolloff=8
+set clipboard+=unnamed
+set clipboard+=ideaput
+set ideajoin
+set idearefactormode=keep
+
+" Leader keys
+let mapleader = " "
+let localleader = " "
+
+" IdeaVim plugins
+set surround
+set commentary
+set argtextobj
+set textobj-entire
+set highlightedyank
+
+"#region Fundamental
+" Scroll with cursor centered
+nnoremap <C-d> <C-d>zz
+nnoremap <C-u> <C-u>zz
+
+" Search results centered
+nnoremap n nzzzv
+nnoremap N Nzzzv
+
+" Visual mode indentation
+vnoremap < <gv
+vnoremap > >gv
+
+" Move lines in visual mode
+vnoremap J :m '>+1<CR>gv=gv
+vnoremap K :m '<-2<CR>gv=gv
+
+" Paste without yanking replaced text
+xnoremap <leader>p "_dP
+vnoremap p "_dp
+
+" Delete without yanking
+nnoremap <leader>d "_d
+vnoremap <leader>d "_d
+
+" Clear search highlight
+nnoremap <ESC> :nohl<CR>
+
+" Format code
+nnoremap <leader>u :action ReformatCode<CR>
+vnoremap <leader>u :action ReformatCode<CR>
+
+" Disable Ex mode
+nnoremap Q <nop>
+
+" Split windows
+nnoremap <leader>o :action SplitVertically<CR>
+nnoremap <leader>b :action SplitHorizontally<CR>
+
+" File explorer
+nnoremap <leader>e :action SelectInProjectView<CR>
+"#endregion
+
+"#region Debug And Run commands (r)
+nnoremap <leader>r <nop>
+nnoremap <leader>rt :action RunClass<CR>
+nnoremap <leader>rq :action Stop<CR>
+nnoremap <leader>re :action RunDashboard<CR>
+nnoremap <leader>rr :action Run<CR>
+nnoremap <leader>rf :action RunClass<CR>
+nnoremap <leader>rp :action RunAnything<CR>
+nnoremap <leader>rc :action ChooseRunConfiguration<CR>
+nnoremap <leader>rs :action Database.OpenConsole<CR>
+
+" Debug mappings
+nnoremap <leader>rb :action ToggleLineBreakpoint<CR>
+nnoremap <leader>rd :action Debug<CR>
+"#endregion
+
+"#region File Commands (x)
+nnoremap <leader>x <nop>
+" Copy filepath to clipboard
+nnoremap <leader>xp :action CopyPaths<CR>
+" Make file executable (limited in IDE)
+nnoremap <leader>xx :action MakeFileExecutable<CR>
+"#endregion
+
+"#region Window settings (w)
+nnoremap <leader>w :action MoveEditorToOppositeTabGroup<CR>
+nnoremap <leader>we <C-w>=
+nnoremap <leader>wx :action CloseContent<CR>
+"#endregion
+
+"#region LSP/IDE Features (l)
+nnoremap <leader>l <nop>
+nnoremap <leader>ll :action ShowErrorDescription<CR>
+nnoremap <leader>lc :action ShowErrorDescription<CR>
+nnoremap <leader>lt :action ActivateProblemsViewToolWindow<CR>
+nnoremap <leader>ld :action ShowErrorDescription<CR>
+nnoremap <leader>le :action ShowErrorDescription<CR>
+nnoremap <leader>lw :action ShowErrorDescription<CR>
+nnoremap <leader>lh :action ShowErrorDescription<CR>
+nnoremap <leader>li :action ShowErrorDescription<CR>
+nnoremap <leader>la :action ShowIntentionActions<CR>
+
+" Navigation
+nnoremap gd :action GotoDeclaration<CR>
+nnoremap gi :action GotoImplementation<CR>
+nnoremap gr :action FindUsages<CR>
+nnoremap gy :action GotoTypeDeclaration<CR>
+"#endregion
+
+"#region Git (g)
+nnoremap <leader>g <nop>
+nnoremap <leader>gc :action CheckinProject<CR>
+nnoremap <leader>gp :action Vcs.Push<CR>
+nnoremap <leader>gi :action Vcs.UpdateProject<CR>
+nnoremap <leader>gh :action Vcs.RollbackChangedLines<CR>
+nnoremap <leader>gm :action Vcs.UpdateProject<CR>
+nnoremap <leader>gv :action Vcs.Checkout<CR>
+nnoremap <leader>gu :action Vcs.Commit.And.Push.Executor<CR>
+nnoremap <leader>gt :action Vcs.Push<CR>
+nnoremap <leader>go :action ActivateVersionControlToolWindow<CR>
+nnoremap <leader>gl :action ActivateVersionControlToolWindow<CR>
+nnoremap <leader>gb :action Git.Branches<CR>
+"#endregion
+
+"#region Session (s)
+nnoremap <leader>s <nop>
+nnoremap <leader>sr :action RestoreDefaultLayout<CR>
+nnoremap <leader>ss :action SaveAll<CR>
+nnoremap <leader>sd :action CloseProject<CR>
+nnoremap <leader>st :action RestoreDefaultLayout<CR>
+"#endregion
+
+"#region Harpoon equivalent - Bookmarks (h)
+nnoremap <leader>h <nop>
+nnoremap <leader>ha :action ToggleBookmark<CR>
+nnoremap <leader>hr :action ToggleBookmark<CR>
+nnoremap <leader>hh :action ShowBookmarks<CR>
+
+" Navigate bookmarks with numbers
+nnoremap <leader>1 :action GotoBookmark1<CR>
+nnoremap <leader>2 :action GotoBookmark2<CR>
+nnoremap <leader>3 :action GotoBookmark3<CR>
+nnoremap <leader>4 :action GotoBookmark4<CR>
+nnoremap <leader>5 :action GotoBookmark5<CR>
+nnoremap <leader>6 :action GotoBookmark6<CR>
+nnoremap <leader>7 :action GotoBookmark7<CR>
+nnoremap <leader>8 :action GotoBookmark8<CR>
+nnoremap <leader>9 :action GotoBookmark9<CR>
+
+" Previous/next bookmarks
+nnoremap <leader>j :action GotoPreviousBookmark<CR>
+nnoremap <leader>k :action GotoNextBookmark<CR>
+"#endregion
+
+"#region Folding (z)
+nnoremap zz :action ExpandAllRegions<CR>
+nnoremap zc :action CollapseAllRegions<CR>
+nnoremap zo :action ExpandRegion<CR>
+nnoremap zC :action CollapseRegion<CR>
+"#endregion
+
+"#region File Word Picker Changer (f)
+nnoremap <leader>f <nop>
+nnoremap <leader>fc :action GotoFile<CR>
+nnoremap <leader>fw :action FindWordAtCaret<CR>
+nnoremap <leader>ft :action ActivateTODOToolWindow<CR>
+nnoremap <leader>fT :action ActivateTODOToolWindow<CR>
+nnoremap <leader><leader> :action GotoFile<CR>
+nnoremap <leader>fo :action FindInPath<CR>
+nnoremap <leader>fr :action Replace<CR>
+"#endregion
+
+"#region Todo (t)
+nnoremap <leader>t <nop>
+nnoremap <leader>tn :action ActivateTODOToolWindow<CR>
+nnoremap <leader>tp :action ActivateTODOToolWindow<CR>
+"#endregion
+
+"#region Quickfix (o)
+nnoremap <leader>o <nop>
+nnoremap <leader>oo :action ActivateProblemsViewToolWindow<CR>
+nnoremap <leader>ol :action ActivateProblemsViewToolWindow<CR>
+nnoremap <leader>ot :action ActivateTODOToolWindow<CR>
+nnoremap <leader>sm :action MaximizeEditorInSplit<CR>
+"#endregion
+
+"#region Additional Navigation
+" Tab navigation
+nnoremap <C-h> :action PreviousTab<CR>
+nnoremap <C-l> :action NextTab<CR>
+
+" Recent files
+nnoremap <leader>fh :action RecentFiles<CR>
+
+" Back and forward navigation
+nnoremap <C-o> :action Back<CR>
+nnoremap <C-i> :action Forward<CR>
+
+" Terminal
+nnoremap <leader>tt :action ActivateTerminalToolWindow<CR>
+
+" Search everywhere
+nnoremap <leader>fs :action SearchEverywhere<CR>
+
+" Show intention actions and quick fixes
+nnoremap <leader>ca :action ShowIntentionActions<CR>
+
+" Rename
+nnoremap <leader>rn :action RenameElement<CR>
+
+" Extract method/variable
+nnoremap <leader>em :action ExtractMethod<CR>
+nnoremap <leader>ev :action IntroduceVariable<CR>
+
+" Show usages
+nnoremap <leader>su :action FindUsages<CR>
+
+" Go to next/previous error
+nnoremap ]d :action GotoNextError<CR>
+nnoremap [d :action GotoPreviousError<CR>
+
+" Close all tabs except current
+nnoremap <leader>co :action CloseAllEditorsButActive<CR>
+"#endregion

@@ -1,0 +1,1406 @@
+{
+  "panelProbe": {
+    "enabled": false
+  },
+  "systemPanel": {
+    "enabled": true
+  },
+  "claudeCodeUsage": {
+    "enabled": true
+  },
+  "nixSearch": {
+    "enabled": true
+  },
+  "wallpaperDiscovery": {
+    "enabled": true
+  },
+  "prayerTimes": {
+    "enabled": true,
+    "method": "13",
+    "school": "1",
+    "iconOnly": false,
+    "notifyMinutes": "0"
+  },
+  "ambientSound": {
+    "enabled": true,
+    "autoStartMode": "preset",
+    "whenDoneActions": [
+      "stopAll"
+    ],
+    "presets": [
+      {
+        "name": "Preset 1",
+        "sounds": [
+          "rain",
+          "ambient-music"
+        ],
+        "volume": 100
+      }
+    ],
+    "soundVolumes": {
+      "ambient-music": 65,
+      "rain": 70
+    }
+  },
+  "whatsappChat": {
+    "enabled": false,
+    "autoDownloadMaxMB": 100
+  },
+  "commandRunner": {
+    "enabled": true
+  },
+  "tmuxRunner": {
+    "enabled": true
+  },
+  "musicRunner": {
+    "enabled": true,
+    "searchAlbums": true,
+    "searchArtists": true,
+    "searchPlaylists": true,
+    "searchSongs": true
+  },
+  "notificationPanel": {
+    "enabled": true
+  },
+  "chatRunner": {
+    "enabled": true
+  },
+  "screenCatcher": {
+    "enabled": true,
+    "micOn": false,
+    "sysAudioOn": true,
+    "saveToDownloads": false,
+    "copyToClipboard": true,
+    "notifyOnComplete": false,
+    "recordFormat": "mkv",
+    "imageFormat": "png",
+    "copyVideoToClipboard": true,
+    "saveToPictures": true
+  },
+  "controlPanel": {
+    "enabled": true
+  },
+  "signalChat": {
+    "enabled": false
+  },
+  "matrixChat": {
+    "enabled": true,
+    "autoDownloadMaxMB": 100
+  },
+  "chatManager": {
+    "enabled": true
+  },
+  "clipboardRunner": {
+    "enabled": true,
+    "actions": [
+      {
+        "presetId": "url.open",
+        "enabled": true,
+        "name": "Open in browser",
+        "icon": "material:open_in_new",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "notRegex",
+            "value": "^(git@|ssh://)",
+            "caseSensitive": false
+          }
+        ],
+        "command": "xdg-open ${clipboard}",
+        "notify": false,
+        "presetCommand": "xdg-open ${clipboard}",
+        "presetConditions": [
+          {
+            "op": "notRegex",
+            "value": "^(git@|ssh://)",
+            "caseSensitive": false
+          }
+        ]
+      },
+      {
+        "presetId": "url.download",
+        "enabled": true,
+        "name": "Download with aria2c",
+        "icon": "material:download",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^https?://",
+            "caseSensitive": false
+          }
+        ],
+        "command": "cd ${downloads} && aria2c ${clipboard}",
+        "notify": true,
+        "presetCommand": "cd ${downloads} && aria2c ${clipboard}"
+      },
+      {
+        "presetId": "url.nvim",
+        "enabled": true,
+        "name": "Open the page source in nvim",
+        "icon": "material:code",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^https?://",
+            "caseSensitive": false
+          }
+        ],
+        "command": "F=$(mktemp --suffix=.html); curl -fsSL ${clipboard} > \"$F\" && ${terminal} nvim \"$F\"",
+        "notify": false,
+        "presetCommand": "F=$(mktemp --suffix=.html); curl -fsSL ${clipboard} > \"$F\" && ${terminal} nvim \"$F\""
+      },
+      {
+        "presetId": "yt.video",
+        "enabled": true,
+        "name": "yt-dlp: download video",
+        "icon": "material:smart_display",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "(youtube\\.com|youtu\\.be)",
+            "caseSensitive": false
+          }
+        ],
+        "command": "cd ${downloads} && yt-dlp ${clipboard}",
+        "notify": true,
+        "presetCommand": "cd ${downloads} && yt-dlp ${clipboard}"
+      },
+      {
+        "presetId": "yt.audio",
+        "enabled": true,
+        "name": "yt-dlp: download audio",
+        "icon": "material:music_note",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "(youtube\\.com|youtu\\.be)",
+            "caseSensitive": false
+          }
+        ],
+        "command": "cd ${downloads} && yt-dlp -x --audio-format mp3 ${clipboard}",
+        "notify": true,
+        "presetCommand": "cd ${downloads} && yt-dlp -x --audio-format mp3 ${clipboard}"
+      },
+      {
+        "presetId": "yt.sm",
+        "enabled": true,
+        "name": "sm: install into the music library",
+        "icon": "material:library_music",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "(youtube\\.com|youtu\\.be)",
+            "caseSensitive": false
+          }
+        ],
+        "command": "sm music install ${clipboard}",
+        "notify": true,
+        "presetCommand": "sm music install ${clipboard}"
+      },
+      {
+        "presetId": "yt.smplay",
+        "enabled": true,
+        "name": "sm: install and play",
+        "icon": "material:play_circle",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "(youtube\\.com|youtu\\.be)",
+            "caseSensitive": false
+          }
+        ],
+        "command": "sm music install \"${1}\"\nmpc update --wait >/dev/null\nNEW=$(mpc listall --format \"%file%\" | tail -n 1)\n[ -n \"$NEW\" ] && mpc add \"$NEW\" && mpc play",
+        "notify": true,
+        "presetCommand": "sm music install \"${1}\"\nmpc update --wait >/dev/null\nNEW=$(mpc listall --format \"%file%\" | tail -n 1)\n[ -n \"$NEW\" ] && mpc add \"$NEW\" && mpc play"
+      },
+      {
+        "presetId": "dz.sm",
+        "enabled": true,
+        "name": "sm: install into the music library",
+        "icon": "material:library_music",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "includes",
+            "value": "deezer.com",
+            "caseSensitive": false
+          }
+        ],
+        "command": "sm music install ${clipboard}",
+        "notify": true,
+        "presetCommand": "sm music install ${clipboard}"
+      },
+      {
+        "presetId": "dz.smplay",
+        "enabled": true,
+        "name": "sm: install and play",
+        "icon": "material:play_circle",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "includes",
+            "value": "deezer.com",
+            "caseSensitive": false
+          }
+        ],
+        "command": "sm music install \"${1}\"\nmpc update --wait >/dev/null\nNEW=$(mpc listall --format \"%file%\" | tail -n 1)\n[ -n \"$NEW\" ] && mpc add \"$NEW\" && mpc play",
+        "notify": true,
+        "presetCommand": "sm music install \"${1}\"\nmpc update --wait >/dev/null\nNEW=$(mpc listall --format \"%file%\" | tail -n 1)\n[ -n \"$NEW\" ] && mpc add \"$NEW\" && mpc play"
+      },
+      {
+        "presetId": "magnet.aria2",
+        "enabled": true,
+        "name": "aria2c: download this magnet",
+        "icon": "material:magnet_bookmark",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "startsWith",
+            "value": "magnet:",
+            "caseSensitive": false
+          }
+        ],
+        "command": "cd ${downloads} && aria2c --seed-time=0 ${clipboard}",
+        "notify": true,
+        "presetCommand": "cd ${downloads} && aria2c --seed-time=0 ${clipboard}"
+      },
+      {
+        "presetId": "gh.clone",
+        "enabled": true,
+        "name": "Clone into downloads",
+        "icon": "material:download_for_offline",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?github\\.",
+            "caseSensitive": false
+          }
+        ],
+        "command": "cd ${downloads} && git clone ${clipboard}",
+        "notify": true,
+        "presetCommand": "cd ${downloads} && git clone ${clipboard}",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?github\\.",
+            "caseSensitive": false
+          }
+        ]
+      },
+      {
+        "presetId": "gh.project",
+        "enabled": true,
+        "name": "pm: create a project",
+        "icon": "material:create_new_folder",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?github\\.",
+            "caseSensitive": false
+          }
+        ],
+        "command": "pm create ${clipboard}",
+        "notify": true,
+        "presetCommand": "pm create ${clipboard}",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?github\\.",
+            "caseSensitive": false
+          }
+        ]
+      },
+      {
+        "presetId": "gh.fork",
+        "enabled": true,
+        "name": "gh: fork, then create a project",
+        "icon": "material:fork_right",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?github\\.",
+            "caseSensitive": false
+          }
+        ],
+        "command": "set -e\nU=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\ngh repo fork \"$U\" --clone=false\nOWNER=$(gh api user -q .login)\npm create \"https://github.com/$OWNER/${U:t}\"",
+        "notify": true,
+        "presetCommand": "set -e\nU=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\ngh repo fork \"$U\" --clone=false\nOWNER=$(gh api user -q .login)\npm create \"https://github.com/$OWNER/${U:t}\"",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?github\\.",
+            "caseSensitive": false
+          }
+        ]
+      },
+      {
+        "presetId": "gh.releases",
+        "enabled": true,
+        "name": "Open the releases page",
+        "icon": "material:package_2",
+        "group": "url",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?github\\.",
+            "caseSensitive": false
+          }
+        ],
+        "command": "U=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\nxdg-open \"$U/releases\"",
+        "notify": false,
+        "presetCommand": "U=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\nxdg-open \"$U/releases\"",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?github\\.",
+            "caseSensitive": false
+          }
+        ]
+      },
+      {
+        "presetId": "color.tohex",
+        "enabled": true,
+        "name": "rgb → hex (copies the result)",
+        "icon": "material:tag",
+        "group": "color",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "startsWith",
+            "value": "rgb",
+            "caseSensitive": false
+          }
+        ],
+        "command": "H=$(python3 -c 'import re,sys;v=[int(float(x)) for x in re.findall(r\"[\\d.]+\", sys.argv[1])[:3]];print(\"#%02x%02x%02x\"%tuple(v))' ${clipboard})\nprintf %s \"$H\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"${clipboard}\" \"$H\"",
+        "notify": false,
+        "presetCommand": "H=$(python3 -c 'import re,sys;v=[int(float(x)) for x in re.findall(r\"[\\d.]+\", sys.argv[1])[:3]];print(\"#%02x%02x%02x\"%tuple(v))' ${clipboard})\nprintf %s \"$H\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"${clipboard}\" \"$H\""
+      },
+      {
+        "presetId": "color.torgb",
+        "enabled": true,
+        "name": "hex → rgb (copies the result)",
+        "icon": "material:palette",
+        "group": "color",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "startsWith",
+            "value": "#",
+            "caseSensitive": false
+          }
+        ],
+        "command": "H=$(python3 -c 'import sys;h=sys.argv[1].lstrip(\"#\");h=\"\".join(c*2 for c in h) if len(h) in (3,4) else h;print(\"rgb(%d, %d, %d)\"%tuple(int(h[i:i+2],16) for i in (0,2,4)))' ${color})\nprintf %s \"$H\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"${clipboard}\" \"$H\"",
+        "notify": false,
+        "presetCommand": "H=$(python3 -c 'import sys;h=sys.argv[1].lstrip(\"#\");h=\"\".join(c*2 for c in h) if len(h) in (3,4) else h;print(\"rgb(%d, %d, %d)\"%tuple(int(h[i:i+2],16) for i in (0,2,4)))' ${color})\nprintf %s \"$H\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"${clipboard}\" \"$H\""
+      },
+      {
+        "presetId": "color.tohsl",
+        "enabled": true,
+        "name": "hex → hsl (copies the result)",
+        "icon": "material:gradient",
+        "group": "color",
+        "extensions": "",
+        "conditions": [
+          {
+            "op": "startsWith",
+            "value": "#",
+            "caseSensitive": false
+          }
+        ],
+        "command": "H=$(python3 -c 'import sys,colorsys;h=sys.argv[1].lstrip(\"#\");h=\"\".join(c*2 for c in h) if len(h) in (3,4) else h;r,g,b=(int(h[i:i+2],16)/255 for i in (0,2,4));hh,l,s=colorsys.rgb_to_hls(r,g,b);print(\"hsl(%d, %d%%, %d%%)\"%(round(hh*360),round(s*100),round(l*100)))' ${color})\nprintf %s \"$H\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"${clipboard}\" \"$H\"",
+        "notify": false,
+        "presetCommand": "H=$(python3 -c 'import sys,colorsys;h=sys.argv[1].lstrip(\"#\");h=\"\".join(c*2 for c in h) if len(h) in (3,4) else h;r,g,b=(int(h[i:i+2],16)/255 for i in (0,2,4));hh,l,s=colorsys.rgb_to_hls(r,g,b);print(\"hsl(%d, %d%%, %d%%)\"%(round(hh*360),round(s*100),round(l*100)))' ${color})\nprintf %s \"$H\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"${clipboard}\" \"$H\""
+      },
+      {
+        "presetId": "color.swatch",
+        "enabled": true,
+        "name": "Save a swatch to downloads",
+        "icon": "material:image",
+        "group": "color",
+        "extensions": "",
+        "conditions": [],
+        "command": "C=${color}\nmagick -size 512x512 \"xc:$C\" ${downloads}/swatch-\"${C#\\#}\".png",
+        "notify": true,
+        "presetCommand": "C=${color}\nmagick -size 512x512 \"xc:$C\" ${downloads}/swatch-\"${C#\\#}\".png"
+      },
+      {
+        "presetId": "file.open",
+        "enabled": true,
+        "name": "Open",
+        "icon": "material:open_in_new",
+        "group": "path",
+        "extensions": "",
+        "conditions": [],
+        "command": "xdg-open ${path}",
+        "notify": false,
+        "presetCommand": "xdg-open ${path}"
+      },
+      {
+        "presetId": "file.reveal",
+        "enabled": true,
+        "name": "Open the containing folder",
+        "icon": "material:folder_open",
+        "group": "path",
+        "extensions": "",
+        "conditions": [],
+        "command": "xdg-open ${dirname}",
+        "notify": false,
+        "presetCommand": "xdg-open ${dirname}"
+      },
+      {
+        "presetId": "file.nvim",
+        "enabled": true,
+        "name": "Open in nvim",
+        "icon": "material:code",
+        "group": "path",
+        "extensions": "",
+        "conditions": [],
+        "command": "${terminal} nvim ${path}",
+        "notify": false,
+        "presetCommand": "${terminal} nvim ${path}"
+      },
+      {
+        "presetId": "file.scan",
+        "enabled": true,
+        "name": "Virus scan",
+        "icon": "material:shield",
+        "group": "path",
+        "extensions": "",
+        "conditions": [],
+        "command": "R=$(clamdscan --fdpass --no-summary ${path} 2>&1)\nnotify-send -a \"Clipboard Runner\" \"${basename}\" \"$R\"",
+        "notify": false,
+        "presetCommand": "R=$(clamdscan --fdpass --no-summary ${path} 2>&1)\nnotify-send -a \"Clipboard Runner\" \"${basename}\" \"$R\""
+      },
+      {
+        "presetId": "audio.mp3",
+        "enabled": true,
+        "name": "ffmpeg → mp3",
+        "icon": "material:music_note",
+        "group": "path",
+        "extensions": "flac, wav, m4a, aac, ogg, opus, wma, aiff, alac",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -codec:a libmp3lame -q:a 2 \"${2:r}.mp3\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} -codec:a libmp3lame -q:a 2 \"${2:r}.mp3\""
+      },
+      {
+        "presetId": "audio.flac",
+        "enabled": true,
+        "name": "ffmpeg → flac",
+        "icon": "material:music_note",
+        "group": "path",
+        "extensions": "mp3, wav, m4a, aac, ogg, opus, wma, aiff, alac",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} \"${2:r}.flac\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} \"${2:r}.flac\""
+      },
+      {
+        "presetId": "audio.opus",
+        "enabled": true,
+        "name": "ffmpeg → opus",
+        "icon": "material:music_note",
+        "group": "path",
+        "extensions": "mp3, flac, wav, m4a, aac, ogg, wma, aiff, alac",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -codec:a libopus -b:a 128k \"${2:r}.opus\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} -codec:a libopus -b:a 128k \"${2:r}.opus\""
+      },
+      {
+        "presetId": "audio.wav",
+        "enabled": true,
+        "name": "ffmpeg → wav",
+        "icon": "material:music_note",
+        "group": "path",
+        "extensions": "mp3, flac, m4a, aac, ogg, opus, wma, aiff, alac",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} \"${2:r}.wav\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} \"${2:r}.wav\""
+      },
+      {
+        "presetId": "video.mp4",
+        "enabled": true,
+        "name": "ffmpeg → mp4",
+        "icon": "material:movie",
+        "group": "path",
+        "extensions": "mkv, avi, mov, webm, flv, wmv, m4v, mpg, mpeg, ts",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -c:v libx264 -crf 20 -c:a aac \"${2:r}.mp4\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} -c:v libx264 -crf 20 -c:a aac \"${2:r}.mp4\""
+      },
+      {
+        "presetId": "video.mkv",
+        "enabled": true,
+        "name": "ffmpeg → mkv",
+        "icon": "material:movie",
+        "group": "path",
+        "extensions": "mp4, avi, mov, webm, flv, wmv, m4v, mpg, mpeg, ts",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -c copy \"${2:r}.mkv\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} -c copy \"${2:r}.mkv\""
+      },
+      {
+        "presetId": "video.webm",
+        "enabled": true,
+        "name": "ffmpeg → webm",
+        "icon": "material:movie",
+        "group": "path",
+        "extensions": "mp4, mkv, avi, mov, flv, wmv, m4v, mpg, mpeg, ts",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -c:v libvpx-vp9 -crf 32 -b:v 0 -c:a libopus \"${2:r}.webm\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} -c:v libvpx-vp9 -crf 32 -b:v 0 -c:a libopus \"${2:r}.webm\""
+      },
+      {
+        "presetId": "video.gif",
+        "enabled": true,
+        "name": "ffmpeg → gif",
+        "icon": "material:gif",
+        "group": "path",
+        "extensions": "mp4, mkv, avi, mov, webm, flv, wmv, m4v, mpg, mpeg, ts",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -vf \"fps=12,scale=min(640\\,iw):-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle\" -loop 0 \"${2:r}.gif\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} -vf \"fps=12,scale=min(640\\,iw):-1:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=5:diff_mode=rectangle\" -loop 0 \"${2:r}.gif\""
+      },
+      {
+        "presetId": "video.audio",
+        "enabled": true,
+        "name": "ffmpeg: pull the audio out",
+        "icon": "material:music_note",
+        "group": "path",
+        "extensions": "mp4, mkv, avi, mov, webm, flv, wmv, m4v, mpg, mpeg, ts",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -vn -codec:a libmp3lame -q:a 2 \"${2:r}.mp3\"",
+        "notify": true,
+        "presetCommand": "ffmpeg -y -i ${path} -vn -codec:a libmp3lame -q:a 2 \"${2:r}.mp3\""
+      },
+      {
+        "presetId": "image.png",
+        "enabled": true,
+        "name": "magick → png",
+        "icon": "material:image",
+        "group": "path",
+        "extensions": "jpg, jpeg, webp, gif, bmp, tiff, tif, avif, heic, heif",
+        "conditions": [],
+        "command": "magick ${path} \"${2:r}.png\"",
+        "notify": true,
+        "presetCommand": "magick ${path} \"${2:r}.png\""
+      },
+      {
+        "presetId": "image.jpg",
+        "enabled": true,
+        "name": "magick → jpg",
+        "icon": "material:image",
+        "group": "path",
+        "extensions": "png, webp, gif, bmp, tiff, tif, avif, heic, heif",
+        "conditions": [],
+        "command": "magick ${path} -quality 92 \"${2:r}.jpg\"",
+        "notify": true,
+        "presetCommand": "magick ${path} -quality 92 \"${2:r}.jpg\""
+      },
+      {
+        "presetId": "image.webp",
+        "enabled": true,
+        "name": "magick → webp",
+        "icon": "material:image",
+        "group": "path",
+        "extensions": "png, jpg, jpeg, gif, bmp, tiff, tif, avif, heic, heif",
+        "conditions": [],
+        "command": "magick ${path} -quality 88 \"${2:r}.webp\"",
+        "notify": true,
+        "presetCommand": "magick ${path} -quality 88 \"${2:r}.webp\""
+      },
+      {
+        "presetId": "image.avif",
+        "enabled": true,
+        "name": "magick → avif",
+        "icon": "material:image",
+        "group": "path",
+        "extensions": "png, jpg, jpeg, webp, gif, bmp, tiff, tif, heic, heif",
+        "conditions": [],
+        "command": "magick ${path} -quality 55 \"${2:r}.avif\"",
+        "notify": true,
+        "presetCommand": "magick ${path} -quality 55 \"${2:r}.avif\""
+      },
+      {
+        "presetId": "image.pdf",
+        "enabled": true,
+        "name": "magick → pdf",
+        "icon": "material:picture_as_pdf",
+        "group": "path",
+        "extensions": "png, jpg, jpeg, webp, gif, bmp, tiff, tif, avif, heic, heif",
+        "conditions": [],
+        "command": "magick ${path} \"${2:r}.pdf\"",
+        "notify": true,
+        "presetCommand": "magick ${path} \"${2:r}.pdf\""
+      },
+      {
+        "presetId": "doc.pdf",
+        "enabled": true,
+        "name": "libreoffice → pdf",
+        "icon": "material:picture_as_pdf",
+        "group": "path",
+        "extensions": "doc, docx, odt, ods, odp, xls, xlsx, ppt, pptx, rtf, txt, md, csv",
+        "conditions": [],
+        "command": "soffice --headless --convert-to pdf --outdir ${dirname} ${path}",
+        "notify": true,
+        "presetCommand": "soffice --headless --convert-to pdf --outdir ${dirname} ${path}"
+      },
+      {
+        "presetId": "apk.framework",
+        "enabled": true,
+        "name": "What is this written in?",
+        "icon": "material:code_blocks",
+        "group": "path",
+        "extensions": "apk, xapk, apks, aab",
+        "conditions": [],
+        "command": "L=$(unzip -Z1 \"${2}\" 2>/dev/null)\ncase \"$L\" in\n  *libflutter.so*)         F=\"Flutter (Dart)\" ;;\n  *libreactnativejni.so*|*libhermes.so*) F=\"React Native (JavaScript)\" ;;\n  *libunity.so*)           F=\"Unity (C#)\" ;;\n  *libmonodroid.so*|*libmonosgen*) F=\"Xamarin / .NET MAUI (C#)\" ;;\n  *libcordova*|*/assets/www/*) F=\"Cordova / Ionic (web)\" ;;\n  *libqt5*|*libQt5*|*libQt6*) F=\"Qt (C++)\" ;;\n  *libgodot*|*libgdnative*) F=\"Godot\" ;;\n  *kotlin/kotlin.kotlin_builtins*) F=\"Kotlin\" ;;\n  *classes.dex*)           F=\"Java or Kotlin (no framework marker)\" ;;\n  *)                       F=\"unrecognised\" ;;\nesac\nnotify-send -a \"Clipboard Runner\" \"${4}\" \"$F\"",
+        "notify": false,
+        "presetCommand": "L=$(unzip -Z1 \"${2}\" 2>/dev/null)\ncase \"$L\" in\n  *libflutter.so*)         F=\"Flutter (Dart)\" ;;\n  *libreactnativejni.so*|*libhermes.so*) F=\"React Native (JavaScript)\" ;;\n  *libunity.so*)           F=\"Unity (C#)\" ;;\n  *libmonodroid.so*|*libmonosgen*) F=\"Xamarin / .NET MAUI (C#)\" ;;\n  *libcordova*|*/assets/www/*) F=\"Cordova / Ionic (web)\" ;;\n  *libqt5*|*libQt5*|*libQt6*) F=\"Qt (C++)\" ;;\n  *libgodot*|*libgdnative*) F=\"Godot\" ;;\n  *kotlin/kotlin.kotlin_builtins*) F=\"Kotlin\" ;;\n  *classes.dex*)           F=\"Java or Kotlin (no framework marker)\" ;;\n  *)                       F=\"unrecognised\" ;;\nesac\nnotify-send -a \"Clipboard Runner\" \"${4}\" \"$F\""
+      },
+      {
+        "presetId": "apk.install",
+        "enabled": true,
+        "name": "adb: install on the connected device",
+        "icon": "material:android",
+        "group": "path",
+        "extensions": "apk, xapk, apks, aab",
+        "conditions": [],
+        "command": "adb install -r ${path}",
+        "notify": true,
+        "presetCommand": "adb install -r ${path}"
+      },
+      {
+        "presetId": "appimage.install",
+        "enabled": true,
+        "name": "Install it",
+        "icon": "material:install_desktop",
+        "group": "path",
+        "extensions": "appimage",
+        "conditions": [],
+        "command": "set -e\nBIN=\"$HOME/.local/bin\"; APPS=\"$HOME/.local/share/applications\"; ICONS=\"$HOME/.local/share/icons/hicolor/256x256/apps\"\nmkdir -p \"$BIN\" \"$APPS\" \"$ICONS\"\nNAME=\"${4:r}\"\nDEST=\"$BIN/${4}\"\ncp \"${2}\" \"$DEST\"\nchmod +x \"$DEST\"\nWORK=$(mktemp -d)\ncd \"$WORK\"\nif \"$DEST\" --appimage-extract >/dev/null 2>&1; then\n  SRC=$(find squashfs-root -maxdepth 1 -name \"*.desktop\" 2>/dev/null | head -n1)\n  ICON=$(find squashfs-root -maxdepth 1 \\( -name \"*.png\" -o -name \"*.svg\" \\) 2>/dev/null | head -n1)\n  [ -n \"$ICON\" ] && cp \"$ICON\" \"$ICONS/$NAME.${ICON##*.}\"\n  if [ -n \"$SRC\" ]; then\n    sed -e 's|^Exec=.*|Exec=\"'\"$DEST\"'\" %U|' -e \"s|^Icon=.*|Icon=$NAME|\" \"$SRC\" > \"$APPS/$NAME.desktop\"\n  fi\nfi\nif [ ! -f \"$APPS/$NAME.desktop\" ]; then\n  cat > \"$APPS/$NAME.desktop\" <<DESKTOP\n[Desktop Entry]\nType=Application\nName=$NAME\nExec=\"$DEST\" %U\nIcon=$NAME\nCategories=Utility;\nDESKTOP\nfi\ncd /\nrm -rf \"$WORK\"\nupdate-desktop-database \"$APPS\" 2>/dev/null || true",
+        "notify": true,
+        "presetCommand": "set -e\nBIN=\"$HOME/.local/bin\"; APPS=\"$HOME/.local/share/applications\"; ICONS=\"$HOME/.local/share/icons/hicolor/256x256/apps\"\nmkdir -p \"$BIN\" \"$APPS\" \"$ICONS\"\nNAME=\"${4:r}\"\nDEST=\"$BIN/${4}\"\ncp \"${2}\" \"$DEST\"\nchmod +x \"$DEST\"\nWORK=$(mktemp -d)\ncd \"$WORK\"\nif \"$DEST\" --appimage-extract >/dev/null 2>&1; then\n  SRC=$(find squashfs-root -maxdepth 1 -name \"*.desktop\" 2>/dev/null | head -n1)\n  ICON=$(find squashfs-root -maxdepth 1 \\( -name \"*.png\" -o -name \"*.svg\" \\) 2>/dev/null | head -n1)\n  [ -n \"$ICON\" ] && cp \"$ICON\" \"$ICONS/$NAME.${ICON##*.}\"\n  if [ -n \"$SRC\" ]; then\n    sed -e 's|^Exec=.*|Exec=\"'\"$DEST\"'\" %U|' -e \"s|^Icon=.*|Icon=$NAME|\" \"$SRC\" > \"$APPS/$NAME.desktop\"\n  fi\nfi\nif [ ! -f \"$APPS/$NAME.desktop\" ]; then\n  cat > \"$APPS/$NAME.desktop\" <<DESKTOP\n[Desktop Entry]\nType=Application\nName=$NAME\nExec=\"$DEST\" %U\nIcon=$NAME\nCategories=Utility;\nDESKTOP\nfi\ncd /\nrm -rf \"$WORK\"\nupdate-desktop-database \"$APPS\" 2>/dev/null || true"
+      },
+      {
+        "presetId": "appimage.run",
+        "enabled": true,
+        "name": "Run it once",
+        "icon": "material:play_arrow",
+        "group": "path",
+        "extensions": "appimage",
+        "conditions": [],
+        "command": "appimage-run ${path}",
+        "notify": false,
+        "presetCommand": "appimage-run ${path}"
+      },
+      {
+        "presetId": "text.nvim",
+        "enabled": true,
+        "name": "Open in nvim",
+        "icon": "material:code",
+        "group": "text",
+        "extensions": "",
+        "conditions": [],
+        "command": "F=$(mktemp --suffix=.txt); printf %s ${clipboard} > \"$F\"; ${terminal} nvim \"$F\"",
+        "notify": false,
+        "presetCommand": "F=$(mktemp --suffix=.txt); printf %s ${clipboard} > \"$F\"; ${terminal} nvim \"$F\""
+      },
+      {
+        "presetId": "text.search",
+        "enabled": true,
+        "name": "Search the web for it",
+        "icon": "material:search",
+        "group": "text",
+        "extensions": "",
+        "conditions": [],
+        "command": "xdg-open \"https://duckduckgo.com/?q=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' ${clipboard})\"",
+        "notify": false,
+        "presetCommand": "xdg-open \"https://duckduckgo.com/?q=$(python3 -c 'import sys,urllib.parse;print(urllib.parse.quote(sys.argv[1]))' ${clipboard})\""
+      },
+      {
+        "presetId": "text.save",
+        "enabled": true,
+        "name": "Save it to downloads",
+        "icon": "material:save",
+        "group": "text",
+        "extensions": "",
+        "conditions": [],
+        "command": "printf %s ${clipboard} > \"${9}/clipboard-$(date +%Y%m%d-%H%M%S).txt\"",
+        "notify": true,
+        "presetCommand": "printf %s ${clipboard} > \"${9}/clipboard-$(date +%Y%m%d-%H%M%S).txt\""
+      },
+      {
+        "presetId": "dir.zip",
+        "presetCommand": "cd ${dirname} && 7z a -tzip ${basename}.zip ${basename}",
+        "enabled": true,
+        "name": "Compress to zip",
+        "icon": "material:folder_zip",
+        "group": "path",
+        "extensions": "",
+        "target": "dir",
+        "conditions": [],
+        "command": "cd ${dirname} && 7z a -tzip ${basename}.zip ${basename}",
+        "notify": true
+      },
+      {
+        "presetId": "dir.7z",
+        "presetCommand": "cd ${dirname} && 7z a -t7z ${basename}.7z ${basename}",
+        "enabled": true,
+        "name": "Compress to 7z",
+        "icon": "material:folder_zip",
+        "group": "path",
+        "extensions": "",
+        "target": "dir",
+        "conditions": [],
+        "command": "cd ${dirname} && 7z a -t7z ${basename}.7z ${basename}",
+        "notify": true
+      },
+      {
+        "presetId": "dir.targz",
+        "presetCommand": "cd ${dirname} && tar czf ${basename}.tar.gz ${basename}",
+        "enabled": true,
+        "name": "Compress to tar.gz",
+        "icon": "material:folder_zip",
+        "group": "path",
+        "extensions": "",
+        "target": "dir",
+        "conditions": [],
+        "command": "cd ${dirname} && tar czf ${basename}.tar.gz ${basename}",
+        "notify": true
+      },
+      {
+        "presetId": "dir.terminal",
+        "presetCommand": "cd ${path} && ${terminal} zsh",
+        "enabled": true,
+        "name": "Open a terminal here",
+        "icon": "material:terminal",
+        "group": "path",
+        "extensions": "",
+        "target": "dir",
+        "conditions": [],
+        "command": "cd ${path} && ${terminal} zsh",
+        "notify": false
+      },
+      {
+        "presetId": "archive.extract",
+        "presetCommand": "cd ${dirname} && 7z x -o\"${4:r}\" -y ${path}",
+        "enabled": true,
+        "name": "Extract it here",
+        "icon": "material:unarchive",
+        "group": "path",
+        "extensions": "zip, 7z, rar, tar, gz, tgz, bz2, tbz, tbz2, xz, txz, zst, tzst, lz4, lzma, cab, arj, lzh, iso, cpio, wim, deb, rpm",
+        "target": "file",
+        "conditions": [],
+        "command": "cd ${dirname} && 7z x -o\"${4:r}\" -y ${path}",
+        "notify": true
+      },
+      {
+        "presetId": "archive.extractDownloads",
+        "presetCommand": "cd ${downloads} && 7z x -o\"${4:r}\" -y ${path}",
+        "enabled": true,
+        "name": "Extract into downloads",
+        "icon": "material:drive_folder_upload",
+        "group": "path",
+        "extensions": "zip, 7z, rar, tar, gz, tgz, bz2, tbz, tbz2, xz, txz, zst, tzst, lz4, lzma, cab, arj, lzh, iso, cpio, wim, deb, rpm",
+        "target": "file",
+        "conditions": [],
+        "command": "cd ${downloads} && 7z x -o\"${4:r}\" -y ${path}",
+        "notify": true
+      },
+      {
+        "presetId": "archive.list",
+        "presetCommand": "F=$(mktemp)\n{ print -r -- ${path}; print; 7z l ${path}; } > \"$F\" 2>&1\n${terminal} less -R \"$F\"",
+        "enabled": true,
+        "name": "Show what is inside",
+        "icon": "material:list",
+        "group": "path",
+        "extensions": "zip, 7z, rar, tar, gz, tgz, bz2, tbz, tbz2, xz, txz, zst, tzst, lz4, lzma, cab, arj, lzh, iso, cpio, wim, deb, rpm",
+        "target": "file",
+        "conditions": [],
+        "command": "F=$(mktemp)\n{ print -r -- ${path}; print; 7z l ${path}; } > \"$F\" 2>&1\n${terminal} less -R \"$F\"",
+        "notify": false
+      },
+      {
+        "enabled": true,
+        "name": "youtube install",
+        "icon": "",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "includes",
+            "value": "youtube.com",
+            "caseSensitive": false
+          }
+        ],
+        "command": "yt-dlp ${clipboard}"
+      },
+      {
+        "presetId": "git.open",
+        "presetCommand": "U=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\nxdg-open \"$U\"",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(git@[^:]+:|ssh://git@)",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "Open the repository in the browser",
+        "icon": "material:open_in_new",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(git@[^:]+:|ssh://git@)",
+            "caseSensitive": false
+          }
+        ],
+        "command": "U=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\nxdg-open \"$U\"",
+        "notify": false
+      },
+      {
+        "presetId": "gl.clone",
+        "presetCommand": "cd ${downloads} && git clone ${clipboard}",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?gitlab\\.",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "Clone into downloads",
+        "icon": "material:download_for_offline",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?gitlab\\.",
+            "caseSensitive": false
+          }
+        ],
+        "command": "cd ${downloads} && git clone ${clipboard}",
+        "notify": true
+      },
+      {
+        "presetId": "gl.project",
+        "presetCommand": "pm create ${clipboard}",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?gitlab\\.",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "pm: create a project",
+        "icon": "material:create_new_folder",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?gitlab\\.",
+            "caseSensitive": false
+          }
+        ],
+        "command": "pm create ${clipboard}",
+        "notify": true
+      },
+      {
+        "presetId": "gl.fork",
+        "presetCommand": "set -e\nU=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\nHOST=${${U#https://}%%/*}\nGITLAB_HOST=$HOST glab repo fork \"$U\" --clone=false\nOWNER=$(GITLAB_HOST=$HOST glab api user | jq -r .username)\npm create \"https://$HOST/$OWNER/${U:t}\"",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?gitlab\\.",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "glab: fork, then create a project",
+        "icon": "material:fork_right",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?gitlab\\.",
+            "caseSensitive": false
+          }
+        ],
+        "command": "set -e\nU=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\nHOST=${${U#https://}%%/*}\nGITLAB_HOST=$HOST glab repo fork \"$U\" --clone=false\nOWNER=$(GITLAB_HOST=$HOST glab api user | jq -r .username)\npm create \"https://$HOST/$OWNER/${U:t}\"",
+        "notify": true
+      },
+      {
+        "presetId": "gl.releases",
+        "presetCommand": "U=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\nxdg-open \"$U/-/releases\"",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?gitlab\\.",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "Open the releases page",
+        "icon": "material:package_2",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^(https?://|ssh://|git@)([^/]*[.@])?gitlab\\.",
+            "caseSensitive": false
+          }
+        ],
+        "command": "U=${clipboard}\nif [[ $U == git@*:* || $U == ssh://git@* ]]; then U=${U#ssh://}; U=${U#*@}; U=${U/:/\\/}; U=\"https://$U\"; fi\nU=${U%/}; U=${U%.git}\nxdg-open \"$U/-/releases\"",
+        "notify": false
+      },
+      {
+        "presetId": "url.clean",
+        "presetCommand": "C=$(python3 -c 'import re,sys,urllib.parse as p;u=p.urlsplit(sys.argv[1]);j=re.compile(r\"^(utm_\\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|mc_cid|mc_eid|igsh|igshid|si|ref_src|ref_url|_hsenc|_hsmi|mkt_tok|yclid|twclid|ttclid|srsltid|_ga|_gl)$\",re.I);q=\"&\".join(x for x in u.query.split(\"&\") if x and not j.match(p.unquote_plus(x.split(\"=\",1)[0])));print(p.urlunsplit(u._replace(query=q)))' ${clipboard})\nprintf %s \"$C\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"Clean link copied\" \"$C\"",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "[?&](utm_\\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|mc_cid|mc_eid|igsh|igshid|si|ref_src|ref_url|_hsenc|_hsmi|mkt_tok|yclid|twclid|ttclid|srsltid|_ga|_gl)=",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "Remove tracking from the link (copies it)",
+        "icon": "material:link_off",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "[?&](utm_\\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|mc_cid|mc_eid|igsh|igshid|si|ref_src|ref_url|_hsenc|_hsmi|mkt_tok|yclid|twclid|ttclid|srsltid|_ga|_gl)=",
+            "caseSensitive": false
+          }
+        ],
+        "command": "C=$(python3 -c 'import re,sys,urllib.parse as p;u=p.urlsplit(sys.argv[1]);j=re.compile(r\"^(utm_\\w+|fbclid|gclid|dclid|gbraid|wbraid|msclkid|mc_cid|mc_eid|igsh|igshid|si|ref_src|ref_url|_hsenc|_hsmi|mkt_tok|yclid|twclid|ttclid|srsltid|_ga|_gl)$\",re.I);q=\"&\".join(x for x in u.query.split(\"&\") if x and not j.match(p.unquote_plus(x.split(\"=\",1)[0])));print(p.urlunsplit(u._replace(query=q)))' ${clipboard})\nprintf %s \"$C\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"Clean link copied\" \"$C\"",
+        "notify": false
+      },
+      {
+        "presetId": "url.mpv",
+        "presetCommand": "mpv ${clipboard}",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^https?://([^/?#]*\\.)?(youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|instagram\\.com|tiktok\\.com|vimeo\\.com|reddit\\.com|v\\.redd\\.it|twitch\\.tv|dailymotion\\.com|streamable\\.com|facebook\\.com|fb\\.watch|bsky\\.app|bilibili\\.com)([/:?#]|$)",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "mpv: play it",
+        "icon": "material:live_tv",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^https?://([^/?#]*\\.)?(youtube\\.com|youtu\\.be|x\\.com|twitter\\.com|instagram\\.com|tiktok\\.com|vimeo\\.com|reddit\\.com|v\\.redd\\.it|twitch\\.tv|dailymotion\\.com|streamable\\.com|facebook\\.com|fb\\.watch|bsky\\.app|bilibili\\.com)([/:?#]|$)",
+            "caseSensitive": false
+          }
+        ],
+        "command": "mpv ${clipboard}",
+        "notify": false
+      },
+      {
+        "presetId": "site.video",
+        "presetCommand": "cd ${downloads} && yt-dlp ${clipboard}",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^https?://([^/?#]*\\.)?(x\\.com|twitter\\.com|instagram\\.com|tiktok\\.com|vimeo\\.com|reddit\\.com|v\\.redd\\.it|twitch\\.tv|dailymotion\\.com|streamable\\.com|facebook\\.com|fb\\.watch|bsky\\.app|bilibili\\.com)([/:?#]|$)",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "yt-dlp: download video",
+        "icon": "material:smart_display",
+        "group": "url",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^https?://([^/?#]*\\.)?(x\\.com|twitter\\.com|instagram\\.com|tiktok\\.com|vimeo\\.com|reddit\\.com|v\\.redd\\.it|twitch\\.tv|dailymotion\\.com|streamable\\.com|facebook\\.com|fb\\.watch|bsky\\.app|bilibili\\.com)([/:?#]|$)",
+            "caseSensitive": false
+          }
+        ],
+        "command": "cd ${downloads} && yt-dlp ${clipboard}",
+        "notify": true
+      },
+      {
+        "presetId": "file.copyPath",
+        "presetCommand": "printf %s ${path} | \"${DMS_EXECUTABLE:-dms}\" cl copy",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "Copy the path as text",
+        "icon": "material:content_copy",
+        "group": "path",
+        "extensions": "",
+        "target": "any",
+        "conditions": [],
+        "command": "printf %s ${path} | \"${DMS_EXECUTABLE:-dms}\" cl copy",
+        "notify": false
+      },
+      {
+        "presetId": "file.sha256",
+        "presetCommand": "H=$(sha256sum ${path} | cut -d\" \" -f1)\nprintf %s \"$H\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"SHA-256 copied\" \"${basename}: $H\"",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "SHA-256 checksum (copies it)",
+        "icon": "material:fingerprint",
+        "group": "path",
+        "extensions": "",
+        "target": "file",
+        "conditions": [],
+        "command": "H=$(sha256sum ${path} | cut -d\" \" -f1)\nprintf %s \"$H\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\nnotify-send -a \"Clipboard Runner\" \"SHA-256 copied\" \"${basename}: $H\"",
+        "notify": false
+      },
+      {
+        "presetId": "video.small",
+        "presetCommand": "ffmpeg -y -i ${path} -vf \"scale=w=min(1280\\,iw):h=min(1280\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2\" -c:v libx264 -preset veryfast -crf 26 -c:a aac -b:a 128k -movflags +faststart \"${2:r}-small.mp4\"",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "ffmpeg: shrink for sharing (mp4)",
+        "icon": "material:compress",
+        "group": "path",
+        "extensions": "mp4, mkv, avi, mov, webm, flv, wmv, m4v, mpg, mpeg, ts",
+        "target": "any",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -vf \"scale=w=min(1280\\,iw):h=min(1280\\,ih):force_original_aspect_ratio=decrease:force_divisible_by=2\" -c:v libx264 -preset veryfast -crf 26 -c:a aac -b:a 128k -movflags +faststart \"${2:r}-small.mp4\"",
+        "notify": true
+      },
+      {
+        "presetId": "video.frame",
+        "presetCommand": "ffmpeg -y -i ${path} -vf thumbnail -frames:v 1 -update 1 \"${2:r}-frame.png\"",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "ffmpeg: save a still frame",
+        "icon": "material:photo",
+        "group": "path",
+        "extensions": "mp4, mkv, avi, mov, webm, flv, wmv, m4v, mpg, mpeg, ts",
+        "target": "any",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -vf thumbnail -frames:v 1 -update 1 \"${2:r}-frame.png\"",
+        "notify": true
+      },
+      {
+        "presetId": "video.mute",
+        "presetCommand": "ffmpeg -y -i ${path} -c copy -an \"${2:r}-silent.${3}\"",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "ffmpeg: remove the sound",
+        "icon": "material:volume_off",
+        "group": "path",
+        "extensions": "mp4, mkv, avi, mov, webm, flv, wmv, m4v, mpg, mpeg, ts",
+        "target": "any",
+        "conditions": [],
+        "command": "ffmpeg -y -i ${path} -c copy -an \"${2:r}-silent.${3}\"",
+        "notify": true
+      },
+      {
+        "presetId": "image.ocr",
+        "presetCommand": "T=$(tesseract ${path} - -l eng -c page_separator= 2>/dev/null)\nif [ -n \"${T//[[:space:]]/}\" ]; then\n    printf %s \"$T\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\n    notify-send -a \"Clipboard Runner\" \"Text copied\" \"${T[1,300]}\"\nelse\n    notify-send -a \"Clipboard Runner\" ${basename} \"No text found\"\nfi",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "tesseract: copy the text in it",
+        "icon": "material:document_scanner",
+        "group": "path",
+        "extensions": "png, jpg, jpeg, webp, gif, bmp, tiff, tif, avif, heic, heif",
+        "target": "any",
+        "conditions": [],
+        "command": "T=$(tesseract ${path} - -l eng -c page_separator= 2>/dev/null)\nif [ -n \"${T//[[:space:]]/}\" ]; then\n    printf %s \"$T\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\n    notify-send -a \"Clipboard Runner\" \"Text copied\" \"${T[1,300]}\"\nelse\n    notify-send -a \"Clipboard Runner\" ${basename} \"No text found\"\nfi",
+        "notify": false
+      },
+      {
+        "presetId": "image.small",
+        "presetCommand": "magick ${path} -auto-orient -resize \"1920x1920>\" -quality 85 \"${2:r}-small.${3}\"",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "magick: shrink for sharing",
+        "icon": "material:compress",
+        "group": "path",
+        "extensions": "png, jpg, jpeg, webp, bmp, tiff, tif, avif, heic, heif",
+        "target": "any",
+        "conditions": [],
+        "command": "magick ${path} -auto-orient -resize \"1920x1920>\" -quality 85 \"${2:r}-small.${3}\"",
+        "notify": true
+      },
+      {
+        "presetId": "image.strip",
+        "presetCommand": "magick ${path} -auto-orient -strip \"${2:r}-clean.${3}\"",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "magick: remove location and camera data",
+        "icon": "material:location_off",
+        "group": "path",
+        "extensions": "jpg, jpeg, png, webp, tiff, tif, avif, heic, heif",
+        "target": "any",
+        "conditions": [],
+        "command": "magick ${path} -auto-orient -strip \"${2:r}-clean.${3}\"",
+        "notify": true
+      },
+      {
+        "presetId": "pdf.small",
+        "presetCommand": "O=\"${2:r}-small.pdf\"\nif ! gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.5 -dPDFSETTINGS=/ebook -dNOPAUSE -dBATCH -dQUIET -sOutputFile=\"$O\" ${path}; then\n    notify-send -a \"Clipboard Runner\" -u critical ${basename} \"Ghostscript could not read it\"\nelif [ \"$(stat -c %s \"$O\")\" -lt \"$(stat -c %s ${path})\" ]; then\n    notify-send -a \"Clipboard Runner\" \"PDF shrunk\" \"${O:t}: $(du -h ${path} | cut -f1) → $(du -h \"$O\" | cut -f1)\"\nelse\n    rm -f \"$O\"\n    notify-send -a \"Clipboard Runner\" ${basename} \"Already as small as it gets -- nothing written\"\nfi",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "ghostscript: shrink the PDF",
+        "icon": "material:compress",
+        "group": "path",
+        "extensions": "pdf",
+        "target": "any",
+        "conditions": [],
+        "command": "O=\"${2:r}-small.pdf\"\nif ! gs -sDEVICE=pdfwrite -dCompatibilityLevel=1.5 -dPDFSETTINGS=/ebook -dNOPAUSE -dBATCH -dQUIET -sOutputFile=\"$O\" ${path}; then\n    notify-send -a \"Clipboard Runner\" -u critical ${basename} \"Ghostscript could not read it\"\nelif [ \"$(stat -c %s \"$O\")\" -lt \"$(stat -c %s ${path})\" ]; then\n    notify-send -a \"Clipboard Runner\" \"PDF shrunk\" \"${O:t}: $(du -h ${path} | cut -f1) → $(du -h \"$O\" | cut -f1)\"\nelse\n    rm -f \"$O\"\n    notify-send -a \"Clipboard Runner\" ${basename} \"Already as small as it gets -- nothing written\"\nfi",
+        "notify": false
+      },
+      {
+        "presetId": "text.translate",
+        "presetCommand": "R=$(printf %s ${clipboard} | timeout 30 trans -b :en 2>/dev/null)\nif [ -n \"$R\" ]; then\n    printf %s \"$R\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\n    notify-send -a \"Clipboard Runner\" \"Translation copied\" \"${R[1,300]}\"\nelse\n    notify-send -a \"Clipboard Runner\" \"Translation failed\" \"translate-shell gave nothing back -- offline?\"\nfi",
+        "presetConditions": [],
+        "enabled": true,
+        "name": "Translate to English (copies it)",
+        "icon": "material:translate",
+        "group": "text",
+        "extensions": "",
+        "target": "any",
+        "conditions": [],
+        "command": "R=$(printf %s ${clipboard} | timeout 30 trans -b :en 2>/dev/null)\nif [ -n \"$R\" ]; then\n    printf %s \"$R\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\n    notify-send -a \"Clipboard Runner\" \"Translation copied\" \"${R[1,300]}\"\nelse\n    notify-send -a \"Clipboard Runner\" \"Translation failed\" \"translate-shell gave nothing back -- offline?\"\nfi",
+        "notify": false
+      },
+      {
+        "presetId": "text.json",
+        "presetCommand": "R=$(printf %s ${clipboard} | jq . 2>&1)\nif [ $? -eq 0 ]; then\n    printf %s \"$R\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\n    notify-send -a \"Clipboard Runner\" \"Formatted JSON copied\" \"${#${(f)R}} lines\"\nelse\n    notify-send -a \"Clipboard Runner\" \"Not valid JSON\" \"$R\"\nfi",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^\\s*[\\[{]",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "Format JSON (copies it)",
+        "icon": "material:data_object",
+        "group": "text",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^\\s*[\\[{]",
+            "caseSensitive": false
+          }
+        ],
+        "command": "R=$(printf %s ${clipboard} | jq . 2>&1)\nif [ $? -eq 0 ]; then\n    printf %s \"$R\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\n    notify-send -a \"Clipboard Runner\" \"Formatted JSON copied\" \"${#${(f)R}} lines\"\nelse\n    notify-send -a \"Clipboard Runner\" \"Not valid JSON\" \"$R\"\nfi",
+        "notify": false
+      },
+      {
+        "presetId": "text.calc",
+        "presetCommand": "R=$(timeout 3 python3 -c 'import re,sys;e=sys.argv[1].replace(\"^\",\"**\");re.fullmatch(r\"[\\d\\s.+\\-*/%()]+\",e) or sys.exit(1);v=eval(e,{\"__builtins__\":{}});print(int(v) if isinstance(v,float) and v.is_integer() else round(v,10))' ${clipboard} 2>/dev/null)\nif [ -n \"$R\" ]; then\n    printf %s \"$R\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\n    notify-send -a \"Clipboard Runner\" \"= $R (copied)\" ${clipboard}\nelse\n    notify-send -a \"Clipboard Runner\" \"Could not calculate\" ${clipboard}\nfi",
+        "presetConditions": [
+          {
+            "op": "regex",
+            "value": "^[\\d\\s.+\\-*/%()^]*\\d\\s*[+\\-*/%^]\\s*[\\d(.][\\d\\s.+\\-*/%()^]*$",
+            "caseSensitive": false
+          }
+        ],
+        "enabled": true,
+        "name": "Calculate (copies the result)",
+        "icon": "material:calculate",
+        "group": "text",
+        "extensions": "",
+        "target": "any",
+        "conditions": [
+          {
+            "op": "regex",
+            "value": "^[\\d\\s.+\\-*/%()^]*\\d\\s*[+\\-*/%^]\\s*[\\d(.][\\d\\s.+\\-*/%()^]*$",
+            "caseSensitive": false
+          }
+        ],
+        "command": "R=$(timeout 3 python3 -c 'import re,sys;e=sys.argv[1].replace(\"^\",\"**\");re.fullmatch(r\"[\\d\\s.+\\-*/%()]+\",e) or sys.exit(1);v=eval(e,{\"__builtins__\":{}});print(int(v) if isinstance(v,float) and v.is_integer() else round(v,10))' ${clipboard} 2>/dev/null)\nif [ -n \"$R\" ]; then\n    printf %s \"$R\" | \"${DMS_EXECUTABLE:-dms}\" cl copy\n    notify-send -a \"Clipboard Runner\" \"= $R (copied)\" ${clipboard}\nelse\n    notify-send -a \"Clipboard Runner\" \"Could not calculate\" ${clipboard}\nfi",
+        "notify": false
+      }
+    ],
+    "trigger": "cl",
+    "seeded": true,
+    "seededIds": [
+      "url.open",
+      "url.download",
+      "url.nvim",
+      "yt.video",
+      "yt.audio",
+      "yt.sm",
+      "yt.smplay",
+      "dz.sm",
+      "dz.smplay",
+      "magnet.aria2",
+      "gh.clone",
+      "gh.project",
+      "gh.fork",
+      "gh.releases",
+      "color.tohex",
+      "color.torgb",
+      "color.tohsl",
+      "color.swatch",
+      "file.open",
+      "file.reveal",
+      "file.nvim",
+      "file.scan",
+      "audio.mp3",
+      "audio.flac",
+      "audio.opus",
+      "audio.wav",
+      "video.mp4",
+      "video.mkv",
+      "video.webm",
+      "video.gif",
+      "video.audio",
+      "image.png",
+      "image.jpg",
+      "image.webp",
+      "image.avif",
+      "image.pdf",
+      "doc.pdf",
+      "apk.framework",
+      "apk.install",
+      "appimage.install",
+      "appimage.run",
+      "text.nvim",
+      "text.search",
+      "text.save",
+      "dir.zip",
+      "dir.7z",
+      "dir.targz",
+      "dir.terminal",
+      "archive.extract",
+      "archive.extractDownloads",
+      "archive.list",
+      "git.open",
+      "gl.clone",
+      "gl.project",
+      "gl.fork",
+      "gl.releases",
+      "url.clean",
+      "url.mpv",
+      "site.video",
+      "file.copyPath",
+      "file.sha256",
+      "video.small",
+      "video.frame",
+      "video.mute",
+      "image.ocr",
+      "image.small",
+      "image.strip",
+      "pdf.small",
+      "text.translate",
+      "text.json",
+      "text.calc"
+    ],
+    "seedVersion": 6
+  },
+  "sshManager": {
+    "enabled": true
+  },
+  "notificationLine": {
+    "enabled": true,
+    "_savedScreens": [
+      "all"
+    ],
+    "_savedFocusedMonitor": false,
+    "marginV": 6,
+    "fontSize": 15,
+    "backgroundOpacity": 77,
+    "marginH": 6,
+    "maxLines": 12,
+    "widthPercent": 50,
+    "expandedMaxLines": 15,
+    "lineSpacing": 6
+  },
+  "dankKDEConnect": {
+    "enabled": false
+  },
+  "wallpaperSearch": {
+    "enabled": true
+  },
+  "fileActions": {
+    "enabled": true,
+    "activeIntervalMs": 200,
+    "idleIntervalMs": 1000
+  },
+  "mountManager": {
+    "enabled": true
+  },
+  "processRunner": {
+    "enabled": true
+  },
+  "processWidget": {
+    "enabled": true,
+    "showBar": true
+  },
+  "hostStatus": {
+    "enabled": true
+  },
+  "downloadsRunner": {
+    "enabled": true
+  },
+  "speedTest": {
+    "enabled": true
+  },
+  "phoneStatus": {
+    "enabled": true
+  },
+  "matrixBar": {
+    "enabled": true
+  },
+  "callRunner": {
+    "enabled": true
+  },
+  "quickNotes": {
+    "enabled": true
+  }
+}

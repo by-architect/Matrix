@@ -1,0 +1,1430 @@
+# Modules
+
+<details>
+<summary><h2>Services</h2></summary>
+
+<details>
+<summary><h3>agent-host</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>agent-tools</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>anythingllm</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>assistant</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>audio-share</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>boot-watch</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>deemix</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>dpi-proxy</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>drive-automount</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>drive-owner</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>drive-recover</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>fct-watch</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>focalboard</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>freshrss</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>git-sync</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>inotify</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>karakeep</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>kdeconnect</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>log-reporter</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>mailserver</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>matrix</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>metabase</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>mpd</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>mpd-mpris</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>n8n</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>netdata</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>nextcloud</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>nocodb</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ntfy</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ollama</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>openshell</h3></summary>
+
+#### Independent sandboxes at startup
+
+Set `services.openshell.shells` in `hosts/<machine>/default.nix`. NixOS starts each entry after that machine's OpenShell gateway is ready. The list starts empty and works independently of `pm shell` and T3. A name alone gives you `/bin/sh` and the basic commands in GNU coreutils, including `ls`, `pwd` and `cat`.
+
+```nix
+services.openshell.shells = [
+  { name = "scratch"; }
+  {
+    name = "notes";
+    packages = [ pkgs.ripgrep ];
+    environment.NOTES = "/sandbox/notes";
+    paths = [
+      { source = "~/Notes"; target = "/sandbox/notes"; }
+      { source = "~/Drafts"; target = "/sandbox/drafts"; readOnly = false; }
+    ];
+  }
+];
+```
+
+Use `matrix shell` on the machine that owns the sandbox. It selects the local gateway even when the default OpenShell gateway lives elsewhere. Change settings in Nix and rebuild the host to apply them.
+
+| Command | Result |
+| --- | --- |
+| `matrix shell --pick` | Choose a local shell with fzf. Plain `matrix shell` also opens the picker in a terminal and lists shells when input is piped. |
+| `matrix shell list` or `matrix shell status notes` | Check the state of all configured shells or one shell. |
+| `matrix shell notes` or `matrix shell open notes` | Start the shell if stopped and open a new terminal inside it. |
+| `pm shell notes ls /sandbox/notes` | Run one command from any host folder. The form `matrix shell notes ls /sandbox/notes` also works. |
+| `matrix shell --pick pwd` | Choose a local shell and run a command in it. |
+| `matrix shell config notes` | Read the applied Nix settings, including any automatic settings. |
+| `matrix shell package list notes` | Show the extra packages. Use `path`, `env` or `provider` in place of `package` to see those settings. |
+| `matrix shell stop notes` or `matrix shell start notes` | Stop or start the existing sandbox. It starts again at boot. |
+
+| Setting | What to supply |
+| --- | --- |
+| `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
+| `packages` | Extra Nix packages for this sandbox only. |
+| `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
+| `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. OpenShell supplies basic session variables such as `HOME` and `USER`. |
+| `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
+| `providers` | Additional OpenShell credential providers to attach by name. |
+| `network` | Set to `true` to allow the host proxy at `host.openshell.internal:3129`. This allows access to private services too. Configure clients explicitly, for example with `curl --proxy http://host.openshell.internal:3129`. |
+
+Extra packages, host shares, environment settings and providers all start empty. Proxy access starts off. Use real paths without symbolic links. For a single file, the service creates a hard link under `services.openshell.dataPath`, so the file must be on the same filesystem. Sharing a folder works across filesystems.
+
+**Keep important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards its private files. Removing an entry stops the managed sandbox. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
+
+#### Settings and sign-ins from packages
+
+Adding a supported program to `packages` enables its settings in that shell. Explicit `environment` values take precedence. The gateway gets sign-in keys from the vault and supplies a stand-in to the program. Keep tokens out of Nix and out of `environment`.
+
+| Package | What the shell gets |
+| --- | --- |
+| `pkgs.neovim`, `pkgs.vim` | Portable editing options and shortcuts without plugin downloads. The first available editor among `nvim`, `vim` and `nano` sets `EDITOR` and `VISUAL`. |
+| `pkgs.tmux` | The host's shared terminal settings and keys when configured. |
+| `pkgs.git` | Git identity, default branch and submodule preferences, plus the delta pager if installed. Host signing keys and credential helpers stay outside. |
+| `pkgs.gh`, `pkgs.glab` | Each tool gets the permissions of its account token, including writes, even with `network = false`. GitLab also gets the host selection and display preferences. |
+| `config.services.openshell.claudePackage`, `pkgs.codex` | The matching model provider and local relay settings. Selecting `pkgs.codex` installs `services.openshell.codexPackage` so the binary understands the shared shortcuts and model. |
+| `pkgs.notmuch` | With `environment.MAILDIR` set to a mail folder inside the shell, Notmuch keeps a private index and refreshes it before searches, counts, address lookups and message display. |
+
+#### Reviewing issues and mail on nebuchadnezzar
+
+The `project-manager` shell has Git, GitHub, GitLab, Codex and a `matrix synapse` command for the Postmoogle mailbox rooms. **It can read all of `~/Projects` at `/sandbox/Projects`, including each project's `secrets/` folder.** The share is read-only and the general network proxy stays off.
+
+Use `pm shell project-manager` from anywhere on the laptop to open a terminal, or add the command and its arguments. Inside the shell, run the command directly, for example `matrix synapse rooms`.
+
+```sh
+pm shell project-manager codex
+pm shell project-manager gh issue list --repo OWNER/REPO
+pm shell project-manager glab issue list --repo GROUP/PROJECT
+pm shell project-manager matrix synapse rooms
+pm shell project-manager matrix synapse messages --unread
+pm shell project-manager matrix synapse messages --room you@example.com --limit 10
+pm shell project-manager matrix synapse search "release date"
+pm shell project-manager matrix synapse show m:abc234
+pm shell project-manager matrix synapse thread m:abc234
+```
+
+Use a mailbox address from `rooms` and a message reference from `messages` or `search`. Reading leaves the read markers alone. The timeline includes your own replies. `thread` shows the original message and the latest 20 replies by default. Add `--limit 100` to see more.
+
+**Any program in this shell can send real email.** The following commands send immediately through the selected mailbox or reply in the original thread. Use `--body -` to read text from standard input.
+
+```sh
+pm shell project-manager matrix synapse send --from you@example.com --to them@example.org --subject "Release" --body "The build is ready."
+pm shell project-manager matrix synapse reply m:abc234 --body "Thanks for confirming."
+```
+
+Apply mjolnir's configuration first, then nebuchadnezzar's. The laptop's `matrix-synapse-mail` service forwards a private socket over SSH to mjolnir's chat service. The login stays on mjolnir. Only the configured Postmoogle mailboxes are available through the socket. The shell starts offline and mail works once both machines are connected.
+
+</details>
+
+<details>
+<summary><h3>oracle</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>password-watch</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>project-manager</h3></summary>
+
+#### OpenShell projects on nebuchadnezzar and mjolnir
+
+**Each machine has one shell and one T3 environment per project.** Run `pm shell` in `~/Projects/Kaizen` or any folder below it. Both `Kaizen/branches/debug2/src` and `Kaizen/assets` open the same `kaizen` sandbox. The terminal keeps your current directory. T3 opens `/sandbox/Projects/Kaizen`. Running `pm shell` in `~/Projects` itself or outside a project exits with a message.
+
+Use `pm shell --pick` to choose a machine and a project explicitly. Use `matrix shell --pick` for independent shells declared in Nix on this machine. The laptop uses `~/Projects` and mjolnir uses `~/Storage/Projects`. The launcher lists the real, visible directories directly below that machine's projects folder. Selecting the other machine runs the launcher there over SSH.
+
+On **mjolnir's shared T3 web page**, open **Project shells**. Filter by machine or project name. **Running** shows active project sandboxes and their live tmux session names. **Create** starts a new shell for that project. **Start** reopens a stopped one. **Reconnect** renews that browser's connection if it was lost. A machine that cannot be reached is reported separately.
+
+Use **the same private web page on desktop and phone**. Sign in once in each browser with a fresh full-access link from the Matrix vault's `matrix-key-t3code_pairing` entry. Each link works once. Run `matrix vault create-key t3` if you need another. A trusted browser with full access to this page can open **every listed project on both machines**, including its secrets and authorized Android devices.
+
+Run `pm shell`, `pm shell claude` or `pm shell codex` in a folder on either machine. A visible shared page checks for new shells every 15 seconds and also checks when you return to the tab. It uses T3's pairing command and the existing private connections between machines. Each browser saves its own connection. You don't need a per-project key, a T3 Connect account or an external relay. Failed pairings retry automatically, with up to five minutes between attempts. Stopped shells stay stopped until you start them.
+
+Under **Project shells**, **T3 OK** means mjolnir reached the same T3 environment that the project machine found inside the shell. **GitHub** and **GitLab** show whether the shell can read the signed-in account. **Android** shows whether the machine has an authorized device ready. **No device** is normal with no phone attached. The checks return status without account details or device numbers.
+
+Checks run in the background even when the page is closed, about every five minutes when healthy and again after a minute on failure. If the service that connects a running shell to the private network stops, the next check restarts that service. If an older shell shows **Ready** with a **Start** button, choose **Start** once to register it with T3 while keeping it running.
+
+`pm shell` and its agent commands run directly in the current terminal. Your host tmux session keeps its shortcuts and controls the pane. In T3, start a thread with **Current checkout** for a separate terminal in the same sandbox. T3 shares project files and history but cannot take over a command running in the host pane. If you started tmux yourself inside the sandbox, use `tmux attach -t <name>` in T3 to join that session. Two folders can use the same Git branch independently. No checkout is converted to a worktree.
+
+The sidebar shows threads. To find a project with no threads, open **Filter threads by project** next to Search. Pin a project there to keep it visible.
+
+**Before moving from branch shells, finish work in the old terminals.** Run `pm shell stop` once in each affected project on its host. This stops the project and its old branch shells that still have branch directories, including their T3 connections. Run `pm shell` to open the shared project shell. Existing project history and its T3 port stay in use. Old branch histories remain in separate volumes. The launcher leaves any previously paired environments in your browser alone.
+
+#### Project settings
+
+Run `pm shell config` in the host pane to see the project's network settings, packages, host shares, permissions and environment variables. Entries marked **required** support the shell and T3. To change another project, add `--host mjolnir --project Kaizen` to a settings command. The settings stay on the selected machine.
+
+**Changes apply on the next clean start.** Running processes keep their current access. After changing a setting, finish your work and run `pm shell stop` followed by `pm shell` once for the project. The launcher refuses new connections to a shell with outdated access settings. You can use `package`, `path` and `env` directly under `pm shell` or under `pm shell config`.
+
+| Command | Result |
+| --- | --- |
+| `pm shell list` | Show each local project once, including projects with no sandbox yet |
+| `pm shell list --host mjolnir` | Show mjolnir's projects and sandbox status |
+| `pm shell` | Use this project's shell from the current folder |
+| `pm shell claude` or `pm shell codex` | Start an agent in that sandbox |
+| `pm shell codex --host nebuchadnezzar MatrixProject/branches/debug` | Use the named checkout on the laptop |
+| `pm shell config` | Show defaults and changes for this project |
+| `pm shell config network off` | Keep Claude and Codex model access while blocking other outbound access, including GitHub, GitLab and Android devices |
+| `pm shell config network on` | Restore the host's internet proxy and tool sign-ins |
+| `pm shell config adb off` | Disable the direct Android device connection independently of the web proxy |
+| `pm shell config adb on` | Enable the direct connection when networking is on |
+| `pm shell package list` | Show required, default, added and removed packages |
+| `pm shell package add nixfmt nixd` | Add the Nix formatter and language server |
+| `pm shell package remove firefox nixd` | Remove a default package and an extra package |
+| `pm shell package reset firefox` | Restore the default package |
+| `pm shell path list` | Show default and custom shares, their shell locations and permissions |
+| `pm shell path a-w ~/Projects/Kaizen` | Make Kaizen read-only in its own shell |
+| `pm shell path reset ~/Projects/Kaizen` | Restore the default read and write access |
+| `pm shell path remove ~/Opt/Android/Sdk` | Remove the default Android SDK mount |
+| `pm shell path add a+rx ~/.mozbuild` | Read the Mozilla tools and run existing executables |
+| `pm shell path a+w ~/.mozbuild` | Also allow changes to those host files |
+| `pm shell path a-w ~/.mozbuild` | Drop write access while keeping read and execute access |
+| `pm shell path add a+r ~/notes.txt /sandbox/notes.txt` | Share one read-only file |
+| `pm shell path add a+rw /dev/shm` | Enable private shared memory for build workers |
+| `pm shell path remove ~/.mozbuild` | Remove a share |
+| `pm shell env set JAVA_HOME=/sandbox/jdk` | Set or replace a non-secret environment variable |
+| `pm shell env add LANG` | Copy the current value from the selected machine |
+| `pm shell env list` | Show default values and project changes |
+| `pm shell env remove JAVA_HOME` | Leave this variable unset, even if it has a default |
+| `pm shell env reset JAVA_HOME` | Restore the default for this variable |
+| `pm shell add --pick` | Manually pair a project in the browser if needed |
+| `pm shell pair --pick` | Choose a project and get a one-time link for **Add environment** in T3 |
+| `pm shell t3 --pick` | Start or reopen a paired T3 environment and print its web address |
+| `pm shell stop` | Stop this sandbox and its T3 connection while keeping its files and history |
+
+OpenShell allows 19 characters, so the launcher shortens long project names and adds a number if a name is taken. After a settings change, the replacement sandbox uses the same project data and T3 port. Leave the previous sandbox stopped because both use the same data. Network rules approved separately belong to the old sandbox.
+
+**By default each agent can read and change the entire selected project**, including sibling branches, assets, builds, scripts and secrets. Changes are live. Removing the project share leaves a private project directory inside the sandbox. The private data volume still holds the project's Claude, Codex and T3 history. The launcher copies the machine's global Claude instructions, Codex's own `AGENTS.md` when present and the three project script reference files from Common.
+
+Project shells and their T3 terminals include `pm`, `pmc`, Git, Git LFS, GitHub and GitLab tools, adb, Java, Gradle, Kotlin, Flutter, F-Droid, Node.js, Python with project script libraries, C/C++, Go, Rust and media tools. The selected machine's Android SDK at `~/Opt/Android/Sdk` is mounted read-only when present. Gradle keeps its cache with the sandbox's data.
+
+Extras come from the pinned Nix package collection. The host builds the selected tools into an image through `pmc limited` before saving a custom selection. Removing a package removes its commands from the image's program list. Other packages may still need it as a dependency. Use the network and path settings to control access. The host's Nix daemon and private store remain outside the sandbox.
+
+For a Mozilla Android checkout, you can use the following example if the selected machine has these versions installed. Write access lets shell tools change the host's Mozilla tools and caches.
+
+```sh
+pm shell path add a+rwx ~/.mozbuild
+pm shell path add a+rw /dev/shm
+pm shell env set JAVA_HOME=/sandbox/.mozbuild/jdk/jdk-17.0.20.1+1
+pm shell env set ANDROID_HOME=/sandbox/.mozbuild/android-sdk-linux ANDROID_SDK_ROOT=/sandbox/.mozbuild/android-sdk-linux
+```
+
+Use `a+` to add permissions, `a-` to remove them or `a=` to replace them. Shares always include read access. The `x` flag allows direct execution of host executables. An interpreter can still read a shared script. The launcher leaves host permissions unchanged. A single-file share uses a hard link on the same filesystem as your home directory. If your editor replaces the file, reopen the stopped sandbox to refresh the link. Share a folder for tools that replace files as they save.
+
+Paths under the owner's home map to the same location under `/sandbox`. Other sources default to `/sandbox/shared/<name>`. Give a different target as the last argument if needed. Quote remote paths so the selected machine expands them, for example `pm shell path add a+rx '~/.mozbuild' --host mjolnir --project Kaizen`. The special `/dev/shm` entry uses the sandbox's own memory. The host's systemd user session and desktop sockets stay private.
+
+Use `pm shell env set 'PATH=$HOME/bin:$PATH'` to extend the shell's command search path. The launcher stores values on the owning machine and passes them to OpenShell as visible command arguments. Use providers for passwords and tokens.
+
+**Copy and paste in Codex** on a Wayland desktop works through the host terminal. In `pm shell codex`, press **Ctrl+V** to paste text, attach an image or paste copied files. Press **Alt+V** if you started Codex manually inside `pm shell`. Confirm a file list with **Y**. Files go to unique paths in the selected sandbox's `/tmp`. Codex attaches pasted image paths and receives other files as paths. The launcher reads the clipboard only on the paste shortcut. **Alt+Y** or `/copy` copies the latest response with the default key bindings. To copy just part of the terminal, hold **Shift** while selecting text in Ghostty and press **Ctrl+Shift+C**.
+
+Opening a shell refreshes the Matrix tmux colors, status bar, history, pane and window shortcuts, mouse and editing settings. Host plugins, desktop session restore and host project helpers stay on the host. Codex picks up the selected machine's model, reasoning effort, keyboard shortcuts, Vim mode, fullscreen and notification preferences when it starts. The sandbox keeps its own sign-in setup, permissions and trusted projects. Older images use Neovim if Vim is missing.
+
+**Networking is on by default.** Project shells, the shared T3 server and the default OpenShell image have unrestricted outbound access through the owning machine's proxy. This includes private services and the host's own local services. Tools can send project files and secrets to any destination. The proxy listens only on `127.0.0.1:3129` on each host. Only the connection to this proxy uses OpenShell's uninspected relay. Websites still present their certificates to the client.
+
+With `pm shell config network off`, the project starts without the proxy rule, GitHub and GitLab sign-ins or the Android device connection. Claude and Codex keep their separate model connections. T3 still connects to the project and shows disabled checks as **off**. The shared T3 server and other projects keep their settings. Removing individual proxy variables alone leaves the proxy reachable.
+
+Shells set the standard web proxy variables for HTTP and HTTPS. For other TCP clients, select SOCKS5 with remote name lookup at `socks5h://host.openshell.internal:3129`. There is no list of approved sites. Programs that ignore proxies still use OpenShell's normal rules for direct connections. The proxy does not provide direct UDP or ping. Check a connection with `curl -fsSL https://product-details.mozilla.org/1.0/firefox_versions.json`. On the host, `systemctl --user status matrix-openshell-network` shows whether the proxy is running.
+
+In new project shells, Java downloads go through a relay at `127.0.0.1:3129` inside the shell. It passes traffic to the same host proxy and uses at most 64 of OpenShell's 96 connections. It releases the connection to the host when the server closes, even if Gradle keeps its end open. This leaves room for other tools during builds.
+
+Git uses the Matrix author and branch defaults. The terminal also shares Neovim and GitLab preferences. With networking on, Codex and Claude can run the installed tools and use the host proxy. OpenShell signs `gh` and `glab` in through the owning machine's vault. **Both tools can do everything their tokens allow**, including posting comments, updating GitHub Projects and deleting data. Any process in the project shell can invoke these tools.
+
+OpenShell supplies each credential only to the configured program at its service's HTTPS address. Additional tools that need credentials require a matching `services.openshell.projectCredentials` entry for the program, vault item, header, variable and destination. Adding a package alone grants no vault access.
+
+Opening an existing project from the host or using **Start**, **Connect** or **Reconnect** in T3 attaches any missing tool providers without stopping the sandbox. OpenShell gives the new settings to fresh sessions. If an older Codex session reports that GitHub is logged out, run `pm shell codex` from the same folder on the **host**. For an older T3 server that started before the providers were attached, finish your work before running `pm shell stop` and `pm shell t3` on the host.
+
+Check GitHub from a fresh project shell with `gh api user --jq .login`. A regular `curl` request to the same site uses the network proxy without the vault token. No manual `gh auth login` is needed.
+
+If reads work but writes return `policy_denied`, apply the updated NixOS configuration on the machine that owns the project shell. OpenShell refreshes the rules even when the vault key stays the same. The following commands test POST requests and GraphQL mutations by rendering Markdown and asking GitHub for a type name. They leave issues and projects unchanged.
+
+```sh
+gh api /markdown -f text=check
+gh api graphql -f query='mutation Check { __typename }'
+glab api -X POST markdown -f text=check
+```
+
+Run `adb devices` inside the shell to see the phones attached to the **selected machine**. Choosing mjolnir from the laptop uses mjolnir's phones. The launcher starts that machine's local ADB server and lets the packaged and Android SDK copies of `adb` reach it through OpenShell. **Project agents can install apps, debug and control every device authorized on that server.** Approve a new phone's USB debugging prompt on the phone. No ADB key or USB device is mounted in the sandbox.
+
+`pm shell codex` runs the packaged Codex directly. The shared background server runs a copy from writable storage that OpenShell can block. If an older session keeps reconnecting, exit Codex and run `codex --no-daemon` inside the project shell.
+
+Use `pmc` in the **host pane** for builds so the machine can manage build memory. Use that pane for tasks that need host logins or direct USB access.
+
+`pm create`, `pm clone` and `pm new <name>` open a tmux session with the editor and a split main window. `pm new branch <name>` opens a new window. Branch creation keeps the existing push to the project's remote. **Alt+G** creates a branch and **Alt+U** opens an existing one. Claude runs in OpenShell on the left and the host shell is on the right.
+
+Automatic discovery runs on the shared web page. For a standalone T3 app, use `pm shell pair` and paste the link into **Add environment** within ten minutes. Opening the direct link by itself takes you to that project's own T3 page. A copy goes into the project's `secrets/` folder. T3 shows the machine and project together. If the sandbox itself stopped during a reboot, use **Start** or `pm shell t3` to reopen it. The laptop uses mjolnir for model requests, so both machines must be online for those requests.
+
+</details>
+
+<details>
+<summary><h3>rsshub</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>security-manager</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>simplelogin</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>sms-bridge</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>snapcast</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ssh-link</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>stemdeck</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>storage-manager</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>storage-watch</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>superproductivity</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>synapse</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>sync-backup-manager</h3></summary>
+
+Logos follows Android’s Data Saver switch. When it is on, file sync pauses even on Wi-Fi. Nebuchadnezzar follows the same switch while connected to the **Logos** hotspot. The Wi-Fi name must match `matrix.machine.sync.hotspotHost` ignoring case. Other metered networks keep their own rules.
+
+With Data Saver off, Logos allows mobile sync up to **1 GiB**. The same limit applies on its hotspot. Change `matrix.machine.sync.maxMobileSyncBytes` in `hosts/logos/default.nix` to set a different limit in bytes, or use `null` to remove it. Rebuild Logos, Nebuchadnezzar and Mjolnir after changing these settings.
+
+- Scheduled copies skip individual files over the limit and leave them at the source. If the remaining changes together exceed the limit, the whole run waits. Unchanged files do not count.
+- A running copy checks again every five seconds. If Data Saver turns on or the connection gains a stricter limit, the copy stops and the next scheduled run checks again.
+- If the phone cannot confirm Data Saver is off, the affected sync waits. Scheduled Git and calendar syncs on the laptop also check Data Saver before starting.
+
+</details>
+
+<details>
+<summary><h3>syncthing</h3></summary>
+
+Syncthing follows the same Data Saver and size settings as scheduled file copies. Every five seconds it adds up the pending uploads and downloads for each folder. A folder over the limit waits for an unrestricted connection while smaller folders continue. Syncthing can start moving newly announced changes between checks, so actual data use can exceed the estimate.
+
+</details>
+
+<details>
+<summary><h3>taiga</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>tailnet-routes</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>tmux-activity</h3></summary>
+
+The dots spin while Codex or Claude is working, including in OpenShell. A split window shows the dots if either pane has a working assistant. Codex keeps its usual white completion alert.
+
+The rotating circle marks a foreground command on the host. Leaving a shell, editor, or assistant open keeps the tab quiet. Press **Alt+0** to reload the settings in a running tmux server.
+
+</details>
+
+<details>
+<summary><h3>tmux-branch-open</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>tmux-script-run</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>tmux-server</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>vaultwarden</h3></summary>
+
+The server scripts in `~/Projects/MatrixProject/scripts/` read the following items from the local Matrix vault copy.
+
+| Vault item | What it supplies |
+| --- | --- |
+| `matrix-vaultwarden-admin` | `domain` and `hash` for the server. The admin token stays in the project’s `secrets/vaultwarden-admin-token.txt`. |
+| `matrix-vaultwarden-users` | Vaultwarden account logins. The selected backup source can also supply its Bitwarden client ID and secret in `id` and `key`. |
+| `matrix-simplelogin-users` | SimpleLogin account logins. Only a server with SimpleLogin enabled uses this list. |
+| `matrix-simplelogin-settings` | The SimpleLogin domain. |
+| `matrix-vaultwarden-bitwarden` | The backup destination login, including the Bitwarden website, email, password, `id` and `key`. |
+
+For each account, give its login the exact list name and use its email as the username. Matrix groups multiple logins with the same name. A note with a hidden `users` field containing a JSON object mapping email addresses to passwords also works. Choose one format per list. Missing lists skip account creation. Duplicate email addresses stop it.
+
+Run `setup-server-vaultwarden.sh` to update the domain or rotate the admin token. Rebuild the server after a change. Run `setup-server-vaultwarden-bitwarden.sh` to configure the scheduled copy. A local recovery copy of new destination credentials goes in the project’s `secrets/vaultwarden-bitwarden.txt`.
+
+</details>
+
+<details>
+<summary><h3>vdirsyncer-sync</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>voice</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>wazuh</h3></summary>
+
+</details>
+
+</details>
+
+<details>
+<summary><h2>Apps</h2></summary>
+
+<details>
+<summary><h3>abb-akilli-kent</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>acode</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>adaway</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>addy-io</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>aftership</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ai-editor</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>altos-adventure</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>amaze</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ambio</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>anythingllm</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>app-manager</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>audire</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>aurora-store</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>aves-libre</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>bitwarden</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>breezy-weather</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>bundle</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>calendula</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>candy-browser</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>canva</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>chatlaunch</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>chess-com</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>chrome</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>claude</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>clint-browser</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>contacts</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>davx5</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>deemix</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>deezer</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>dejavu</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>desktop</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>device-info</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>dialer</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>dicio-debug</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>discord</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>disky</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>display-manager</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>docker</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>earlyoom</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ecommerce-demo</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>e-devlet</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>element-classic</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>element-x</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>emergency-call</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>e-nabiz</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>espressolab</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>etar</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>etchdroid</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ezan-vakti</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>fct</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>f-droid</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>fennec</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ffshare</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>filester</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>firefox</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>firefox-focus</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>frequent-habits</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>game-space</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>gboard</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>geminiassist</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>getir</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ghostty</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>git</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>github</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>glab</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>google-translate</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>haber-kupu</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>hadith</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>halkbank</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>haven</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>hepsiburada</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>home-workout</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>image-toolbox</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>izzyondroid</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>jetbrains</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>jtx-board</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>kde-connect</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>kdeconnect</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>kentkart</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>khal</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>kotatsu</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>kvaesitso</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>kvaesitso-debug</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>letgo</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>librera</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>librespeed</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>libretorrent</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>lmms</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>localsend</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ma-contacts</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>magic-tiles</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>magisk</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>memories</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>messaging</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>metiq</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>mhrs</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>miracast</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>moovit</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>mpd</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>native-alpha</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>neo-backup</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>neo-store</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>network</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>newpipe</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>nextcloud</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ntfy</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>nvim</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>nx-vault</h3></summary>
+
+Run `matrix vault pull` before using a server script or a manual build. The rebuild commands do this automatically. On a machine without the Matrix command, use `nx-vault pull`. Use `matrix vault status` to check the local copy without displaying passwords.
+
+#### Import private settings before the first rebuild
+
+Run `~/Projects/MatrixProject/scripts/setup-vault-private.sh` from the updated branch on the machine signed in to Vaultwarden. The script reads `~/Projects/MatrixProject/secrets/vault-private/settings.json` with owner-only permissions. Keep this file and the recovery archive outside the repository.
+
+Press Enter for a local preview. Answer **yes** to import the three notes into the **Matrix** folder. The importer checks all three names on the primary Vaultwarden before writing. It skips matching notes and stops on duplicates or differences. After an interruption, run the script again to create only the remaining notes. It verifies all three notes before refreshing the local vault copy.
+
+| Note | Contents of the hidden `settings` field |
+| --- | --- |
+| `matrix-system-accounts` | Selectors for existing mail, cloud, Git, phone and Nextcloud logins, account aliases and older item names |
+| `matrix-system-services` | Repository addresses, watched projects, feeds, calendars, room identifiers and storage locations |
+| `matrix-desktop-settings` | Private desktop preferences, coordinates, connection profiles and device identifiers |
+
+The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. To change the synced repository, update `gitUrl` in `matrix-system-services`. A first install without a local vault copy takes its clone address from `MATRIX_REPO_URL`.
+
+Desktop activation combines [public defaults](modules/home-manager/desktop/dank-material-shell/defaults) with the local vault copy when a settings file is missing. Existing files in `~/.config/DankMaterialShell/` keep local edits. To restore a file from the vault, move the local file aside and activate the desktop again. Android Studio workspaces and Deemix queues stay local.
+
+Publish only the cleaned branch folder. Keep the project’s `secrets/`, the old checkout and any built systems private. Some services still write credentials into the local Nix store.
+
+#### Organize Vaultwarden names
+
+Run `~/Projects/MatrixProject/scripts/setup-vault-names.sh` on a machine already signed in with `nx-vault`. Select the branch with these changes. The script shows a preview from Vaultwarden. Press Enter to leave everything unchanged.
+
+**Before approving**, rebuild the machines that save Wi-Fi networks, accepted SSH keys or generated credentials using the updated configuration. Older installations can recreate the old names. This checkout reads either spelling, including from a backup that has yet to sync.
+
+| Use | Examples |
+| --- | --- |
+| System settings | `matrix-system-wifi`, `matrix-system-sudo-rules` |
+| Machine settings and sign-in | `matrix-host-mjolnir`, `matrix-login-mjolnir` |
+| SSH keys | `matrix-ssh-main`, `matrix-ssh-agent`, `matrix-ssh-known-hosts` |
+| Keys and tokens | `matrix-key-claude_api` for an API key, `matrix-key-claude_oauth` for the subscription token from `matrix vault create-key claude` |
+| Service settings | `matrix-mail-server`, `matrix-postgres-synapse`, `matrix-syncthing-logos` |
+
+The [name list](matrix/system/nx-vault/vault-script.nix) applies only to known items in the **Matrix** folder and its subfolders. Existing `matrix-…` entries, unrelated logins, organization items, archived items and the trash stay as they are. If the preview skips a project item because of its folder, move it into **Matrix** and preview again. Account lists where several logins share one name keep their existing name. The server scripts still read those lists.
+
+After rebuilding, `matrix vault organize` also previews the changes and prints the matching `--apply` command. Conflicting names stop the batch. Approval applies only to the listed items and their current versions. The command changes each name in place, fetches the primary vault again and checks the results. If interrupted, preview again to see what remains. The normal sync handles the Bitwarden backup.
+
+Each machine needs a file at `hosts/<name>/default.nix` and a vault note named `matrix-host-<name>`. The note supplies `user`, `fullName`, `ip` and `sshPort`. Use a checkbox for `public` and enable it for a machine exposed to the internet. Other fields are listed in [host-data.nix](matrix/helpers/host-data.nix). A missing note leaves that machine out of the list.
+
+Keep local credentials and recovery copies in `~/Projects/MatrixProject/secrets/`, outside branch folders. Use the project’s `test-vault-settings.sh` script to check the selected branch with sample data. The optional import scripts `setup-vault-hosts.sh` and `setup-vault-lists.sh` read archived files only from `secrets/legacy/hosts/` and `secrets/legacy/apps/` under the project. Running an import can replace current vault settings.
+
+</details>
+
+<details>
+<summary><h3>obilet</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>obsidian</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>obtainium</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>omni-browser</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>onlyoffice</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>openshell</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>operator</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>organic-maps</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>picker</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>plymouth</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>pojavlauncher-debug</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>printing</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>proton-mail</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>proton-vpn</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>python</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>qutebrowser</h3></summary>
+
+**Workspaces** (`modules/home-manager/apps/qutebrowser/workspaces`): Zen's spaces, folders, pinned tabs, Essentials and containers, with a sidebar in place of the tab bar, drawn like Zen's.
+
+- **Zen's look**: the sizes, corners and colors of Zen's sidebar (rows, Essentials tiles, folder icons, the space's name, the spaces at the bottom), the page set in with rounded corners and a shadow, and Zen's top row: the menu, hiding the sidebar, back, forward and reload. The page's address sits at the top of the sidebar as Zen shows it (the site alone); a click edits it, its copy button copies it. qutebrowser's bottom bar no longer shows the address while the sidebar is shown.
+- **Space colors**: each space has Zen's colors (one color, or a gradient of two or three, and how strong): the sidebar, the frame around the page and the bottom bar take them, with light or dark text to match, the way Zen computes it. Right click the space's name → Colors (Zen's colors, gradients, intensity, your own), or `:ws-color` (`:ws-color 8`, `:ws-color #336699 --opacity 0.6`, `:ws-color 9 --harmony analogous`, `:ws-color none`). Spaces brought from Zen keep their colors and icons (Zen's own space icons too); colors are saved in Zen's theme format, so a sync with Zen later carries them.
+- **Licenses**: the plugin is under this repository's GPL 3.0, except Zen's space icons, its folder icon and its color math, which keep Zen's MPL 2.0 (`workspaces/plugin/NOTICE.md`); Zen's own interface icons are not copied.
+
+- **Spaces**: each has its own pinned tabs (loose, or in folders and subfolders up to 5 deep) and normal tabs below them. Switching is instant; the other spaces' tabs wait set aside.
+- **Essentials**: up to 12 tabs shown as icons in every space.
+- **Pinned tabs** stay when closed: closing one only unloads it and takes it back to the page it was pinned on (`↺` in the sidebar means it is on another page now).
+- **Containers**: own cookies, logins and site data. A space opens its new tabs in its container, and a tab opened from a page (a link, a middle click) goes to the space's container too, not the page's. A tab can be reopened in another one with Alt+E (the runner's menu; the runner, Alt+,, has it and the space's container).
+- **Temporary containers** (white): a container made for one tab and the tabs opened from it, kept in memory only; its cookies and logins go when its last tab closes. No tab runs without a container: in a space with no container each new tab gets a new temporary one, and so does a saved tab that had none when it opens. Give a space a container to keep its logins after a restart.
+- **The space's name** shows its container as a dot in the container's color, white for temporary containers.
+- **Closing a tab** shows the next tab that is awake (below it, or above with `:tab-close --prev`, or the last used, as `tabs.select_on_remove` says), skipping sleeping ones, which stay asleep. With no awake tab left, the space shows its empty page, as Zen does: no start page opens. A new space, and a space left empty, show it too (after a restart as well); typing an address there opens it in a new tab of the space.
+- **Saved** all the time to `~/.local/share/qutebrowser/workspaces.json`, in the layout of Zen's own session file, with backups in `workspaces-backup/`. After a restart only the selected tab loads; the rest load when selected.
+- **From Zen**: `:ws-import-zen` brings the last-used Zen profile's spaces, folders, pinned tabs and containers over (running it again replaces them).
+- **Sync with Zen**: the spaces, folders, pinned tabs, Essentials, normal tabs, containers, space colors and order are shared with Zen through Mozilla's own sync, the way Zen's "Spaces" sync shares them between Zens (every device that signs in to the same Mozilla account). `:ws-sync-login` (or the sidebar's ≡ menu) opens Mozilla's sign-in page in a private window (the password, two-step codes and e-mail codes stay on Mozilla's page). Then it asks once whether to send these spaces and tabs to the account: yes makes the account hold exactly what qutebrowser has (its other tabs are deleted there, and so are the ones the Zen profile on this computer still has, so Zen signed in again doesn't bring them back), and nothing in qutebrowser changes. `:ws-sync-join merge` (both together, nothing deleted) and `:ws-sync-join zen` (the account's spaces replace these) join the other ways; the workspaces file is copied to `workspaces-backup/before-sync-join-*.json` first. After that it syncs by itself: at start, every 5 minutes and shortly after a change, changes from Zen coming in and these going out; `:ws-sync` syncs now, `:ws-sync-logout` stops. Zen needs "Spaces" (and "normal tabs") turned on in its sync settings. What qutebrowser can't show (split views, `about:` pages) stays on the server untouched once joined; reopening a tab in another container (Alt+E) makes it a new tab in Zen, as Zen can't move a tab between containers.
+
+Mouse and touchpad, as in Zen: click to select or open/close a folder; the × on a hovered row closes it (the − on a pinned tab unloads it and takes it back to its page; a pinned tab on another page has a slash, and its icon takes it back); middle click closes; right click for a menu (pin, Essentials, folders, spaces, containers, colors, rename, icons); drag tabs and folders around (onto a folder: into it; onto a space's button: to that space). "Clear" at the end of the line closes the normal tabs; the chevron on the space's icon hides its pinned tabs; "+" at the bottom makes a space, folder or tab. Swipe sideways with two fingers over the sidebar to go to the space beside (it follows the fingers); the tilt wheel, Ctrl+wheel, the wheel over the spaces and the mouse's back/forward buttons over the sidebar do the same.
+
+| Keys | Does |
+|---|---|
+| Ctrl+1 … Ctrl+9 | Show space 1 … 8, the last one |
+| Alt+J / Alt+K | Next / previous awake tab the sidebar shows (pinned ones outside closed folders and normal ones; not the sleeping ones, which Ctrl+Alt+J/K reach, nor the Essentials) |
+| Ctrl+Tab / Ctrl+Shift+Tab | The tab used before this one, as in Zen: hold Ctrl and press Tab again to go further back through the tabs used last (Shift: the other way), let go of Ctrl to stay there. Awake tabs of the space and the Essentials |
+| Alt+1 … Alt+9 | Go to Essential 1 … 8, the last one |
+| Ctrl+Alt+J / Ctrl+Alt+K | Mark the next / previous row in the sidebar (folders and sleeping tabs too) without opening it |
+| Ctrl+Alt+Enter | Open the marked row: select its tab, or open or close its folder |
+| Ctrl+Alt+H / Ctrl+Alt+L | Previous / next space |
+| Ctrl+Alt+Shift+J / Ctrl+Alt+Shift+K | Move the tab to the previous / next space, and go there |
+| Alt+Shift+S / Alt+Shift+A | Show a space by name / add a space |
+| Alt+Shift+F | Find a tab in every space, unloaded ones too |
+| Alt+P / Alt+Shift+P | Pin or unpin / add to or remove from Essentials |
+| Alt+G / Alt+Shift+G | Pin into a folder (`Work/Docs`) / open or close the folder |
+| Alt+Shift+M | Move the tab to another space |
+| Alt+Shift+J / Alt+Shift+K | Move the tab a row down / up the sidebar: up from the top normal tab into the pinned tabs (and through their open folders), down from the last pinned row back into the normal tabs |
+| Alt+Shift+T | Reopen the last closed tab |
+| Alt+U | Take the pinned tab back to the page it was pinned on |
+| Alt+E | Reopen the tab in another container, or a new temporary one (pick it) |
+| Alt+Shift+E | New private Duck Address (was Alt+E) |
+| Alt+Shift+W | Unload the tab |
+| Alt+A | Show or hide the sidebar |
+
+Every command starts with `:ws-` (`:ws-new`, `:ws-folder-new`, `:ws-container-new`, …): the full list is at the top of `workspaces/plugin/commands.py`. The sidebar goes to the right with `position="right"` in `workspaces/default.nix`. Tests: `scripts/test-qutebrowser-workspaces.sh` in the project folder.
+
+**VPN, Tor and custom DNS** (`modules/home-manager/apps/qutebrowser/routes`): one tab, or all of qutebrowser, through a VPN, Tor or custom DNS entries, from the runner (Alt+Enter) or a tab's right-click menu ("VPN, Tor and DNS").
+
+- **The VPNs** are OpenVPN `.ovpn` files in `~/.local/share/qutebrowser/ovpn/` (qutebrowser's data folder, next to the workspaces' tabs), each named in the picker as its file is: copied in by hand, or linked there by the host file (`routes.ovpnFiles`). One that asks for a user name and password gets them from the vault, set in the host file (`routes.logins.NAME = { user; password; }`, written as `NAME.auth`); without that it is asked once, and keeps them in `NAME.auth` beside it (the user on the first line, the password on the second; 0600).
+- **Custom DNS**: entries in `/etc/hosts`' form, `203.0.113.7 example.com` (more names after it; `*.example.com` for every name under it), kept in `~/.local/share/qutebrowser/matrix-hosts` (`routes.hostsFile`; editable by hand too). The runner adds one ("Custom DNS: add an entry": an address alone is for the site of the tab shown), removes one ("…: remove an entry", picked from the list) and lists them ("…: the entries"). Only tabs sent through custom DNS use them: a name with an entry goes to its address, every other name as usual; a change counts from the next page load. The site's certificate is still checked for its name.
+- **For this tab**: "VPN for this tab" (pick the VPN), "Tor for this tab", "Custom DNS for this tab", "VPN, Tor and custom DNS off for this tab". The tab opens again in a temporary container of its own that goes that way, and the tabs it opens (links, middle clicks) go the same way; a new tab of your own (`:open -t`) is direct. It keeps its way after a restart.
+- **For qutebrowser**: "VPN for qutebrowser: on / off", "Tor for qutebrowser: on / off", "Custom DNS for qutebrowser: on / off". Every tab without a way of its own goes that way; the choice is kept after a restart. "VPN, Tor and DNS: where everything goes" says it all in one line.
+- **Marks**: a tab that goes through a VPN has a shield in the sidebar, through Tor an onion: green or purple when connected, yellow while connecting, red when it failed (the tab's tooltip says why), gray while the tab sleeps; with custom DNS a blue globe. A message says when a VPN or Tor connects or fails.
+- **How**: qutebrowser sends everything through `matrix-qute-route`, a proxy on this machine (systemd starts it), and each tab's profile logs in to it with its way. A VPN runs in a network namespace of its own (pasta, no root), so only its tabs use it, and they can use nothing else: while it is down their pages fail instead of going direct. Tor is a `tor` of its own. Both start when a tab first wants them and stop a while after none does.
+- **Leaks**: a page that goes through a VPN or Tor gets no WebRTC and no DNS prefetch; its downloads stay in qutebrowser (not aria2c), so they go the same way (so do a custom DNS tab's). `.onion` addresses open only through Tor.
+
+Commands: `:ws-tab-route tor|vpn:NAME|dns|off`, `:ws-route tor|vpn:NAME|dns|off` (`--only vpn|tor|dns`: off only when that is on; no way: where everything goes). Tests: `scripts/test-qutebrowser-routes.sh` in the project folder.
+
+</details>
+
+<details>
+<summary><h3>rclone</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>rmpc</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>seraph-manager</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>shizuku</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>sideraven</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>signal</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>snapcast</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>ssh</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>stremio</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>telegram</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>termux</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>theme</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>thunderbird</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>tmux</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>todoman</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>tor-browser</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>torrent-search</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>turk-telekom</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>unity-urp-template</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>vantage</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>vdirsyncer</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>vernet</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>virt-manager</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>virtual-box</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>vivaldi</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>vlc</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>waydroid</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>wezterm</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>whatsapp</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>wizestream</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>yandex-maps</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>yandex-navigator</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>zen</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>zorinconnect</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>zsh</h3></summary>
+
+</details>
+
+</details>

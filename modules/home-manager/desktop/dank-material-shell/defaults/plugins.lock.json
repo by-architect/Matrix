@@ -1,0 +1,27 @@
+{
+  "lockfileVersion": 1,
+  "plugins": {
+    "ambientSound": {
+      "repo": "https://github.com/hthienloc/dms-ambient-sound",
+      "commit": "83fae75429af7e5eaf9d34b832dd6d2c6f569769"
+    },
+    "claudeCodeUsage": {
+      "repo": "https://github.com/titeya/dms-claudecode",
+      "commit": "20a936f20c4785647a8317c9f60e7b168ca25b5b"
+    },
+    "dankKDEConnect": {
+      "repo": "https://github.com/AvengeMedia/dms-plugins",
+      "path": "DankKDEConnect",
+      "commit": "bb90a1db7d540e64ae049c5906afba9b24baa865"
+    },
+    "prayerTimes": {
+      "repo": "https://github.com/muadzmo/prayertimes",
+      "commit": "82b16b235d3f06101d79f04529a1a32b4d32fe2c"
+    },
+    "wallpaperDiscovery": {
+      "repo": "https://github.com/lucyfire/dms-plugins",
+      "path": "wallpaperDiscovery",
+      "commit": "c99ba77c848721fbb8b8c3307638ea10d5dccdd9"
+    }
+  }
+}

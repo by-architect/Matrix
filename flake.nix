@@ -1,0 +1,123 @@
+{
+  description = "The matrix flake";
+
+  # Where every package and module comes from. Versions are pinned in
+  # flake.lock; `nix flake update` moves them forward.
+  inputs = {
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
+    nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable";
+    home-manager = {
+      url = "github:nix-community/home-manager/release-26.05";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    quickshell = {
+      url = "git+https://git.outfoxxed.me/outfoxxed/quickshell";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    dms = {
+      url = "github:AvengeMedia/DankMaterialShell";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+    zen-browser.url = "github:0xc000022070/zen-browser-flake";
+
+    # Disk layouts written as Nix: a host that imports its module (osiris)
+    # describes its partitions in its own folder, and nixos-anywhere makes
+    # them when it installs the machine over SSH.
+    disko = {
+      url = "github:nix-community/disko/latest";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Simple NixOS Mailserver: Postfix, Dovecot and Rspamd as one NixOS
+    # module, which modules/server/mailserver sets up (osiris's mail). Its
+    # branch must match the NixOS release above: move both together.
+    nixos-mailserver = {
+      url = "gitlab:simple-nixos-mailserver/nixos-mailserver/nixos-26.05";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+
+    # Nixup (once called Seraph): the phone (hosts/logos, matrix.machine.system
+    # = "android") configured like NixOS. Its Nix packages come from
+    # this flake's nixpkgs (nixos-26.05), so the phone and the machines share
+    # one pinned release.
+    nixup = {
+      url = "github:by-architect/nixup";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
+  };
+
+  outputs = { nixpkgs, nixpkgs-unstable, home-manager, nixup, ... } @ inputs:
+    let
+      lib = nixpkgs.lib;
+
+      # Every folder in hosts/ that holds a default.nix is a machine this
+      # flake builds, named after the folder. Adding a machine is adding a
+      # folder — nothing to register here. What kind of machine it is is the
+      # matrix.machine its host file sets, read here without building it
+      # (matrix/helpers/machines.nix): system "nixos" is a NixOS machine,
+      # "android" a phone (configured by Nixup, built here, applied on the
+      # phone by nixup-rebuild), "nix" Nix on another Linux (its user's Home
+      # Manager alone); architecture is its processor.
+      machines = import ./matrix/helpers/machines.nix { };
+      namesOf = kind: builtins.attrNames (lib.filterAttrs (_: machine: machine.system == kind) machines);
+      # The Nix system a NixOS or Nix machine is built for: x86_64-linux, aarch64-linux, …
+      systemOf = name: "${machines.${name}.architecture}-linux";
+
+      # nixos-unstable for each system, made once however many machines share it.
+      pkgsUnstable = lib.genAttrs (lib.unique (map systemOf (builtins.attrNames machines)))
+        (system: import nixpkgs-unstable { inherit system; config.allowUnfree = true; });
+
+      # Every module gets hostName, the machine's folder name, as home-manager's
+      # modules do: a module shared by the phone and the NixOS machines reads
+      # its vault note matrix-host-<name> and its matrix.machine with it, without a
+      # loop through config.networking.hostName.
+      # Home Manager is imported as on the NixOS machines: Nixup runs its NixOS
+      # module, so a phone has home-manager.users.<user> like they do.
+      mkPhone = name: nixup.lib.nixupSystem {
+        modules = [
+          ./hosts/${name}/default.nix
+          home-manager.nixosModules.home-manager
+        ];
+        specialArgs = { inherit inputs; hostName = name; };
+      };
+
+      mkHost = name:
+        let system = systemOf name; in
+        lib.nixosSystem {
+          inherit system;
+          specialArgs = { inherit inputs system; pkgs-unstable = pkgsUnstable.${system}; hostName = name; };
+          modules = [
+            ./hosts/${name}/default.nix
+            home-manager.nixosModules.home-manager
+          ];
+        };
+
+      # A machine with Nix but not NixOS: its host file is its user's Home
+      # Manager configuration, applied with home-manager switch --flake.
+      mkHome = name:
+        let system = systemOf name; in
+        home-manager.lib.homeManagerConfiguration {
+          pkgs = import nixpkgs { inherit system; config.allowUnfree = true; };
+          extraSpecialArgs = { inherit inputs system; pkgs-unstable = pkgsUnstable.${system}; hostName = name; };
+          modules = [ ./hosts/${name}/default.nix ];
+        };
+    in
+    {
+      # Build one with:
+      #   sudo nixos-rebuild switch --flake '.#<host>' --impure
+      # (scripts/install.sh does this for you.)
+      nixosConfigurations = lib.genAttrs (namesOf "nixos") mkHost;
+
+      # Apply one to the phone with (nx-rebuild-<phone> does this for you):
+      #   nix run '.#nixup-rebuild' -- switch --flake '.#<phone>' --target-host <phone>
+      nixupConfigurations = lib.genAttrs (namesOf "android") mkPhone;
+
+      # Apply one on that machine with:
+      #   home-manager switch --flake '.#<host>' --impure
+      homeConfigurations = lib.genAttrs (namesOf "nix") mkHome;
+
+      # nixup-rebuild at the version flake.lock pins: builds a phone's config
+      # here and applies it on the phone, over ssh or adb.
+      apps.x86_64-linux.nixup-rebuild = nixup.apps.x86_64-linux.nixup-rebuild;
+    };
+}

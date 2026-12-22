@@ -1,0 +1,409 @@
+"""Offline tests for Matrix vault names. Run with pmc limited python3 -I tests/nx-vault-names-test.py."""
+import contextlib
+import copy
+import io
+import json
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import tempfile
+import types
+import unittest
+from unittest.mock import patch
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SERVER = "https://vault.example.invalid"
+TOOL = "./matrix/system/nx-vault/vault-script.nix"
+
+
+def evaluate(expr, cache=None):
+    return subprocess.check_output(
+        ["nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--raw", "-E", expr],
+        cwd=ROOT, env={**os.environ, "MATRIX_VAULT_FILE": str(cache or "/nonexistent")}, text=True)
+
+
+v = types.ModuleType("vault")
+exec(compile(evaluate(f"import {TOOL} {{ }}"), TOOL, "exec"), v.__dict__)
+
+
+class VaultNames(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.cache = Path(work.name) / "vault.json"
+        v.COPY_FILE = str(self.cache)
+        v.ACCESS_FILE = str(self.cache.with_name("access.json"))
+        v.SERVERS_FILE = str(self.cache.with_name("servers.json"))
+        self.key = v.SymKey(b"a" * 64)
+        self.entry = dict(url=SERVER, userId="sample", userKey=v.b64(self.key.raw),
+                          clientId="sample", clientSecret="sample")
+        v.write_private(v.ACCESS_FILE, {"device": {"id": "fixture"}, "servers": [self.entry]})
+        v.write_private(v.SERVERS_FILE, [SERVER])
+        self.ciphers = {}
+        self.writes = []
+        self.reject = self.stale = self.ignore = None
+        self.folders = [{"id": "project", "name": v.encrypt("Matrix", self.key)}]
+        self.http = patch.object(v, "request", side_effect=self.request).start()
+        self.addCleanup(patch.stopall)
+
+    def add(self, name, folder="project", **values):
+        item_id = f"fixture-{len(self.ciphers)}"
+        key = v.SymKey(b"b" * 64)
+        cipher = dict(id=item_id, folderId=folder, key=v.encrypt(key.raw, self.key),
+                      name=v.encrypt(name, key), type=2, revisionDate="2026-01-01T00:00:00Z",
+                      secureNote={"type": 0}, favorite=True, notes=v.encrypt("hidden sample", key),
+                      fields=v.field_entries("networks", '{"test":{}}', True, key))
+        cipher.update(values)
+        self.ciphers[item_id] = cipher
+        return item_id
+
+    def request(self, method, url, json_body=None, **kwargs):
+        self.assertTrue(url.startswith(SERVER + "/"), "unexpected backup connection")
+        if url.endswith("/connect/token"):
+            return 200, {"access_token": "test"}
+        if url.endswith("/sync?excludeDomains=true"):
+            return 200, {"folders": self.folders, "ciphers": copy.deepcopy(list(self.ciphers.values()))}
+        if url.endswith("/folders") and method == "GET":
+            return 200, {"data": self.folders}
+        if url.endswith("/ciphers") and method == "POST":
+            item_id = f"fixture-{len(self.ciphers)}"
+            if item_id == self.reject:
+                return 409, {}
+            self.assertEqual(json_body["type"], 2)
+            self.assertNotIn("hidden sample", json.dumps(json_body))
+            self.assertEqual(json_body["folderId"], "project")
+            self.writes.append(item_id)
+            if item_id != self.ignore:
+                self.ciphers[item_id] = dict(json_body, id=item_id, revisionDate="2026-01-01T00:00:00Z")
+            return 200, {"id": item_id}
+        item_id = url.split("/")[-1]
+        self.assertIn(item_id, self.ciphers, "unexpected item creation")
+        cipher = self.ciphers[item_id]
+        if method == "GET":
+            if item_id == self.stale:
+                cipher["revisionDate"] = "changed"
+            return 200, copy.deepcopy(cipher)
+        self.assertEqual(method, "PUT")
+        self.assertEqual(json_body["lastKnownRevisionDate"], cipher["revisionDate"])
+        if item_id == self.reject:
+            return 409, {}
+        self.writes.append(item_id)
+        if item_id != self.ignore:
+            cipher.update(json_body)
+            cipher["revisionDate"] = "2026-01-02T00:00:00Z"
+        return 200, copy.deepcopy(cipher)
+
+    def cli(self, *args, stdin="", fail=False):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["nx-vault", *args]), patch.object(sys, "stdin", io.StringIO(stdin)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            result = v.main()
+        self.assertEqual(result, int(fail), err.getvalue())
+        self.assertNotIn("hidden sample", out.getvalue() + err.getvalue())
+        self.message = err.getvalue()
+        return out.getvalue().strip()
+
+    def preview(self):
+        return self.cli("organize", "--plan-id")
+
+    def settings(self):
+        return json.dumps({
+            "matrix-system-accounts": {
+                "mailboxes": {"work": "mail.example"}, "relay": "work",
+                "cloudItems": ["cloud.example/test"], "gitItem": "git.example/test",
+                "gitMailItem": "mail.example", "playItem": "store.example",
+                "primary": "owner", "secondary": "guest", "primaryItem": "matrix-server-owner",
+                "secondaryItem": "matrix-server-guest", "legacyNames": {"server-owner": "matrix-server-owner"},
+                "musicBot": "music", "smsObserver": "@bot"},
+            "matrix-system-services": {
+                "card": "ABCD-1234", "secondaryRoot": "/mnt/sample", "gitUrl": "https://example.org/test",
+                "extraGitUrl": "https://example.org/other", "githubOwners": ["example"], "repos": [],
+                "follow": [], "feedGroups": {}, "lists": [], "calendars": ["work"], "assistantRooms": [],
+                "roomIds": ["!sample"], "phoneUser": "test", "notifyUrl": "https://example.org/notify"},
+            "matrix-desktop-settings": {
+                "settings.json": {"label": "hidden sample" * 350},
+                "plugin_settings.json": {"sshManager": {"hosts": [{"host": "192.0.2.1"}]}}},
+        })
+
+    def test_private_import_preview_create_verify_and_repeat(self):
+        self.add("server-owner")
+        original = copy.deepcopy(self.ciphers)
+        self.cli("import-settings", stdin=self.settings())
+        self.http.assert_not_called()
+        self.assertFalse(self.cache.exists())
+        self.cli("import-settings", "--apply", stdin=self.settings())
+        self.assertEqual(len(self.writes), 3)
+        saved = json.loads(self.cache.read_text())["items"]
+        for name, fields in json.loads(self.settings()).items():
+            self.assertEqual(json.loads(saved[name]["settings"]), fields)
+            cipher = self.ciphers[saved[name]["_id"]]
+            self.assertTrue(all(field["type"] == 1 for field in cipher["fields"][:-1]))
+        self.assertEqual(self.ciphers["fixture-0"], original["fixture-0"])
+        self.cli("import-settings", "--apply", stdin=self.settings())
+        self.assertEqual(len(self.writes), 3)
+        self.assertTrue(self.preview())
+        self.assertIn("server-owner -> matrix-server-owner", self.message)
+        self.assertEqual(evaluate('let v = import ./matrix/helpers/vault.nix {}; in v."matrix-server-owner".name',
+                                  self.cache), "server-owner")
+
+    def test_private_import_refuses_invalid_data_backup_and_conflicts(self):
+        self.cli("import-settings", "--apply", stdin="{}", fail=True)
+        self.http.assert_not_called()
+        self.add("matrix-desktop-settings")
+        self.cli("import-settings", "--apply", stdin=self.settings(), fail=True)
+        self.assertIn("Conflict", self.message)
+        self.assertFalse(self.writes)
+        self.ciphers.clear()
+        v.write_private(v.ACCESS_FILE, {"servers": [{**self.entry, "url": v.BITWARDEN_US}]})
+        self.cli("import-settings", "--apply", stdin=self.settings(), fail=True)
+        self.assertIn("primary Vaultwarden", self.message)
+        self.assertFalse(self.writes)
+
+    def test_partial_private_import_can_resume_and_checks_server_contents(self):
+        self.reject = "fixture-1"
+        self.cli("import-settings", "--apply", stdin=self.settings(), fail=True)
+        self.assertEqual(self.writes, ["fixture-0"])
+        self.reject = None
+        self.ignore = "fixture-2"
+        self.cli("import-settings", "--apply", stdin=self.settings(), fail=True)
+        self.assertFalse(self.cache.exists())
+        self.ignore = None
+        self.cli("import-settings", "--apply", stdin=self.settings())
+        self.assertEqual(self.writes, ["fixture-0", "fixture-1", "fixture-2", "fixture-2"])
+
+    def test_host_selectors_and_private_desktop_files(self):
+        self.cli("import-settings", "--apply", stdin=self.settings())
+        copy = json.loads(self.cache.read_text())
+        copy["items"].update({
+            "mail.example": {"mail": "reader@example.org", "key": "test"},
+            "store.example": {"user": "sample", "playToken": "test"},
+            "git.example/test": {"user": "reader"},
+            "matrix-server-owner": {"user": "owner", "password": "test"},
+            "matrix-server-guest": {"user": "guest", "password": "test2"},
+        })
+        v.write_private(v.COPY_FILE, copy)
+        expr = """
+          let
+            host = name: let f = import (./hosts + "/${name}/default.nix");
+                         in f (builtins.mapAttrs (_: _: {}) (builtins.functionArgs f));
+            server = (host "mjolnir").services;
+            phone = host "logos";
+            private = import ./matrix/helpers/private-settings.nix {};
+          in assert private.gitUser == {name="reader"; email="reader@example.org";};
+             assert server.nextcloud.users.owner.password == "test";
+             assert server.nextcloud.users.guest.storageRoot == "/mnt/sample";
+             assert server.synapse.bridges.postmoogle.fetch.accounts.work.address == "reader@example.org";
+             assert server.assistant.reminders.calendars == ["work"];
+             assert phone.android.playstore.tokenFile == "test";
+             assert phone.services.mpd.musicDirectory == "/storage/ABCD-1234/Music";
+             "ok"
+        """
+        self.assertEqual(evaluate(expr, self.cache), "ok")
+        shell = ROOT / "modules/home-manager/desktop/dank-material-shell"
+        seed = runpy.run_path(str(shell / "seed.py"))["seed"]
+        local = self.cache.parent / "desktop"
+        seed(shell / "defaults", local, self.cache)
+        plugins = local / "plugin_settings.json"
+        self.assertEqual(plugins.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(plugins.read_text())["sshManager"]["hosts"][0]["host"], "192.0.2.1")
+        plugins.write_text("{}")
+        seed(shell / "defaults", local, self.cache)
+        self.assertEqual(plugins.read_text(), "{}")
+        plugins.unlink()
+        plugins.symlink_to(shell / "defaults" / "plugin_settings.json")
+        with self.assertRaises(SystemExit):
+            seed(shell / "defaults", local, self.cache)
+
+    def test_preview_apply_and_repeat(self):
+        wifi = self.add("wifi")
+        ssh = self.add("ssh-main", type=5, fields=None, secureNote=None,
+                       sshKey={"publicKey": v.encrypt("sample", v.SymKey(b"b" * 64))})
+        self.add("matrix-host-logos")
+        self.add("matrix-key-tailscale")
+        self.add("personal.example", type=1)
+        self.add("simplelogin", folder=None)
+        self.add("ssh-agent", organizationId="team")
+        self.add("sudo-rules", deletedDate="yesterday")
+        self.add("known-hosts", archivedDate="yesterday")
+        before = copy.deepcopy(self.ciphers)
+        code = self.preview()
+        self.assertRegex(code, "^[0-9a-f]{16}$")
+        self.assertIn("wifi -> matrix-system-wifi", self.message)
+        self.assertNotIn("personal.example", self.message)
+        self.assertFalse(self.cache.exists())
+        self.assertFalse(self.writes)
+        self.cli("organize", "--apply", code)
+        self.assertCountEqual(self.writes, [wifi, ssh])
+        for item_id, cipher in before.items():
+            for field, value in cipher.items():
+                if field not in ("name", "revisionDate"):
+                    self.assertEqual(self.ciphers[item_id][field], value)
+        data = json.loads(self.cache.read_text())
+        self.assertEqual(data["items"]["matrix-system-wifi"]["_id"], wifi)
+        self.assertEqual(data["items"]["matrix-ssh-main"]["_id"], ssh)
+        self.assertEqual(self.cache.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(self.preview(), "")
+        self.assertEqual(len(self.writes), 2)
+
+    def test_conflicts_block_every_write(self):
+        for first, second in [("wifi", "wifi"), ("ssh-main", "matrix-ssh-main"), ("claude_api", "claude-api")]:
+            with self.subTest(second=second):
+                self.ciphers.clear()
+                self.add("login-mjolnir")
+                self.add(first)
+                self.add(second)
+                self.cli("organize", "--apply", "bad", fail=True)
+                self.assertIn("duplicate", self.message)
+                self.assertFalse(self.writes)
+
+    def test_preview_and_edit_require_unchanged_revisions(self):
+        item = self.add("wifi")
+        code = self.preview()
+        self.ciphers[item]["revisionDate"] = "newer"
+        self.cli("organize", "--apply", code, fail=True)
+        self.assertIn("preview has changed", self.message)
+        self.stale = item
+        self.cli("organize", "--apply", self.preview(), fail=True)
+        self.assertIn("changed since the preview", self.message)
+        self.assertFalse(self.writes)
+
+    def test_partial_failure_then_retry(self):
+        first = self.add("claude-oauth")
+        second = self.add("wifi")
+        self.reject = second
+        self.cli("organize", "--apply", self.preview(), fail=True)
+        self.assertEqual(self.writes, [first])
+        self.assertIn("matrix-key-claude_oauth", json.loads(self.cache.read_text())["items"])
+        self.reject = None
+        self.cli("organize", "--apply", self.preview())
+        self.assertEqual(self.writes, [first, second])
+
+    def test_a_success_response_is_not_verification(self):
+        self.ignore = self.add("wifi")
+        self.cli("organize", "--apply", self.preview(), fail=True)
+        self.assertIn("changed during the rename", self.message)
+
+    def test_no_backup_or_partial_inventory(self):
+        v.write_private(v.ACCESS_FILE, {"servers": [{**self.entry, "url": v.BITWARDEN_US}]})
+        self.cli("organize", fail=True)
+        self.http.assert_not_called()
+        v.write_private(v.ACCESS_FILE, {"servers": [self.entry]})
+        self.add("wifi")
+        self.add("ssh-agent", notes="invalid")
+        self.cli("organize", fail=True)
+        self.assertIn("could not be read", self.message)
+        self.assertFalse(self.writes)
+
+    def test_set_and_put_find_the_existing_id(self):
+        item = self.add("wifi")
+        self.cli("set", "matrix-system-wifi", "networks", stdin="{}")
+        self.cli("organize", "--apply", self.preview())
+        self.cli("put", stdin=json.dumps({"items": [{"name": "wifi", "fields": {"networks": "[]"}}]}))
+        self.assertEqual(self.writes, [item] * 3)
+        self.assertEqual(json.loads(self.cache.read_text())["items"]["matrix-system-wifi"]["networks"], "[]")
+        self.add("wifi")
+        self.cli("set", "matrix-system-wifi", "networks", stdin="{}", fail=True)
+        self.assertEqual(len(self.writes), 3)
+
+    def test_no_implicit_write_to_a_personal_item(self):
+        self.add("t3code", folder=None, type=1)
+        self.cli("put", stdin=json.dumps({"items": [{"name": "matrix-key-t3code_pairing"}]}), fail=True)
+        self.assertFalse(self.writes)
+
+    def test_mapping_and_account_lists(self):
+        self.add("vaultwardenUsers", type=1)
+        self.add("vaultwardenUsers", type=1)
+        self.add("claude_api")
+        self.add("claude-oauth")
+        self.assertTrue(self.preview())
+        self.assertIn("claude_api -> matrix-key-claude_api", self.message)
+        self.assertIn("claude-oauth -> matrix-key-claude_oauth", self.message)
+        self.assertIn("Kept vaultwardenUsers", self.message)
+        self.assertTrue(all(name.startswith("matrix-") for name in v.MATRIX_NAMES.values()))
+        self.assertFalse(set(v.MATRIX_NAMES.values()) & v.MATRIX_NAMES.keys())
+        for old, new in v.MATRIX_NAMES.items():
+            self.assertEqual(v.named_items([], old), (new, []))
+
+    def test_nix_reads_both_generations_without_duplicating_the_cache(self):
+        for old, new in (("wifi", "matrix-system-wifi"), ("matrix-system-wifi", "wifi")):
+            v.write_private(v.COPY_FILE, {"version": 3, "items": {
+                old: {"networks": '{"test":42}'}, "ssh-main": {"pub": "sample"}}})
+            expr = f'let v = import ./matrix/helpers/vault.nix {{}}; in builtins.toJSON ' \
+                   f'[ (v.json "{new}" "networks").test v."matrix-ssh-main".pub ]'
+            self.assertEqual(json.loads(evaluate(expr, self.cache)), [42, "sample"])
+
+    def test_machine_settings_before_and_after_the_rename(self):
+        items = {"tailscale": {"key": "member"}, "tailscale-samsung": {"key": "guest"},
+                 "ssh-main": {"key": "main"}, "ssh-host-samsung": {"key": "phone"},
+                 "wifi": {"networks": '{"home":{}}'}, "sudo-rules": {"sets": '{"test":[]}'},
+                 "vaultwarden-admin": {"domain": "example.invalid"}}
+        expr = """
+          let
+            host = name: let f = import (./hosts + "/${name}/default.nix");
+                         in f (builtins.mapAttrs (_: _: {}) (builtins.functionArgs f));
+            laptop = host "nebuchadnezzar";
+          in assert (host "logos").services.ssh.privateKey == "main";
+             assert (host "mjolnir").services.vaultwarden.publicDomain == "example.invalid";
+             assert laptop.programs.wifi.networks ? home && laptop.services.sudo.sets ? test;
+             assert (host "osiris").programs.tailscale.authKey == "member";
+             assert (host "samsung").programs.tailscale.authKey == "guest";
+             assert (host "samsung").services.ssh.ownHostKey == "phone";
+             "ok"
+        """
+        for sample in [items, {v.MATRIX_NAMES[k]: value for k, value in items.items()}]:
+            v.write_private(v.COPY_FILE, {"version": 3, "items": sample})
+            self.assertEqual(evaluate(expr, self.cache), "ok")
+
+    def test_importers_merge_the_old_lists_into_the_new_names(self):
+        work = self.cache.parent
+        (work / "known").write_text("new-host key\n")
+        (work / "wifi.nmconnection").write_text("[connection]\ntype=wifi\n[wifi]\nssid=new-network\n")
+        v.write_private(v.COPY_FILE, {"items": {
+            "wifi": {"networks": '{"old-network":{}}'}, "known-hosts": {"hosts": '["old-host key"]'}}})
+        for script, args, item, expected in [
+            ("./matrix/home/ssh/known-hosts-import.nix", [work / "known", work / "managed"],
+             "matrix-ssh-known-hosts", {"old-host key", "new-host key"}),
+            ("./modules/system/apps/network/wifi/wifi-script.nix", ["import", work, "sample", "user"],
+             "matrix-system-wifi", {"old-network", "new-network"}),
+        ]:
+            with self.subTest(item=item):
+                body = evaluate(f"import {script} {{ pkgs.writeText = _: text: text; }}")
+                argv = [script, *map(str, args), item, "networks" if "wifi" in item else "hosts"]
+                env = {"MATRIX_VAULT_FILE": v.COPY_FILE, "MATRIX_VAULT_ACCESS": v.ACCESS_FILE}
+                with patch.dict(os.environ, env), patch.object(sys, "argv", argv), \
+                        patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0)) as command, \
+                        contextlib.redirect_stdout(io.StringIO()):
+                    exec(compile(body, script, "exec"), {})
+                self.assertEqual(command.call_count, 2)
+                self.assertIn(item, command.call_args.args[0])
+                self.assertEqual(set(json.loads(command.call_args.kwargs["input"])), expected)
+
+    def test_shell_readers_and_generators_accept_both_names(self):
+        makers = self.cache.with_name("makers.json")
+        makers.write_text("{}")
+        dispatcher = evaluate("import ./matrix/system/nx-vault/matrix-vault-script.nix {}")
+        shim = """
+            help_wanted() { return 1; }
+            sample_vault() { printf '%s %s' "$1" "$2"; }
+            NX_VAULT=sample_vault
+        """
+        env = {**os.environ, "MATRIX_VAULT_FILE": v.COPY_FILE, "VAULT_COPY": v.COPY_FILE,
+               "KEY_MAKERS_JSON": str(makers)}
+        for stored, requested in [("ssh-main", "matrix-ssh-main"), ("matrix-ssh-main", "ssh-main")]:
+            v.write_private(v.COPY_FILE, {"items": {stored: {"pub": "sample"}},
+                                          "expiries": [{"name": stored, "generate": "ed25519"}]})
+            pub = subprocess.check_output(
+                ["bash", "-ec", "source scripts/lib-host-data.sh; vault_ssh_field main pub"],
+                cwd=ROOT, env=env, text=True)
+            self.assertEqual(pub.strip(), "sample")
+            command = subprocess.check_output(
+                ["bash", "-ec", shim + dispatcher, "matrix-vault", "create-key", requested],
+                cwd=ROOT, env=env, text=True)
+            self.assertEqual(command, f"renew {requested}")
+
+
+if __name__ == "__main__":
+    unittest.main()

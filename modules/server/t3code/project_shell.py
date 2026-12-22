@@ -1,0 +1,1078 @@
+"""pm shell: one sandbox and T3 environment per project on its owning machine."""
+
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import socket
+import subprocess as sp
+import sys
+import tempfile
+import time
+import tomllib
+from urllib.parse import parse_qs, urlencode, urlsplit
+
+from shell_access import Access, managed_env
+import shell_clipboard
+
+
+ADB_HOST = "host.openshell.internal"
+ADB_PORT = 5037
+T3_DESCRIPTOR = "/.well-known/t3/environment"
+TMUX_CONFIG = "/sandbox/.config/tmux/tmux.conf"
+AGENTS = ("claude", "codex")
+
+
+def codex_preferences(home):
+    # Home Manager already merged the Matrix defaults, Claude preferences and
+    # the user's changes. Never copy providers, auth commands, hooks or trust.
+    try:
+        with (home / ".codex/config.toml").open("rb") as file:
+            settings = tomllib.load(file)
+    except FileNotFoundError:
+        return {}
+    except (OSError, tomllib.TOMLDecodeError):
+        print("pm shell: could not read Codex preferences, keeping sandbox settings.", file=sys.stderr)
+        return {}
+    keys = ("model", "model_reasoning_effort", "model_reasoning_summary", "model_verbosity",
+            "personality", "project_doc_fallback_filenames")
+    prefs = {k: settings[k] for k in keys if k in settings}
+    tui = settings.get("tui", {})
+    ui_keys = ("vim_mode_default", "alternate_screen", "notifications", "notification_method",
+               "keymap", "theme", "status_line", "animations", "show_tooltips")
+    if isinstance(tui, dict) and any(k in tui for k in ui_keys):
+        prefs["tui"] = {k: tui[k] for k in ui_keys if k in tui}
+        # Ghostty handles Ctrl+Shift+C itself when selecting terminal text.
+        # Keep the desktop bindings and give Codex a key tmux passes through.
+        global_keys = tui.get("keymap", {}).get("global", {})
+        if global_keys.get("copy") == ["ctrl-shift-c"]:
+            global_keys["copy"].append("alt-y")
+    return prefs
+
+
+def editors(home):
+    # Match the desktop Codex launcher, limited to editors in the image.
+    try:
+        settings = json.loads((home / ".claude/settings.json").read_text())
+        env = settings.get("env", {})
+    except (OSError, ValueError, AttributeError):
+        env = {}
+    return {key: env[key] if isinstance(env, dict) and env.get(key) in ("vim", "nvim", "nano") else "nvim"
+            for key in ("EDITOR", "VISUAL")}
+
+
+def environment_id(descriptor):
+    try:
+        data = json.loads(descriptor)
+    except ValueError:
+        return None
+    identity = data.get("environmentId") if isinstance(data, dict) else None
+    return identity if isinstance(identity, str) and identity else None
+
+
+def directories(root):
+    return sorted(p for p in root.iterdir()
+                  if not p.name.startswith(".") and p.name.isprintable()
+                  and not p.is_symlink() and p.is_dir())
+
+
+def workspaces(root):
+    for project in directories(root):
+        yield project.name
+
+
+def current(root):
+    try:
+        relative = Path.cwd().relative_to(root.resolve())
+    except ValueError:
+        return None
+    return str(relative) if relative.parts else None
+
+
+def workspace(root, path):
+    parts = path.split("/")
+    if any(p in ("", ".", "..") or not p.isprintable() for p in parts):
+        raise ValueError(f"Unsafe project path: {path}")
+    validate(root, parts[0])
+    folder = root / path
+    if not folder.is_dir() or folder.resolve() != root.resolve() / path:
+        raise ValueError(f"Missing or unsafe directory: {path}")
+    return parts[0]
+
+
+def validate(root, path):
+    folder = root / path
+    if (not path or "/" in path or path.startswith(".") or not path.isprintable()
+            or folder.is_symlink() or not folder.is_dir()):
+        raise ValueError(f"Missing or unsafe project name: {path}")
+    return folder
+
+
+def storage_id(host, path):
+    # Keep the original volume, port, T3 forward and ownership label.
+    key = f"{host}/{path}"
+    slug = re.sub("[^a-z0-9]+", "", path.split("/")[0].lower())[:6] or "work"
+    return "pm-" + slug + "-" + hashlib.sha256(key.encode()).hexdigest()[:9]
+
+
+def readable_name(path, taken):
+    # OpenShell 0.1.8 accepts at most 19 characters.
+    prefix = re.sub("[^a-z0-9]+", "-", path.lower()).strip("-") or "project"
+    if prefix[0].isdigit():
+        prefix = "p-" + prefix
+    number = 1
+    while True:
+        suffix = "" if number == 1 else f"-{number}"
+        limit = 19 - len(suffix)
+        name = prefix[:limit].rstrip("-") + suffix
+        if name not in taken:
+            return name
+        number += 1
+
+
+def output(*command, **kwargs):
+    return sp.check_output(command, text=True, **kwargs).strip()
+
+
+def run(*command):
+    sp.run(command, check=True, stdin=sp.DEVNULL, stdout=sys.stderr)
+
+
+def pick(items, prompt):
+    result = sp.run(["fzf", "--reverse", "--prompt", prompt], input="\n".join(items),
+                    text=True, stdout=sp.PIPE)
+    if result.returncode:
+        sys.exit(result.returncode)
+    return result.stdout.rstrip("\n")
+
+
+def pairing_request(web, link, host):
+    # T3 saves environments per browser origin. Its hosted pairing route
+    # keeps the app on the shared page and connects directly to the project.
+    # Only the fragment carries the one-time code.
+    target = urlsplit(link)
+    tokens = parse_qs(target.fragment).get("token", [])
+    if (target.scheme != "http" or target.path != "/pair" or len(tokens) != 1
+            or target.hostname != host + "." + urlsplit(web).hostname.partition(".")[2]
+            or target.port not in range(18000, 20000) or target.username is not None):
+        raise ValueError("Unexpected T3 pairing address for " + host)
+    return {"host": f"http://{target.hostname}:{target.port}", "pairingCode": tokens[0]}
+
+
+def add_environment(web, link, host, path):
+    pairing = pairing_request(web, link, host)
+    query = urlencode({"host": pairing["host"], "label": f"{host} / {path}"})
+    url = f"{web}/pair?{query}#" + urlencode({"token": pairing["pairingCode"]})
+    if os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"):
+        # Do not include a pairing URL in command failure messages.
+        if sp.run(["xdg-open", url], stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode == 0:
+            print(f"Choose Open app after pairing, or reload {web} in the same browser.")
+            return
+    print(f"Open this one-time link in your T3 browser within 10 minutes.\n{url}")
+
+
+def allocate_port(state, name, address):
+    # A stable, separate port per environment lets a paired device reconnect.
+    with (state / "ports.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        record = state / (name + ".port")
+        if record.exists():
+            return record.read_text().strip()
+        used = {p.read_text().strip() for p in state.glob("*.port")}
+        for port in range(18000, 20000):
+            if str(port) in used:
+                continue
+            with socket.socket() as sock:
+                try:
+                    sock.bind((address, port))
+                except OSError:
+                    continue
+            record.write_text(str(port))
+            return str(port)
+    raise ValueError("No free T3 port on the tailnet address")
+
+
+def volume(name, target, source=None, read_only=False):
+    options = {"device": str(source), "type": "none",
+               "o": "bind,ro" if read_only else "bind"} if source else {}
+    labels = {"openshell.ai/sandbox-attachable": "true",
+              "openshell.ai/sandbox-attachable-workspace": "default"}
+    command = ["docker", "volume", "create", "--driver", "local"]
+    for flag, fields in (("--opt", options), ("--label", labels)):
+        for key, value in fields.items():
+            command.extend([flag, f"{key}={value}"])
+    output(*command, name)
+    # Docker returns an existing volume unchanged, even if the path differs.
+    actual = json.loads(output("docker", "volume", "inspect", name))[0]
+    if (actual["Driver"] != "local" or (actual["Options"] or {}) != options
+            or not labels.items() <= (actual["Labels"] or {}).items()):
+        raise ValueError(f"Wrong path, driver or labels on volume {name}")
+    return dict(type="volume", source=name, target=str(target), read_only=read_only)
+
+
+def state_dir():
+    state = Path.home() / ".local/state/matrix/project-shell"
+    state.mkdir(parents=True, exist_ok=True, mode=0o700)
+    return state
+
+
+class Packages:
+    """Only host commands can select packages, never a file in a checkout."""
+    def __init__(self, gateway, project):
+        self.config = gateway.config
+        self.record = state_dir() / (storage_id(gateway.host, project) + ".packages")
+        self.defaults = set(self.config.get("defaultPackages", []))
+        self.required = set(self.config.get("requiredPackages", []))
+
+    def names(self):
+        # Keep older lists of additions readable. A leading minus, which
+        # cannot be part of a package name, records a removed default.
+        return self.record.read_text().splitlines() if self.record.exists() else []
+
+    def show(self):
+        changes = set(self.names())
+        removed = {name[1:] for name in changes if name.startswith("-")}
+        extras = {name for name in changes if not name.startswith("-")} - self.defaults
+        for label, group in (("Required", self.required), ("Default", self.defaults - removed),
+                             ("Added", extras), ("Removed", removed)):
+            print(f"{label}: {', '.join(sorted(group)) or 'none'}")
+
+    def image(self, packages):
+        base = self.config["image"]
+        if not packages:
+            return base
+        key = json.dumps([base, self.config["packageBuilder"], packages])
+        return "localhost/matrix-project-tools:" + hashlib.sha256(key.encode()).hexdigest()[:24]
+
+    def ensure_image(self, packages):
+        image = self.image(packages)
+        if packages and sp.run(["docker", "image", "inspect", image],
+                               stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
+            run("pmc", "limited", self.config["packageBuilder"], image.split(":")[-1],
+                json.dumps(packages))
+        return image
+
+    def change(self, action, names):
+        if action not in ("add", "remove", "reset", "list") or bool(names) != (action != "list"):
+            raise ValueError("Use pm shell package list or package add|remove|reset NAME ...")
+        for name in names:
+            if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_+-]*(?:\.[a-zA-Z0-9_][a-zA-Z0-9_+-]*)*", name):
+                raise ValueError(f"Expected a nixpkgs package name: {name}")
+            if action == "remove" and name in self.required:
+                raise ValueError(f"{name} is required to run the project shell")
+        with self.record.with_suffix(".packages.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            old = self.names()
+            selected = set(old)
+            for name in names:
+                selected.discard(name)
+                selected.discard("-" + name)
+                if action == "add" and name not in self.defaults | self.required:
+                    selected.add(name)
+                if action == "remove" and name in self.defaults:
+                    selected.add("-" + name)
+            new = sorted(selected)
+            if new != old:
+                self.ensure_image(new)
+                with tempfile.NamedTemporaryFile("w", dir=self.record.parent, delete=False) as temp:
+                    temp.writelines(name + "\n" for name in new)
+                os.replace(temp.name, self.record)
+                print("Use pm shell stop and reopen the project to apply changes.")
+            self.show()
+
+
+class Gateway:
+    def __init__(self, config):
+        self.config = config
+        self.host = config["gateway"]
+        self.root = Path(config["projectRoot"])
+        self.cli = ["openshell", "-g", self.host, "--workspace", "default"]
+
+    def pages(self, key, *command, **kwargs):
+        token = ""
+        while True:
+            page = json.loads(output(*self.cli, *command, "-o", "json", "--page-token", token, **kwargs))
+            yield from page[key]
+            token = page.get("next_page_token")
+            if not token:
+                return
+
+    def inventory(self):
+        return {s["name"]: s for s in self.pages("sandboxes", "sandbox", "list")}
+
+    def prepare_network(self, name):
+        # Older images lack the relay rule. OpenShell 0.1.8 accepts tls: skip
+        # only in a complete policy file. Copy just the base policy so the
+        # gateway continues to own and refresh the attached providers.
+        policy = [*self.cli, "policy"]
+        base = json.loads(output(*policy, "get", name, "--base", "-o", "json"))
+        if base["policy_source"] != "sandbox":
+            raise ValueError("A gateway policy controls this sandbox")
+        data = base["policy"]
+        rules = data.setdefault("network_policies", {})
+        desired = self.config["networkRule"]
+        if "matrix_network" in rules:
+            if not desired.items() <= rules["matrix_network"].items():
+                raise ValueError("Existing matrix_network rule differs from the configured proxy")
+            return
+        rules["matrix_network"] = desired
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml") as file:
+            json.dump(data, file)
+            file.flush()
+            run(*policy, "set", name, "--policy", file.name, "--wait")
+
+    def prepare_provider_launchers(self, name):
+        # Give older projects the same per-tool proxy exceptions as the
+        # current image. Never overwrite an existing launcher in a live shell.
+        directory = self.config["providerBin"]
+        scripts = self.config["providerLaunchers"]
+        command = '''
+            set -euC
+            mkdir -p "$1"
+            cd "$1"
+            shift
+            while [ "$#" -gt 0 ]; do
+                if ! test -e "$1"; then
+                    printf '%s' "$2" >"$1"
+                    chmod 755 "$1"
+                fi
+                shift 2
+            done
+        '''
+        run(*self.cli, "sandbox", "exec", "-n", name, "--no-login-shell", "--no-tty",
+            "--", "sh", "-c", command, "sh", directory, *[arg for pair in scripts.items() for arg in pair])
+
+    def names(self, inventory, paths):
+        owned = {}
+        # Old stopped containers keep their writable layers. Only the last
+        # selected one may reuse a project's persistent volume.
+        retired = set()
+        for record in state_dir().glob("*.retired"):
+            retired.update(record.read_text().splitlines())
+        for name, info in inventory.items():
+            key = (info.get("labels") or {}).get("matrix-project")
+            if not key:
+                continue
+            # Leave old stopped sandboxes intact. Their next launch uses
+            # the new image and the same persistent data under a new name.
+            if (name == key or name in retired) and info["phase"] in ("Stopped", "Completed"):
+                continue
+            if key in owned:
+                raise ValueError(f"Multiple sandboxes share state: {name}, {owned[key]}")
+            owned[key] = name
+        taken = set(inventory)
+        for path in paths:
+            name = owned.get(storage_id(self.host, path)) or readable_name(path, taken)
+            taken.add(name)
+            yield path, name
+
+    def rows(self):
+        for row in self.catalog():
+            phase = "Restart required" if row.get("restart") else row["phase"]
+            yield f"{self.host}\t{phase}\t{row['path']}\t{row['name']}"
+
+    def catalog(self):
+        try:
+            inventory = self.inventory()
+        except sp.CalledProcessError:
+            inventory = None
+        for path, name in self.names(inventory or {}, workspaces(self.root)):
+            info = (inventory or {}).get(name, {})
+            phase = "Offline" if inventory is None else info.get("phase", "New")
+            row = dict(host=self.host, path=path, phase=phase, name=name, online=False)
+            if phase == "Ready":
+                session = Session(self, path)
+                if session.restart_required(info.get("labels") or {}):
+                    row["restart"] = True
+                else:
+                    try:
+                        row["online"] = session.online.read_text() == name
+                    except FileNotFoundError:
+                        pass
+            yield row
+
+    def live(self):
+        # Only poll terminal names while someone has the Running view open.
+        # Never read pane contents or start a stopped environment for a list.
+        def sessions(row):
+            if row["phase"] == "Ready" and not row.get("restart"):
+                try:
+                    listing = output(*self.cli, "sandbox", "exec", "-n", row["name"],
+                                     "--no-login-shell", "--no-tty", "--", "tmux",
+                                     "list-sessions", "-F", "#{session_name}",
+                                     timeout=4, stdin=sp.DEVNULL, stderr=sp.DEVNULL)
+                    row["terminals"] = listing.splitlines()
+                except (OSError, sp.SubprocessError):
+                    row["terminals"] = []
+            return row
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return list(pool.map(sessions, self.catalog()))
+
+    def health(self):
+        """Check only environments already started by the owner on this machine."""
+        rows = []
+        for row in self.catalog():
+            if row["phase"] == "Offline":
+                raise ValueError("OpenShell gateway offline")
+            if row["online"]:
+                rows.append(row)
+
+        def check(row):
+            try:
+                session = Session(self, row["path"])
+                session.name = row["name"]
+                return session.health()
+            except (OSError, ValueError, sp.SubprocessError):
+                return {"name": row["name"], "path": row["path"], "error": True}
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            return list(pool.map(check, rows))
+
+
+class Session:
+    def __init__(self, gateway, path):
+        self.gateway = gateway
+        self.cfg = gateway.config
+        self.path = workspace(gateway.root, path)
+        self.project = gateway.root / self.path
+        self.key = storage_id(gateway.host, self.path)
+        self.title = f"{gateway.host} / {self.path}"
+        self.workdir = "/sandbox/Projects/" + self.path
+        self.cwd = "/sandbox/Projects/" + path
+        self.state = state_dir()
+        self.online = self.state / (self.key + ".online")
+        self.packages = Packages(gateway, self.path)
+        self.access = Access(self.state, self.key, self.project, self.workdir)
+        self.selection = self.packages.names()
+        self.image = self.packages.image(self.selection)
+        self.sandbox = [*gateway.cli, "sandbox"]
+        self.legacy_provider_bin = None
+        self.editors = editors(Path.home())
+        self.unit = self.key + "-t3.service"
+
+    @property
+    def network(self):
+        return self.access.enabled("network")
+
+    @property
+    def adb(self):
+        return self.network and self.access.enabled("adb")
+
+    @property
+    def providers(self):
+        packages = self.cfg.get("providerPackages", {})
+        return [p for p in self.cfg.get("projectProviders", AGENTS)
+                if (self.network or p in AGENTS) and "-" + packages.get(p, p) not in self.selection]
+
+    def defaults(self):
+        return dict(item.split("=", 1) for item in self.cfg["agentEnv"]) | self.editors | {
+            "PROJECT_WORKDIR": self.workdir, "PROJECT_LABEL": self.title, "PROJECT_ROOT": self.workdir,
+            "ADB_SERVER_SOCKET": f"tcp:{ADB_HOST}:{ADB_PORT}",
+        }
+
+    def environment(self):
+        defaults = self.defaults()
+        if self.legacy_provider_bin:
+            defaults["PATH"] = self.legacy_provider_bin + ":" + defaults["PATH"]
+        values = self.access.env(defaults)
+        if not self.network:
+            for key in self.cfg.get("networkKeys", []):
+                if key != "JAVA_TOOL_OPTIONS" or key not in self.access.settings["env"]:
+                    values.pop(key, None)
+        if not self.adb:
+            values.pop("ADB_SERVER_SOCKET", None)
+        return values
+
+    def env_args(self, create=False):
+        values = self.environment()
+        if create:
+            # OpenShell strips proxy variables when starting the workload.
+            # The image restores only entries explicitly supplied here.
+            for key in self.cfg.get("networkKeys", []):
+                if key in values and self.network:
+                    values["PROJECT_PROXY_" + key] = values[key]
+        return [arg for key, value in values.items() for arg in ("--env", f"{key}={value}")]
+
+    def command(self, directory):
+        return [*self.sandbox, "exec", "-n", self.name, "--no-login-shell",
+                "--workdir", directory, *self.env_args()]
+
+    def configure(self, kind, action, args):
+        print(self.title)
+        if kind == "package":
+            self.packages.change(action, args)
+            return
+        self.access.change(kind, action, args, self.defaults())
+        if kind == "config":
+            print("network:", "on (default)" if self.network else "off (Claude and Codex only)")
+            adb = "on (default)" if self.access.enabled("adb") else "off"
+            print("adb:", adb if self.network else f"off while network is off, configured {adb}")
+            if action != "list":
+                return
+            print("\nPackages")
+            self.packages.show()
+        if kind in ("config", "path"):
+            print("\nHost access")
+            self.access.show_paths()
+            print("\nPrivate sandbox access")
+            print("[required] read/write home /sandbox")
+            for mode, paths in self.cfg.get("filesystem", {}).items():
+                label = "read only" if mode == "read_only" else "read/write"
+                print(f"[required] {label}: {', '.join(paths)}")
+        if kind in ("config", "env"):
+            print("\nEnvironment")
+            fixed = dict(item.split("=", 1) for item in self.cfg.get("imageEnv", []))
+            defaults = self.defaults() | fixed
+            current = self.environment() | fixed
+            for key in sorted(defaults.keys() | current.keys()):
+                if key not in current:
+                    print(f"[removed] {key} (default {defaults[key]})")
+                elif key in self.access.settings["env"]:
+                    default = f" (default {defaults[key]})" if key in defaults else ""
+                    print(f"[custom] {key}={current[key]}{default}")
+                else:
+                    status = "required" if managed_env(key) or key == "PATH" else "default"
+                    print(f"[{status}] {key}={current[key]}")
+
+    @property
+    def execute(self):
+        return self.command(self.workdir)
+
+    def create(self):
+        data = self.key + "-state"
+        mounts = [volume(data, self.cfg["dataPath"])]
+        mounts.extend(self.access.mounts(self.key, volume, host=self.gateway.host))
+        shared_memory = "/dev/shm" in self.access.paths
+        policy = []
+        if not self.network:
+            key = "offlineSharedMemoryPolicy" if shared_memory else "offlinePolicy"
+            policy = ["--policy", self.cfg[key]]
+        elif shared_memory:
+            policy = ["--policy", self.cfg["sharedMemoryPolicy"]]
+        run("docker", "run", "--rm", "--user", "0", "--network", "none",
+            "--entrypoint", "/bin/chown", "-v", data + ":/data",
+            self.image, f"{os.getuid()}:1000", "/data")
+        providers = []
+        for provider in self.providers:
+            if provider not in AGENTS and sp.run(
+                    [*self.gateway.cli, "provider", "get", provider], stdin=sp.DEVNULL,
+                    stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
+                print(f"{provider} unavailable. After a vault refresh, run pm shell again from the host.",
+                      file=sys.stderr)
+                continue
+            providers.append(provider)
+        run(*self.sandbox, "create", "--name", self.name, "--detach",
+            "--from", self.image, "--no-auto-providers", *policy,
+            *(arg for provider in providers for arg in ("--provider", provider)),
+            "--cpu", self.cfg["cpu"],
+            "--label", "matrix-project=" + self.key,
+            "--label", "matrix-revision=" + self.revision(providers),
+            "--label", "matrix-settings=" + self.settings_id(),
+            *self.env_args(create=True),
+            "--driver-config-json", json.dumps({"docker": {"mounts": mounts}}),
+            "--", "/bin/t3-start", self.port)
+
+    def revision(self, providers=None):
+        if providers is None:
+            providers = self.providers
+        settings = [self.image, providers, self.settings_id(), str(self.access.sdk) in self.access.paths]
+        return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:16]
+
+    def settings_id(self):
+        # Provider availability and image upgrades can vary independently
+        # of the owner's access decisions. Do not reconnect with stale grants.
+        settings = [self.selection, *self.access.revision()]
+        return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:16]
+
+    def restart_required(self, labels):
+        applied = labels.get("matrix-settings")
+        if applied is None:
+            return bool(self.selection or self.access.revision())
+        return applied != self.settings_id()
+
+    def check_settings(self, labels):
+        if self.restart_required(labels):
+            raise ValueError("This shell still has its previous access. Run pm shell stop "
+                             "on the host, then reopen the project.")
+
+    def attached_providers(self):
+        return {p["name"] for p in self.gateway.pages(
+            "providers", "sandbox", "provider", "list", self.name,
+            timeout=10, stdin=sp.DEVNULL, stderr=sp.DEVNULL)}
+
+    def verify_network(self):
+        if self.network:
+            return
+        # A global policy or a manually attached provider can change the
+        # sandbox independently of our labels. Check before granting entry.
+        base = json.loads(output(*self.gateway.cli, "policy", "get", self.name, "--base", "-o", "json"))
+        if (base.get("policy_source") != "sandbox" or base["policy"].get("network_policies")
+                or self.attached_providers().difference(self.providers)):
+            raise ValueError(f"{self.name} has extra network access. Check its OpenShell policy and providers.")
+
+    def attach_project_providers(self):
+        # Older shells and shells created before a vault refresh can lack tool
+        # providers. OpenShell adds their policy and sign-in to new exec sessions.
+        # Leave the agent providers and any manually attached providers alone.
+        tools = [p for p in self.providers if p not in AGENTS]
+        if not tools:
+            return
+        try:
+            attached = self.attached_providers()
+        except (OSError, sp.SubprocessError, ValueError, KeyError, TypeError):
+            print("pm shell: could not check tool sign-ins. Reopen from the host to retry.", file=sys.stderr)
+            return
+        for provider in tools:
+            if provider in attached:
+                continue
+            try:
+                sp.run([*self.sandbox, "provider", "attach", self.name, provider, "--wait", "--timeout", "20"],
+                       check=True, timeout=30, stdin=sp.DEVNULL, stdout=sp.DEVNULL, stderr=sp.DEVNULL)
+            except (OSError, sp.SubprocessError):
+                print(f"pm shell: {provider} is not ready. Check the Matrix vault and reopen from the host.",
+                      file=sys.stderr)
+                continue
+            print(f"pm shell: connected {provider} for new sessions. Already open terminals keep their old settings.",
+                  file=sys.stderr)
+
+    def ensure(self, action):
+        with (self.state / (self.key + ".lock")).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.access.settings = self.access.read()
+            self.selection = self.packages.names()
+            if action == "pair-running":
+                # The browser's inventory may predate a stop. Automatic
+                # discovery must never provision or start a sandbox.
+                self.name = self.online.read_text()
+                info = self.gateway.inventory().get(self.name, {})
+                if (info.get("phase") != "Ready" or
+                        (info.get("labels") or {}).get("matrix-project") != self.key):
+                    raise ValueError("Shell is no longer running")
+                self.check_settings(info["labels"])
+                self.verify_network()
+                self.port = self.active_port()
+                self.environment_id = self.read_identity()
+                if not self.environment_id:
+                    raise ValueError("T3 unavailable")
+                self.ensure_forward()
+                self.issue_pairing("connect")
+                return
+            if action != "stop":
+                self.image = self.packages.ensure_image(self.selection)
+            # Two projects can request the same readable name concurrently.
+            with (self.state / "names.lock").open("a") as names:
+                fcntl.flock(names, fcntl.LOCK_EX)
+                inventory = self.gateway.inventory()
+                names_by_path = self.gateway.names(inventory, workspaces(self.gateway.root))
+                self.name = next((name for path, name in names_by_path if path == self.path), None)
+                if not self.name:
+                    raise ValueError(f"Missing project: {self.path}")
+                print(f"{self.title}  [{self.name}]", file=sys.stderr)
+                phase = inventory.get(self.name, {}).get("phase")
+                if action == "stop":
+                    self.stop(phase)
+                    self.stop_branches(inventory)
+                    return
+                labels = inventory.get(self.name, {}).get("labels") or {}
+                if phase and phase not in ("Stopped", "Completed"):
+                    self.check_settings(labels)
+                if phase and labels.get("matrix-revision") != self.revision():
+                    if phase in ("Stopped", "Completed"):
+                        self.access.release(self.key)
+                        with (self.state / (self.key + ".retired")).open("a") as retired:
+                            retired.write(self.name + "\n")
+                        self.name = dict(self.gateway.names(inventory, workspaces(self.gateway.root)))[self.path]
+                        phase = None
+                    else:
+                        print("Shell settings changed. Stop and reopen this shell to update tools, "
+                              "mounts and the T3 environment.", file=sys.stderr)
+                self.port = allocate_port(self.state, self.key, self.cfg["address"])
+                if not phase:
+                    self.create()
+                elif phase in ("Stopped", "Completed"):
+                    self.access.mounts(self.key, volume)
+                    run(*self.sandbox, "start", self.name)
+                elif phase == "Error":
+                    raise ValueError(f"{self.name} is in Error. Run pm shell stop and try again.")
+                elif self.name == self.key:
+                    print("Reusing the older image. When finished, run pm shell stop and then "
+                          "pm shell on the host for the new tools and name.", file=sys.stderr)
+            self.wait_ready()
+            self.verify_network()
+            self.legacy_provider_bin = None
+            if phase and labels.get("matrix-project") == self.key:
+                self.attach_project_providers()
+                if (self.network and "networkRule" in self.cfg and "matrix-settings" not in labels
+                        and labels.get("matrix-revision") != self.revision()):
+                    try:
+                        self.gateway.prepare_network(self.name)
+                        self.gateway.prepare_provider_launchers(self.name)
+                        self.legacy_provider_bin = self.cfg["providerBin"]
+                    except (OSError, sp.SubprocessError, ValueError, KeyError) as error:
+                        print(f"pm shell: could not update networking for {self.name}: {error}", file=sys.stderr)
+            if self.adb:
+                self.prepare_adb()
+            if self.cfg.get("tmuxConfig") and "-tmux" not in self.selection:
+                self.prepare_tmux()
+            if "-codex" not in self.selection:
+                self.prepare_codex()
+            self.instructions()
+            # Ordinary pm shell and agents are visible in T3 too.
+            self.t3(action)
+
+    def stop_forward(self, unit):
+        # A failed forward can be in auto-restart. is-active returns false
+        # then, but the unit still holds the old sandbox name.
+        if output("systemctl", "--user", "show", "-p", "LoadState", "--value", unit) == "loaded":
+            run("systemctl", "--user", "stop", unit)
+
+    def ensure_forward(self):
+        if sp.run(["systemctl", "--user", "is-active", "--quiet", self.unit]).returncode:
+            self.stop_forward(self.unit)
+            run("systemd-run", "--user", "--collect", "--unit", self.unit,
+                "--property=Restart=on-failure", "--property=RestartSec=5s",
+                "--setenv=PATH=" + os.environ["PATH"],
+                *self.gateway.cli, "forward", "start", f'{self.cfg["address"]}:{self.port}', self.name)
+
+    def stop(self, phase):
+        self.stop_owned(self.key, self.name, phase)
+
+    def stop_owned(self, key, name, phase):
+        (self.state / (key + ".online")).unlink(missing_ok=True)
+        self.stop_forward(key + "-t3.service")
+        if phase and phase not in ("Stopped", "Completed"):
+            run(*self.sandbox, "stop", name)
+        self.access.release(key)
+
+    def stop_branches(self, inventory):
+        # Only an explicit project stop should interrupt a pre-upgrade
+        # branch terminal. Match the owner's label, never a name prefix.
+        old_keys = {storage_id(self.gateway.host, str(branch.relative_to(self.gateway.root)))
+                    for group in directories(self.project) if group.name.startswith("branches")
+                    for branch in directories(group)}
+        for name, info in inventory.items():
+            key = (info.get("labels") or {}).get("matrix-project")
+            if key in old_keys and (info["phase"] not in ("Stopped", "Completed") or
+                                    (self.state / (key + ".online")).exists()):
+                print(f"Stopping previous branch shell {name}", file=sys.stderr)
+                self.stop_owned(key, name, info["phase"])
+
+    def active_port(self):
+        port = int((self.state / (self.key + ".port")).read_text())
+        if port not in range(18000, 20000) or self.online.read_text() != self.name:
+            raise ValueError("Inactive shell")
+        return str(port)
+
+    def probe(self, *args):
+        try:
+            return output(*self.command("/bin"), "--no-tty", "--", *args,
+                          timeout=10, stdin=sp.DEVNULL, stderr=sp.DEVNULL)
+        except (OSError, sp.SubprocessError):
+            return None
+
+    def read_identity(self):
+        descriptor = self.probe("curl", "--noproxy", "*", "-fsS", "--max-time", "3",
+                                f"http://127.0.0.1:{self.port}{T3_DESCRIPTOR}")
+        return environment_id(descriptor or "")
+
+    def wait_ready(self):
+        for _ in range(90):
+            self.environment_id = self.read_identity()
+            if self.environment_id:
+                return
+            time.sleep(2)
+        raise ValueError(f"T3 did not start in {self.name}. Check openshell logs -g {self.gateway.host} {self.name}")
+
+    def health(self):
+        # Never return account details, device serials or command output to
+        # the web service or journal.
+        self.port = self.active_port()
+        identity = self.read_identity()
+        if not identity:
+            raise ValueError("T3 unavailable")
+        # Restore a lost forward after a reboot. A stop clears the online
+        # marker under this same lock, so a check cannot undo it.
+        with (self.state / (self.key + ".lock")).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if self.active_port() != self.port:
+                raise ValueError("Inactive shell")
+            self.ensure_forward()
+        # Health checks run independently of ensure(), including in older
+        # images. Ask OpenShell itself for the two authenticated reads.
+        direct = ["env", "NO_PROXY=*", "no_proxy=*"]
+        github = gitlab = None
+        if self.network and "-gh" not in self.selection:
+            github = self.probe(*direct, "gh", "api", "--hostname", "github.com", "--silent", "user") is not None
+        if self.network and "-glab" not in self.selection:
+            gitlab = self.probe(*direct, "glab", "api", "--hostname", self.cfg["gitlabHost"], "--silent", "user") is not None
+        devices = self.probe("adb", "devices") if self.adb else None
+        android = "unavailable" if self.adb else "off"
+        if devices is not None:
+            states = [line.split("\t", 1)[1] for line in devices.splitlines() if "\t" in line]
+            android = "ready" if "device" in states else "no device" if not states else "not ready"
+        return dict(name=self.name, path=self.path, port=int(self.port), environmentId=identity,
+                    github=github, gitlab=gitlab, android=android)
+
+    def prepare_adb(self):
+        # The host owns USB and the device authorizations. Use its normal adb
+        # (including Android Studio's version) and keep its listener local.
+        try:
+            sp.run(["adb", "-L", f"tcp:localhost:{ADB_PORT}", "start-server"],
+                   check=True, stdin=sp.DEVNULL, stdout=sys.stderr, timeout=10)
+            # Update existing project sandboxes too. Merge just this rule,
+            # leaving the providers and any user-approved rules alone.
+            policy = [*self.gateway.cli, "policy"]
+            base = json.loads(output(*policy, "get", self.name, "--base", "-o", "json"))
+            if "matrix_adb" not in (base["policy"].get("network_policies") or {}):
+                run(*policy, "update", self.name, "--rule-name", "matrix_adb",
+                    "--binary", "/nix/store/*-android-tools-*/bin/adb",
+                    "--binary", "/sandbox/Opt/Android/Sdk/platform-tools/adb",
+                    "--add-endpoint", f"{ADB_HOST}:{ADB_PORT}::tcp", "--wait")
+        except (OSError, sp.SubprocessError, ValueError) as error:
+            print(f"pm shell: ADB unavailable on {self.gateway.host}: {error}", file=sys.stderr)
+
+    def sync_file(self, source, target):
+        digest = hashlib.sha256(Path(source).read_bytes()).hexdigest()
+        if self.probe("sha256sum", target) == f"{digest}  {target}":
+            return False
+        run(*self.sandbox, "upload", "--no-git-ignore", self.name, str(source), target)
+        return True
+
+    def prepare_tmux(self):
+        # Also update existing sandboxes without stopping their tmux servers.
+        changed = self.sync_file(self.cfg["tmuxConfig"], TMUX_CONFIG)
+        if changed and self.probe("tmux", "has-session") is not None:
+            run(*self.command("/bin"), "--no-tty", "--", "tmux", "source-file", TMUX_CONFIG)
+
+    def prepare_codex(self):
+        # Older project images have Neovim only.
+        if "vim" in self.editors.values() and self.probe("which", "vim") is None:
+            self.editors = {k: ("nvim" if v == "vim" else v) for k, v in self.editors.items()}
+        preferences = codex_preferences(Path.home())
+        if preferences and self.cfg.get("codexMerge") and "-python3" not in self.selection:
+            data = self.cfg["dataPath"]
+            helper = f"{data}/project-codex-merge.pyz"
+            self.sync_file(self.cfg["codexMerge"], helper)
+            sp.run([*self.command("/bin"), "--no-tty", "--", "python3", "-I", helper,
+                    f"{data}/codex/config.toml", "-"], input=json.dumps(preferences).encode(),
+                   check=True, stdout=sys.stderr)
+        # Also cover plain `codex` in a shell or T3 terminal. Keep this in
+        # the sandbox's own CODEX_HOME so older images get the setting too.
+        features = [*self.execute, "--no-tty", "--", "codex", "features"]
+        try:
+            current = output(*features, "list", stdin=sp.DEVNULL)
+            if re.search(r"^daemon_auto_start\s+\S+\s+true$", current, re.MULTILINE):
+                run(*features, "disable", "daemon_auto_start")
+        except sp.CalledProcessError:
+            print("pm shell: could not set Codex defaults. Use codex --no-daemon.", file=sys.stderr)
+
+    def instructions(self):
+        rules = Path.home() / ".claude/CLAUDE.md"
+        if not rules.is_file():
+            raise ValueError(f"Missing {rules}")
+        # Copy just the instructions. Neither agent needs the host login files.
+        data = self.cfg["dataPath"]
+        codex_rules = Path.home() / ".codex/AGENTS.md"
+        for dest, source in (("claude/CLAUDE.md", rules),
+                             ("codex/AGENTS.md", codex_rules if codex_rules.is_file() else rules)):
+            run(*self.sandbox, "upload", "--no-git-ignore", self.name, str(source.resolve()), f"{data}/{dest}")
+        # CLAUDE.md refers to these three files for project scripts. Copy
+        # only those files, never mount another project or its secrets.
+        if self.project.name != "Common":
+            for relative in ("docs/project-scripts.md", "templates/project-script.sh",
+                             "templates/project-script.py"):
+                source = self.gateway.root / "Common" / relative
+                if source.is_file() and source.resolve() == source:
+                    run(*self.sandbox, "upload", "--no-git-ignore", self.name, str(source),
+                        "/sandbox/Projects/Common/" + relative)
+
+    def t3(self, action):
+        marker = self.state / (self.key + ".registered")
+        if not marker.exists():
+            added = sp.run([*self.execute, "--no-tty", "--", "t3", "project", "add",
+                            self.workdir, "--title", self.title], stdin=sp.DEVNULL,
+                           stdout=sp.PIPE, stderr=sp.STDOUT, text=True)
+            if added.returncode and "already exists" not in added.stdout.lower():
+                raise ValueError(added.stdout)
+            marker.touch()
+        address = self.cfg["address"]
+        self.ensure_forward()
+        url = f'http://{self.cfg["dnsName"]}:{self.port}'
+        for _ in range(30):
+            reply = sp.run(["curl", "--noproxy", "*", "-fsS", "--max-time", "2",
+                            f"http://{address}:{self.port}{T3_DESCRIPTOR}"],
+                           stdin=sp.DEVNULL, stdout=sp.PIPE, stderr=sp.DEVNULL)
+            if reply.returncode == 0 and environment_id(reply.stdout) == self.environment_id:
+                break
+            time.sleep(1)
+        else:
+            raise ValueError(f"T3 forward failed. Check systemctl --user status {self.unit}")
+        print(self.title, url, file=sys.stderr if action == "connect" else sys.stdout, flush=True)
+        self.online.write_text(self.name)
+        if action in ("pair", "add", "connect"):
+            self.issue_pairing(action)
+        else:
+            print("Project shells in T3:", self.cfg["t3Web"], file=sys.stderr)
+
+    def issue_pairing(self, action):
+        url = f'http://{self.cfg["dnsName"]}:{self.port}'
+        issued = output(*self.execute, "--no-tty", "--", "t3", "auth", "pairing", "create",
+                        "--base-url", url, "--ttl", "10m", "--json", stdin=sp.DEVNULL)
+        link = json.loads(issued)["pairUrl"]
+        pairing = pairing_request(self.cfg["t3Web"], link, self.gateway.host)
+        if pairing["host"] != url:
+            raise ValueError("Unexpected T3 pairing port")
+        if action == "connect":
+            print(json.dumps(dict(pairing, expectedEnvironmentId=self.environment_id)))
+            return
+        secrets = self.project / "secrets"
+        if secrets.is_symlink():
+            raise ValueError("Refusing a symlinked secrets folder")
+        secrets.mkdir(mode=0o700, exist_ok=True)
+        dest = secrets / (self.gateway.host + "-" + self.name + "-pair.txt")
+        with tempfile.NamedTemporaryFile(mode="w", dir=secrets, delete=False) as file:
+            file.write(link + "\n")
+        os.replace(file.name, dest)
+        if action == "add":
+            add_environment(self.cfg["t3Web"], link, self.gateway.host, self.path)
+        else:
+            print(f"One use within 10 minutes. Saved in {dest}\n{link}")
+
+    def enter(self, action):
+        # The shared daemon runs a writable copy under CODEX_HOME. Only the
+        # packaged Codex may use OpenShell's model provider.
+        commands = {"open": ["bash", "-i"], "claude": ["claude"], "codex": ["codex", "--no-daemon"],
+                    "resume": ["bash", "-c", '''
+                        if compgen -G "$CLAUDE_CONFIG_DIR/projects/*/*.jsonl" >/dev/null; then
+                            exec claude --continue
+                        fi
+                        exec claude
+                    ''']}
+        if action in commands:
+            command = commands[action]
+            if self.cfg.get("persistentTerminals"):
+                label = f"{action}-{time.strftime('%H%M%S')}-{os.getpid()}"
+                command = ["tmux", "new-session", "-s", label, "--", *command]
+            directory = self.cwd if str(self.project) in self.access.paths else self.workdir
+            argv = [*self.command(directory), "--tty", "--", *command]
+            if shell_clipboard.enabled(action):
+                shell_clipboard.terminal(argv, self.gateway.host, lambda: self.name, action)
+            os.execvp("openshell", argv)
+
+
+def remote_sandbox(ssh, path):
+    # Look up the owning project's actual name, including collision suffixes.
+    project = path.split("/")[0]
+    rows = output(*ssh, "matrix-project-shell list", stdin=sp.DEVNULL, timeout=12)
+    for line in rows.splitlines()[1:]:
+        _, phase, folder, name = line.split("\t")
+        if folder == project and phase == "Ready":
+            return name
+    raise ValueError("Remote shell is not running")
+
+
+def main(config, argv):
+    gateway = Gateway(config)
+    parser = argparse.ArgumentParser(prog="pm shell", formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""One shell per project. Run inside a project or select one explicitly with --pick.
+Project settings on the selected host (use --project NAME outside a project)
+  pm shell config                            show all defaults and changes
+  pm shell config network on|off             off keeps only Claude and Codex model access
+  pm shell config adb on|off                 allow the host's Android devices when online
+  pm shell package add|remove|reset NAME ... pm shell package list
+  pm shell path add a+rwx ~/.mozbuild        pm shell path list
+  pm shell path a-w ~/.mozbuild              pm shell path remove ~/.mozbuild
+  pm shell path add a+r SOURCE /sandbox/DEST
+  pm shell path add a+rw /dev/shm            private shared memory
+  pm shell env set JAVA_HOME=/sandbox/jdk    pm shell env list
+  pm shell env add NAME                      copy a non-secret value from this host
+  pm shell env remove|reset NAME             pm shell path reset SOURCE
+Run pm shell stop and reopen to apply changes. Use OpenShell providers for secrets.""")
+    parser.add_argument("action", nargs="?", default="open",
+                        choices=("list", "open", "claude", "resume", "codex", "t3", "pair", "add", "stop",
+                                 "config", "package", "path", "env", "catalog", "live", "health", "connect", "pair-running"))
+    parser.add_argument("path", nargs="?", help="Directory relative to this machine's projects folder")
+    parser.add_argument("values", nargs="*")
+    parser.add_argument("--project", help="Project name for host-side settings")
+    parser.add_argument("--host", choices=config["projectHosts"])
+    parser.add_argument("--pick", action="store_true", help="Choose machine and project")
+    args = parser.parse_intermixed_args(argv)
+    if not args.host:
+        args.host = pick(config["projectHosts"], "Machine > ") if args.pick else gateway.host
+    settings = args.action in ("config", "package", "path", "env")
+    listing = args.action in ("list", "catalog", "live", "health")
+    if not settings and (args.project or args.values):
+        parser.error("Only config, package, path and env take --project or additional arguments")
+    path = args.project if settings else args.path
+    if not listing and not path and not args.pick:
+        path = current(gateway.root)
+        if not path:
+            raise ValueError(f"Run pm shell inside a project under {gateway.root}")
+        project = workspace(gateway.root, path)
+        if settings:
+            path = project
+    if args.host != gateway.host:
+        # Pass a relative selection only. The remote host resolves its own
+        # projects root, runs its own gateway and allocates its own T3 port.
+        ssh = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8", args.host]
+        desktop = shell_clipboard.enabled(args.action)
+        if not listing and not path:
+            rows = output(*ssh, "matrix-project-shell list", stdin=sp.DEVNULL).splitlines()[1:]
+            path = pick((row for row in rows if "/" not in row.split("\t")[2]), "Project > ").split("\t")[2]
+        if args.action == "add":
+            # Run the browser here even if the sandbox is on the other host.
+            # Older launchers also print the direct link last for 'pair'.
+            command = ["matrix-project-shell", "pair", "--host", args.host, "--", path]
+            result = output(*ssh, shlex.join(command), stdin=sp.DEVNULL)
+            add_environment(config["t3Web"], result.rpartition("\n")[2], args.host, path.split("/")[0])
+            return
+        command = ["matrix-project-shell", args.action, "--host", args.host]
+        if settings:
+            command += ["--project", path, "--", args.path or "list", *args.values]
+        elif path and not listing:
+            command += ["--", path]
+        interactive = not listing and args.action not in ("connect", "pair-running")
+        tty = "-t" if sys.stdin.isatty() and interactive else "-T"
+        remote = ["ssh", tty, *ssh[1:], shlex.join(command)]
+        if desktop:
+            shell_clipboard.terminal(remote, args.host, lambda: remote_sandbox(ssh, path), args.action)
+        os.execvp("ssh", remote)
+    if args.action in ("catalog", "live", "health"):
+        command = {"catalog": gateway.catalog, "live": gateway.live, "health": gateway.health}
+        print(json.dumps(list(command[args.action]())))
+        return
+    if args.action == "list":
+        print("MACHINE\tSTATE\tPROJECT\tSANDBOX")
+        print(*gateway.rows(), sep="\n")
+        return
+    if not path:
+        path = pick(workspaces(gateway.root), "Project > ")
+    if settings:
+        validate(gateway.root, path)
+        kind, action, values = args.action, args.path or "list", args.values
+        if kind == "config" and action in ("package", "path", "env"):
+            kind, action, values = action, values[0] if values else "list", values[1:]
+        session = Session(gateway, path)
+        with (session.state / (session.key + ".lock")).open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            session.configure(kind, action, values)
+        return
+    if args.action in ("connect", "pair-running"):
+        validate(gateway.root, path)
+    session = Session(gateway, path)
+    session.ensure(args.action)
+    session.enter(args.action)
+
+
+if __name__ == "__main__":
+    for key in ("OPENSHELL_GATEWAY", "OPENSHELL_GATEWAY_ENDPOINT", "OPENSHELL_WORKSPACE",
+                "DOCKER_HOST", "DOCKER_CONTEXT"):
+        os.environ.pop(key, None)
+    try:
+        main(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2:])
+    except (OSError, ValueError, sp.SubprocessError) as error:
+        sys.exit(f"pm shell: {error}")

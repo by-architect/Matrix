@@ -1,0 +1,263 @@
+"""Exercise independent shell services without contacting Docker or a real gateway."""
+
+from contextlib import redirect_stderr, redirect_stdout
+import io
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/server/openshell"))
+import matrix_shell
+import standalone_shell as shell
+
+
+class StandaloneShellTest(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.home = Path(temp.name)
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
+        self.spec = dict(name="notes", gateway="here", image="localhost/notes:1", policy="/policy.yaml",
+                         environment={}, paths=[], providers=[], command=[])
+        self.cli = ("openshell", "-g", "here", "--workspace", "default", "sandbox")
+        self.ls = (*self.cli, "list", "-o", "json", "--page-token")
+        self.calls = []
+        self.sandboxes = []
+        self.volumes = {}
+        self.enterContext(patch.object(shell, "run", self.run_command))
+
+    def run_command(self, *args):
+        self.calls.append(args)
+        if args[:-1] == self.ls:
+            return json.dumps({"sandboxes": self.sandboxes})
+        if args[:3] == ("docker", "volume", "create"):
+            def fields(flag):
+                return dict(args[i + 1].split("=", 1) for i, arg in enumerate(args) if arg == flag)
+
+            self.volumes.setdefault(args[-1], dict(Driver="local", Options=fields("--opt"), Labels=fields("--label")))
+        elif args[:3] == ("docker", "volume", "inspect"):
+            return json.dumps([self.volumes[args[-1]]])
+        elif args == (*self.cli, "delete", "notes"):
+            self.sandboxes.clear()
+        elif args[:len(self.cli)] != self.cli:
+            self.fail(f"Unexpected command {args}")
+
+    def existing(self, phase):
+        self.sandboxes = [dict(name="notes", phase=phase, labels={
+            "matrix-shell": "notes", "matrix-shell-revision": shell.digest(self.spec)
+        })]
+
+    def matrix(self, *args):
+        spec = self.home / "notes.json"
+        spec.write_text(json.dumps(self.spec))
+        registry = {"notes": dict(spec=str(spec), packages=["vim"], network=False)}
+        with redirect_stdout(io.StringIO()) as stdout:
+            matrix_shell.main(registry, list(args))
+        return stdout.getvalue()
+
+    def test_list_is_local_and_only_reports_configured_names(self):
+        self.assertIn("Missing", self.matrix("list"))
+        self.existing("Ready")
+        self.sandboxes.append(dict(name="unrelated", phase="Ready"))
+        output = self.matrix("list")
+        self.assertIn("notes", output)
+        self.assertIn("Ready", output)
+        self.assertNotIn("unrelated", output)
+        self.assertEqual(self.calls, [(*self.ls, ""), (*self.ls, "")])
+
+    def test_config_views_are_offline_and_never_edit_settings(self):
+        self.spec.update(environment={"EDITOR": "vim"}, providers=["example"])
+        config = json.loads(self.matrix("config", "notes"))
+        self.assertEqual(config["packages"], ["vim"])
+        self.assertFalse(config["network"])
+        self.assertNotIn("image", config)
+        for action, field in [("package", "packages"), ("env", "environment"),
+                              ("provider", "providers"), ("path", "paths")]:
+            self.assertEqual(json.loads(self.matrix(action, "list", "notes")), config[field])
+            self.assertEqual(json.loads(self.matrix(field, "notes")), config[field])
+            with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                self.matrix(action, "add", "notes")
+        self.assertEqual(self.calls, [])
+
+    def test_exec_preserves_arguments_and_open_starts_a_stopped_shell(self):
+        self.spec["environment"] = {"NOTE": "$HOME; echo no"}
+        self.existing("Ready")
+        command = ["cat", "file name", "--help", "--verbose", "--pick", "--", "*", "$(false)", ""]
+        base = [*self.cli, "exec", "-n", "notes", "--no-login-shell", "--workdir", "/sandbox",
+                "--env", "NOTE=$HOME; echo no"]
+        with patch.object(matrix_shell.os, "execvp") as execute:
+            self.matrix("exec", "notes", "--", *command)
+            execute.assert_called_once_with("openshell", [*base, "--", *command])
+            self.matrix("notes", *command)
+            execute.assert_called_with("openshell", [*base, "--", *command])
+            with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True):
+                matrix_shell.session(self.spec, "exec", ["codex"])
+                execute.assert_called_with("openshell", [*base, "--tty", "--", "codex"])
+            self.existing("Stopped")
+            for args in [("open", "notes"), ("notes",)]:
+                self.matrix(*args)
+                self.assertEqual(self.calls[-1], (*self.cli, "start", "notes"))
+                execute.assert_called_with("openshell", [*base, "--tty", "--", "/bin/sh", "-i"])
+
+    def test_pick_chooses_only_configured_shells_and_preserves_command_flags(self):
+        self.existing("Ready")
+        with patch.object(matrix_shell.subprocess, "run") as pick, patch.object(matrix_shell.os, "execvp") as execute:
+            pick.return_value = subprocess.CompletedProcess([], 0, stdout="notes\n")
+            for args in [("--pick",), ("open", "--pick")]:
+                self.matrix(*args)
+                self.assertEqual(execute.call_args.args[1][-4:], ["--tty", "--", "/bin/sh", "-i"])
+            pick.assert_called_with(["fzf", "--reverse", "--prompt", "Shell > "],
+                                    input="notes", text=True, stdout=subprocess.PIPE)
+            self.matrix("--pick", "gh", "issue", "list", "--help")
+            self.assertEqual(execute.call_args.args[1][-5:], ["--", "gh", "issue", "list", "--help"])
+            self.assertEqual(json.loads(self.matrix("config", "--pick"))["name"], "notes")
+            self.assertEqual(json.loads(self.matrix("package", "list", "--pick")), ["vim"])
+            execute.reset_mock()
+            self.calls.clear()
+            pick.return_value = subprocess.CompletedProcess([], 130, stdout="")
+            with self.assertRaises(SystemExit) as cancelled:
+                self.matrix("--pick")
+            self.assertEqual(cancelled.exception.code, 130)
+            pick.return_value = subprocess.CompletedProcess([], 0, stdout="foreign\n")
+            with self.assertRaises(ValueError):
+                self.matrix("--pick")
+            with self.assertRaisesRegex(ValueError, "No shells"):
+                matrix_shell.main({}, ["--pick"])
+            execute.assert_not_called()
+            self.assertEqual(self.calls, [])
+
+    def test_start_and_stop_do_not_create_or_replace_a_sandbox(self):
+        self.existing("Stopped")
+        self.matrix("start", "notes")
+        self.existing("Ready")
+        self.matrix("stop", "notes")
+        self.assertEqual(self.calls, [(*self.ls, ""), (*self.cli, "start", "notes"),
+                                      (*self.ls, ""), (*self.cli, "stop", "notes")])
+
+    def test_unknown_missing_stale_and_foreign_shells_cannot_be_used(self):
+        with redirect_stderr(io.StringIO()):
+            for args in [("open", "other"), ("exec", "notes", "--"), ("stop", "other")]:
+                with self.assertRaises(SystemExit):
+                    self.matrix(*args)
+        self.assertEqual(self.calls, [])
+        with patch.object(matrix_shell.os, "execvp") as execute:
+            with self.assertRaisesRegex(ValueError, "missing"):
+                self.matrix("start", "notes")
+            self.existing("Ready")
+            self.spec["environment"]["EDIT"] = "changed"
+            self.assertIn("Outdated", self.matrix("status", "notes"))
+            with self.assertRaisesRegex(ValueError, "out of date"):
+                self.matrix("exec", "notes", "--", "pwd")
+            self.existing("Ready")
+            self.sandboxes[0]["labels"]["matrix-project"] = "pm-notes"
+            self.assertIn("Name in use", self.matrix("list"))
+            for action in ("open", "start", "stop"):
+                with self.assertRaisesRegex(ValueError, "another sandbox"):
+                    self.matrix(action, "notes")
+            execute.assert_not_called()
+        self.assertTrue(all(call == (*self.ls, "") for call in self.calls))
+
+    def test_login_has_no_implicit_grants(self):
+        shell.manage(self.spec, "start")
+        self.assertEqual(self.calls, [(*self.ls, ""),
+            (*self.cli, "create", "--name", "notes", "--detach", "--no-auto-providers",
+             "--from", "localhost/notes:1", "--policy", "/policy.yaml",
+             "--label", "matrix-shell=notes", "--label", "matrix-shell-revision=" + shell.digest(self.spec))])
+
+    def test_opt_in_values_are_literal_and_limited_to_this_shell(self):
+        folder = self.home / "Work folder"
+        folder.mkdir()
+        file = self.home / "one.txt"
+        file.write_text("hello")
+        self.spec.update(
+            environment={"NOTES": "$HOME/notes = $(echo hello)", "EMPTY": ""},
+            command=["/bin/my-tool", "a b", "--version"], providers=["model"],
+            paths=[dict(source=str(folder), target="/sandbox/work", readOnly=False),
+                   dict(source=str(file), target="/sandbox/file", readOnly=True)])
+        shell.manage(self.spec, "start")
+        args = self.calls[-1]
+        self.assertEqual(args[args.index("--env"):args.index("--driver-config-json")],
+                         ("--env", "NOTES=$HOME/notes = $(echo hello)", "--env", "EMPTY=", "--provider", "model"))
+        self.assertEqual(list(args[args.index("--") + 1:]), self.spec["command"])
+        work, item = json.loads(args[args.index("--driver-config-json") + 1])["docker"]["mounts"]
+        self.assertFalse(work["read_only"])
+        self.assertEqual(work["target"], "/sandbox/work")
+        self.assertEqual(self.volumes[work["source"]]["Options"], dict(device=str(folder), type="none", o="bind"))
+        self.assertTrue(item["read_only"])
+        self.assertEqual(item["subpath"], "item")
+        volume = self.volumes[item["source"]]
+        self.assertEqual(volume["Labels"]["openshell.ai/sandbox-attachable-workspace"], "default")
+        self.assertEqual(volume["Labels"]["openshell.ai/sandbox-attachable"], "true")
+        self.assertEqual(volume["Options"]["o"], "bind,ro")
+        shared = Path(volume["Options"]["device"])
+        self.assertEqual(list(shared.iterdir()), [shared / "item"])
+        self.assertTrue((shared / "item").samefile(file))
+        self.existing("Ready")
+        shell.manage(self.spec, "stop")
+        self.assertFalse((shared / "item").exists())
+        self.assertEqual(file.read_text(), "hello")
+        self.existing("Stopped")
+        shell.manage(self.spec, "start")
+        self.assertTrue((shared / "item").samefile(file))
+        self.assertEqual(self.calls[-1], (*self.cli, "start", "notes"))
+
+    def test_reuse_restart_and_shutdown(self):
+        for phase, actions in [("Ready", []), ("Completed", ["start"]), ("Stopped", ["start"]),
+                               ("Error", ["stop", "start"])]:
+            with self.subTest(phase=phase):
+                self.existing(phase)
+                self.calls.clear()
+                shell.manage(self.spec, "start")
+                self.assertEqual(self.calls[1:], [(*self.cli, action, "notes") for action in actions])
+        self.existing("Ready")
+        shell.manage(self.spec, "stop")
+        self.assertEqual(self.calls[-1], (*self.cli, "stop", "notes"))
+
+    def test_replace_only_after_settings_change(self):
+        self.existing("Stopped")
+        self.spec["environment"]["COLOR"] = "blue"
+        shell.manage(self.spec, "start")
+        self.assertEqual(self.calls[1:3], [(*self.cli, "delete", "notes"), (*self.ls, "")])
+        self.assertIn("COLOR=blue", self.calls[-1])
+        self.assertIn("matrix-shell-revision=" + shell.digest(self.spec), self.calls[-1])
+
+    def test_existing_shell_on_later_page_is_left_running(self):
+        self.existing("Ready")
+        pages = [json.dumps({"sandboxes": [], "next_page_token": "more"}),
+                 json.dumps({"sandboxes": self.sandboxes})]
+        with patch.object(shell, "run", side_effect=pages) as run:
+            shell.manage(self.spec, "start")
+            self.assertEqual([call.args for call in run.call_args_list], [(*self.ls, ""), (*self.ls, "more")])
+
+    def test_foreign_names_and_failed_lookups_never_change_a_sandbox(self):
+        for action in ("start", "stop"):
+            for labels in ({}, {"matrix-project": "pm-123"}, {"matrix-shell": "another"}):
+                self.sandboxes = [dict(name="notes", phase="Ready", labels=labels)]
+                with self.assertRaisesRegex(ValueError, "another sandbox"):
+                    shell.manage(self.spec, action)
+        self.assertTrue(all(call == (*self.ls, "") for call in self.calls))
+        with patch.object(shell, "run", side_effect=subprocess.CalledProcessError(1, "openshell")) as run:
+            with self.assertRaises(subprocess.CalledProcessError):
+                shell.manage(self.spec, "start")
+            run.assert_called_once()
+
+    def test_missing_paths_links_and_unexpected_volumes_fail_before_replacement(self):
+        self.existing("Ready")
+        source = self.home / "folder"
+        share = dict(source=str(source), target="/sandbox/folder", readOnly=True)
+        self.spec["paths"] = [share]
+        with self.assertRaises(FileNotFoundError):
+            shell.manage(self.spec, "start")
+        source.symlink_to(self.home)
+        with self.assertRaisesRegex(ValueError, "symbolic links"):
+            shell.manage(self.spec, "start")
+        source.unlink()
+        source.mkdir()
+        self.volumes["matrix-shell-notes-" + shell.digest(share)] = dict(Driver="local", Options={}, Labels={})
+        with self.assertRaisesRegex(ValueError, "volume"):
+            shell.manage(self.spec, "start")
+        self.assertNotIn((*self.cli, "delete", "notes"), self.calls)

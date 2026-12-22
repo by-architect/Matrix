@@ -1,0 +1,119 @@
+# Portable settings shared by project shells and independent sandboxes.
+# Never copy a host home directory, Git credential helper or login file.
+{ pkgs, lib, home }:
+let
+  git = home.programs.git.settings or { };
+  tmux = home.programs.tmux or { };
+in
+{
+  credentials = {
+    matrix-github = {
+      binary = "gh";
+      keyVariable = "GH_TOKEN";
+      host = "api.github.com";
+      item = "matrix-system-accounts";  # setup-script looks up its gitItem at runtime
+      header = "authorization";
+    };
+    matrix-gitlab = {
+      binary = "glab";
+      keyVariable = "GITLAB_TOKEN";
+      host = home.programs.glab.host or "gitlab.com";
+      item = "gitlab.com";
+      header = "private-token";
+    };
+  };
+
+  # Only the signed-in tool goes directly to its provider. A global NO_PROXY
+  # for GitLab or GitHub would break ordinary web and Git requests there.
+  providerLaunchers = credentials: lib.mapAttrs' (_: spec: lib.nameValuePair spec.binary ''
+    #!/bin/sh
+    export NO_PROXY="''${NO_PROXY:-},${spec.host}"
+    export no_proxy="$NO_PROXY"
+    exec /bin/${spec.binary} "$@"
+  '') credentials;
+  installLaunchers = launchers: lib.concatStringsSep "\n" (lib.mapAttrsToList (tool: script: ''
+    if test -L bin/${tool}; then
+      mkdir -p etc/openshell
+      target="$(readlink bin/${tool})"
+      substitute ${pkgs.writeText "openshell-${tool}" script} etc/openshell/${tool} \
+        --replace-fail '/bin/${tool} ' "$target "
+      chmod 755 etc/openshell/${tool}
+      ln -sfn /etc/openshell/${tool} bin/${tool}
+    fi
+  '') launchers);
+
+  gitConfig = withDelta: pkgs.writeText "gitconfig" (lib.generators.toGitINI (
+    builtins.intersectAttrs { init = null; push = null; submodule = null; } git
+    // { user = builtins.intersectAttrs { name = null; email = null; } (git.user or { }); }
+    // lib.optionalAttrs withDelta { core.pager = "delta"; }
+  ));
+  nvimConfig = pkgs.writeText "init.lua" (lib.concatMapStringsSep "\n" builtins.readFile [
+    ../../home-manager/apps/nvim/config/lua/config/options.lua
+    ../../home-manager/apps/nvim/config/lua/config/portable-keymap.lua
+  ]);
+  glabConfig = ../../home-manager/apps/glab/preferences.yml;
+  # The mail-fetch archive can be mounted read-only. Keep the search
+  # database in the sandbox and leave message names and flags alone.
+  notmuchConfig = mailRoot: pkgs.writeText "notmuch-config" ''
+    [database]
+    path=/sandbox/.local/share/notmuch/default
+    mail_root=${mailRoot}
+    [maildir]
+    synchronize_flags=false
+    [new]
+    tags=
+  '';
+  notmuchLauncher = ''
+    #!/bin/sh
+    case "$1" in
+      search|show|count|address) /bin/notmuch new --quiet || exit $? ;;
+    esac
+    exec /bin/notmuch "$@"
+  '';
+  # Vim has no separate desktop config. Match the portable Neovim options.
+  vimConfig = pkgs.writeText "vimrc" ''
+    set nocompatible
+    let g:netrw_banner = 0
+    set number relativenumber nowrap
+    set tabstop=4 softtabstop=4 shiftwidth=4 expandtab autoindent smartindent
+    set noswapfile nobackup noundofile
+    set incsearch ignorecase smartcase hlsearch
+    set termguicolors background=dark signcolumn=yes
+    set splitright splitbelow mouse=a
+    let mapleader = " "
+    nnoremap <C-d> <C-d>zz
+    nnoremap <C-u> <C-u>zz
+    nnoremap n nzzzv
+    nnoremap N Nzzzv
+    vnoremap < <gv
+    vnoremap > >gv
+    vnoremap J :m '>+1<CR>gv=gv
+    vnoremap K :m '<-2<CR>gv=gv
+    xnoremap <leader>p "_dP
+    vnoremap p "_dp
+    noremap <leader>d "_d
+    nnoremap <silent> <Esc> :nohlsearch<CR>
+    nnoremap Q <nop>
+    nnoremap <leader>o <C-w>v
+    nnoremap <leader>b <C-w>s
+  '';
+  tmuxConfig = if !(tmux ? sharedConfig) then null else pkgs.writeText "tmux.conf" (with tmux; ''
+    set -g default-terminal "${terminal}"
+    set -g base-index ${toString baseIndex}
+    setw -g pane-base-index ${toString baseIndex}
+    set -g status-keys ${keyMode}
+    set -g mode-keys ${keyMode}
+    set -g mouse ${if mouse then "on" else "off"}
+    setw -g aggressive-resize ${if aggressiveResize then "on" else "off"}
+    setw -g clock-mode-style ${if clock24 then "24" else "12"}
+    unbind C-b
+    set -g prefix ${prefix}
+    bind ${prefix} send-prefix
+    set -s escape-time ${toString escapeTime}
+    ${lib.optionalString disableConfirmationPrompt ''
+      bind-key & kill-window
+      bind-key x kill-pane
+    ''}
+    ${sharedConfig}
+  '');
+}

@@ -1,0 +1,329 @@
+"""Host-only settings, shell creation, and interactive clipboard boundaries."""
+
+import contextlib
+import io
+import json
+import os
+from pathlib import Path
+import shlex
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/server/t3code"))
+import project_shell as shell
+import shell_clipboard as clip
+
+
+class AccessTest(unittest.TestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.home = Path(tmp)
+        self.root = self.home / "Projects"
+        self.folder = self.root / "Sample/branches/main"
+        self.folder.mkdir(parents=True)
+        (self.root / "Other").mkdir()
+        self.sdk = self.home / "build tools"
+        self.sdk.mkdir()
+        self.enterContext(patch.object(Path, "home", return_value=self.home))
+        self.enterContext(patch.object(Path, "cwd", return_value=self.folder))
+        self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
+        self.cfg = dict(gateway="one", projectHosts=["one", "two"], projectRoot=str(self.root),
+                        image="example", cpu="2", dataPath="/sandbox/data", sharedMemoryPolicy="private.yaml",
+                        agentEnv=["JAVA_HOME=/default", "PATH=/bin:/usr/bin"])
+        self.gateway = shell.Gateway(self.cfg)
+
+    def session(self, path="Sample"):
+        s = shell.Session(self.gateway, path)
+        s.name = "sample"
+        s.port = "18001"
+        return s
+
+    def command(self, *args):
+        shell.main(self.cfg, list(args))
+
+    def test_modes_are_incremental_and_removal_restores_old_revision(self):
+        initial = self.session().revision()
+        self.command("path", "add", "a+r", str(self.sdk))
+        self.command("path", "a+x", str(self.sdk))
+        self.command("path", "a+w", str(self.sdk))
+        self.command("path", "a-w", str(self.sdk))
+        s = self.session("Sample/branches/main")
+        self.assertEqual(s.access.settings["paths"][str(self.sdk)],
+                         dict(target="/sandbox/build tools", mode="rx"))
+        self.assertNotEqual(s.revision(), initial)
+        self.assertEqual(self.session("Other").revision(), initial)
+        self.assertEqual(s.access.record.stat().st_mode & 0o777, 0o600)
+        self.sdk.rmdir()
+        self.command("path", "remove", str(self.sdk))
+        self.assertEqual(self.session().revision(), initial)
+
+    def test_unsafe_paths_and_targets_do_not_replace_grants(self):
+        self.command("path", "add", "a+rw", str(self.sdk), "/sandbox/tools")
+        link = self.home / "link"
+        link.symlink_to(self.sdk)
+        for mode, source, dest in [
+            ("a+r", link, "/sandbox/test"), ("a+r", self.home, "/sandbox/everything"),
+            ("a+r", self.root, "/sandbox/Projects"), ("a+r", self.root, "/sandbox/data/secret"),
+            ("a+r", self.root, "/sandbox/../etc"), ("a+r", self.root, "/sandbox/tools/overlap"),
+            ("a+r", self.sdk, "/bin"), ("a+z", self.sdk, "/sandbox/tools"),
+            ("a+rw", "/run", "/sandbox/bus"), ("a+r", "/dev/shm", "/sandbox/shm"),
+        ]:
+            with self.subTest(source=source, dest=dest), self.assertRaises(ValueError):
+                self.command("path", "add", mode, str(source), dest)
+        self.assertEqual(self.session().access.settings["paths"],
+                         {str(self.sdk): dict(target="/sandbox/tools", mode="rw")})
+
+    def test_file_only_shares_one_inode_and_release_drops_link(self):
+        file = self.sdk / "tool"
+        file.write_text("ok")
+        (self.sdk / "private").write_text("other file")
+        self.command("path", "add", "a+rx", str(file), "/sandbox/tool")
+        session = self.session()
+        with patch.object(shell, "volume", return_value={}) as volume:
+            mounts = session.access.mounts(session.key, volume)
+        self.assertEqual(mounts, [{"subpath": "item"}])
+        directory = volume.call_args.args[2]
+        self.assertEqual(list(directory.iterdir()), [directory / "item"])
+        self.assertTrue(file.samefile(directory / "item"))
+        self.assertTrue(volume.call_args.kwargs["read_only"])
+        session.access.release(session.key)
+        self.assertFalse((directory / "item").exists())
+        self.assertEqual(file.read_text(), "ok")
+
+    def test_environment_reaches_create_and_exec_and_shm_is_private(self):
+        self.command("path", "add", "a+rx", str(self.sdk), "/sandbox/sdk")
+        self.command("path", "add", "a+rw", "/dev/shm")
+        self.command("env", "set", f"JAVA_HOME={self.sdk}/jdk", "PATH=$HOME/bin:$PATH", "TEXT=one = two")
+        s = self.session()
+        with patch.object(shell, "volume", return_value={}) as volume, patch.object(shell, "run") as run:
+            s.create()
+        self.assertEqual(volume.call_count, 3)
+        create = run.call_args.args
+        self.assertEqual(create[create.index("--policy")+1], "private.yaml")
+        self.assertEqual(volume.call_args.args[2], self.sdk)
+        for command in (create, s.execute):
+            self.assertIn("JAVA_HOME=/sandbox/sdk/jdk", command)
+            self.assertNotIn("JAVA_HOME=/default", command)
+            self.assertIn("PATH=/sandbox/bin:/bin:/usr/bin", command)
+            self.assertIn("TEXT=one = two", command)
+        self.command("env", "reset", "JAVA_HOME", "PATH", "TEXT")
+        self.assertIn("JAVA_HOME=/default", self.session().execute)
+
+    def test_list_defaults_remove_and_restore_for_one_project(self):
+        sdk = self.home / "Opt/Android/Sdk"
+        sdk.mkdir(parents=True)
+        self.cfg.update(defaultPackages=["go", "git", "tmux"], requiredPackages=["curl", "t3"],
+                        packageBuilder="builder")
+        initial = self.session().revision()
+        self.command("config")
+        for text in ("one / Sample", "network: on", "adb: on", "Required: curl, t3",
+                     "Default: git, go, tmux", "[default] JAVA_HOME=/default",
+                     f"[default] a+rwx  {self.root}/Sample", f"[default] a+rx  {sdk}"):
+            self.assertIn(text, self.out.getvalue())
+        with patch.object(shell.Packages, "ensure_image") as build:
+            self.command("config", "package", "remove", "go")
+            build.assert_called_once_with(["-go"])
+            with self.assertRaisesRegex(ValueError, "required"):
+                self.command("package", "remove", "curl")
+            self.command("package", "list")
+            self.assertIn("Removed: go", self.out.getvalue())
+        self.command("config", "env", "remove", "JAVA_HOME", "EDITOR")
+        self.command("path", "a-w", str(self.root / "Sample"))
+        self.command("config", "path", "remove", str(sdk))
+        s = self.session("Sample/branches/main")
+        self.assertNotEqual(s.image, self.cfg["image"])
+        self.assertEqual(s.access.paths, {str(self.root / "Sample"): dict(target=s.workdir, mode="rx")})
+        with patch.object(shell, "volume", return_value={}) as volume, patch.object(shell, "run") as run:
+            s.create()
+        self.assertEqual(volume.call_count, 2)
+        self.assertTrue(volume.call_args.kwargs["read_only"])
+        self.assertEqual(volume.call_args.args[2], self.root / "Sample")
+        for command in (run.call_args.args, s.execute):
+            self.assertFalse(any(arg.startswith(("JAVA_HOME=", "EDITOR=")) for arg in command))
+        other = self.session("Other")
+        self.assertIn("JAVA_HOME=/default", other.execute)
+        self.assertIn(str(sdk), other.access.paths)
+        self.assertEqual(other.revision(), initial)
+        self.command("package", "add", "go")
+        self.command("path", "reset", str(self.root / "Sample"), str(sdk))
+        self.command("env", "reset", "JAVA_HOME", "EDITOR")
+        self.assertEqual(self.session().revision(), initial)
+
+    def test_removing_project_share_uses_private_directory(self):
+        self.command("path", "remove", str(self.root / "Sample"))
+        s = self.session("Sample/branches/main")
+        with patch.object(shell, "volume", return_value={}) as volume, patch.object(shell, "run"):
+            s.create()
+        volume.assert_called_once_with(s.key + "-state", "/sandbox/data")
+        with patch.object(os, "execvp") as execute:
+            s.enter("open")
+        args = execute.call_args.args[1]
+        self.assertEqual(args[args.index("--workdir") + 1], s.workdir)
+
+    def test_network_off_retains_agent_providers_but_no_relay_tool_signins_or_adb(self):
+        self.cfg.update(projectProviders=["claude", "codex", "matrix-github", "matrix-gitlab"],
+                        offlinePolicy="offline.yaml", offlineSharedMemoryPolicy="offline-shm.yaml",
+                        networkRule={}, networkKeys=["HTTPS_PROXY", "JAVA_TOOL_OPTIONS"])
+        self.cfg["agentEnv"] += ["HTTPS_PROXY=http://proxy", "JAVA_TOOL_OPTIONS=-Dhttps.proxyPort=3129"]
+        original = self.session()
+        self.command("config", "network", "off")
+        self.assertIn("network: off", self.out.getvalue())
+        self.assertTrue(self.session("Other").network)
+        for policy in ("offline.yaml", "offline-shm.yaml"):
+            if "shm" in policy:
+                self.command("path", "add", "a+rw", "/dev/shm")
+            s = self.session("Sample/branches/main")
+            with patch.object(shell, "volume", return_value={}), patch.object(shell, "run") as run, \
+                    patch.object(shell.sp, "run") as inspect:
+                s.create()
+            inspect.assert_not_called()
+            create = run.call_args.args
+            self.assertIn("--no-auto-providers", create)
+            self.assertEqual(create[create.index("--policy") + 1], policy)
+            self.assertEqual([create[i+1] for i, arg in enumerate(create) if arg == "--provider"],
+                             ["claude", "codex"])
+            for command in (create, s.execute):
+                self.assertFalse(any(arg.startswith(("PROJECT_PROXY_", "HTTPS_PROXY=", "JAVA_TOOL_OPTIONS=",
+                                                      "ADB_SERVER_SOCKET=")) for arg in command))
+            self.assertNotEqual(s.revision(), original.revision())
+        self.command("config", "network", "on")
+        self.command("config", "adb", "off")
+        s = self.session()
+        self.assertTrue(s.network)
+        self.assertFalse(s.adb)
+        self.assertIn("PROJECT_PROXY_HTTPS_PROXY=http://proxy", s.env_args(create=True))
+        self.command("env", "remove", "HTTPS_PROXY")
+        self.assertNotIn("PROJECT_PROXY_HTTPS_PROXY=http://proxy", self.session().env_args(create=True))
+        with self.assertRaises(ValueError):
+            self.command("config", "network", "maybe")
+
+    def test_settings_change_refuses_stale_live_sandbox_until_stopped(self):
+        self.cfg.update(address="127.0.0.1", networkRule={})
+        old = self.session()
+        info = dict(phase="Ready", labels={"matrix-project": old.key, "matrix-settings": old.settings_id(),
+                                          "matrix-revision": old.revision()})
+        old.online.write_text(old.name)
+        self.command("config", "network", "off")
+        s = self.session()
+        with patch.object(self.gateway, "inventory", return_value={s.name: info}), \
+                patch.object(s, "wait_ready"), patch.object(s, "instructions"), patch.object(s, "t3"), \
+                patch.object(s, "verify_network") as verify, \
+                patch.object(s, "prepare_codex"), patch.object(s, "prepare_adb") as adb, \
+                patch.object(shell, "run") as run, patch.object(s, "create") as create, \
+                patch.object(self.gateway, "prepare_network") as relay:
+            row = next(row for row in self.gateway.catalog() if row["path"] == "Sample")
+            self.assertTrue(row["restart"])
+            self.assertFalse(row["online"])
+            for action in ("open", "connect", "pair-running"):
+                with self.assertRaisesRegex(ValueError, "pm shell stop"):
+                    s.ensure(action)
+            info["phase"] = "Stopped"
+            s.ensure("open")
+            self.assertFalse(s.network)
+            create.assert_called_once()
+            info.update(phase="Ready", labels={"matrix-project": s.key, "matrix-settings": s.settings_id()})
+            s.ensure("connect")
+            self.assertEqual(verify.call_count, 2)
+            adb.assert_not_called()
+            relay.assert_not_called()
+            run.assert_not_called()
+
+    def test_offline_entry_rejects_new_network_rules_and_tool_providers(self):
+        self.command("config", "network", "off")
+        s = self.session()
+        with patch.object(shell, "output") as output, patch.object(s, "attached_providers") as providers:
+            providers.return_value = {"claude", "codex"}
+            output.return_value = json.dumps(dict(policy_source="sandbox", policy={"network_policies": {}}))
+            s.verify_network()
+            providers.return_value.add("matrix-gitlab")
+            with self.assertRaisesRegex(ValueError, "extra network access"):
+                s.verify_network()
+            providers.return_value.clear()
+            for source, rules in [("global", {}), ("sandbox", {"matrix_network": {}}), ("sandbox", {"matrix_adb": {}})]:
+                output.return_value = json.dumps(dict(policy_source=source, policy={"network_policies": rules}))
+                with self.assertRaisesRegex(ValueError, "extra network access"):
+                    s.verify_network()
+
+    def test_offline_health_only_checks_local_t3(self):
+        self.command("config", "network", "off")
+        s = self.session()
+        with patch.object(s, "probe") as probe, patch.object(s, "active_port", return_value=s.port), \
+                patch.object(s, "ensure_forward"), patch.object(s, "read_identity", return_value="project-id"):
+            result = s.health()
+        self.assertEqual(result["environmentId"], "project-id")
+        self.assertIsNone(result["github"])
+        self.assertIsNone(result["gitlab"])
+        self.assertEqual(result["android"], "off")
+        probe.assert_not_called()
+
+    def test_env_is_an_explicit_snapshot_with_atomic_validation(self):
+        with patch.dict(os.environ, TEST_VISIBLE="a", TEST_PRIVATE="b"):
+            self.command("env", "add", "TEST_VISIBLE")
+        for item in ("bad-key=value", "HOME=/etc", "TEST=x\ny", "GH_TOKEN=test", "TEST=" + "a"*8192):
+            with self.assertRaises(ValueError):
+                self.command("env", "set", "PARTIAL=1", item)
+        self.assertEqual(self.session().access.settings["env"], {"TEST_VISIBLE": "a"})
+        self.command("env", "list")
+        self.assertIn("TEST_VISIBLE=a", self.out.getvalue())
+
+    def test_remote_host_receives_literal_settings_for_selected_project(self):
+        for args in [("env", "set", "XX=$(echo hello)"), ("path", "add", "a+r", "~/build tools"),
+                     ("config", "network", "off")]:
+            with patch.object(os, "execvp", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
+                self.command(*args, "--host", "two")
+            remote = shlex.split(execute.call_args.args[1][-1])
+            self.assertEqual(remote, ["matrix-project-shell", args[0], "--host", "two",
+                                      "--project", "Sample", "--", *args[1:]])
+
+
+class ClipboardTest(unittest.TestCase):
+    def test_image_uploaded_only_to_requested_shell(self):
+        def collect(host, sandbox, image):
+            self.assertEqual((host, sandbox), ("host", "selected"))
+            self.assertEqual(image.read_bytes(), b"test png")
+            return "/tmp/test.png"
+        with patch.object(clip, "clipboard", side_effect=[b"image/png\ntext/plain", b"test png"]), \
+                patch.object(clip, "upload", side_effect=collect) as upload:
+            self.assertEqual(clip.paste("host", lambda: "selected", None),
+                             b"\x1b[200~/tmp/test.png\x1b[201~")
+            self.assertFalse(upload.call_args.args[2].exists())
+
+    def test_file_uri_needs_confirmation_and_never_sends_siblings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "hello there"
+            file.write_text("hello")
+            for allow in (True, False):
+                with patch.object(clip, "clipboard", side_effect=[b"text/uri-list", file.as_uri().encode()]), \
+                        patch.object(clip, "upload", return_value="/tmp/test") as upload:
+                    result = clip.paste("owner", lambda: "sample", lambda files, name: allow and files == [file])
+                    self.assertEqual(bool(result), allow)
+                    self.assertEqual(upload.call_count, int(allow))
+            with self.assertRaises(ValueError):
+                clip.file_list(b"file://other-host/tmp/item")
+
+    def test_plain_text_cannot_end_the_paste_or_upload_paths(self):
+        with patch.object(clip, "clipboard", side_effect=[b"text/plain", b"/etc/hosts\x1b[201~\nhello"]), \
+                patch.object(clip, "upload") as upload:
+            data = clip.paste("host", None, None)
+        upload.assert_not_called()
+        self.assertEqual(data, b"\x1b[200~/etc/hosts[201~\nhello\x1b[201~")
+
+    def test_tmux_copy_is_forwarded_even_when_split_at_any_byte(self):
+        for end in (b"\a", b"\x1b\\"):
+            seq = b"\x1b]52;c;SGVsbG8=" + end
+            expected = b"\x1bPtmux;" + seq.replace(b"\x1b", b"\x1b\x1b") + b"\x1b\\"
+            for i in range(len(seq)+1):
+                copy = clip.TerminalCopy()
+                got = copy.feed(b"before" + seq[:i]) + copy.feed(seq[i:] + b"after")
+                self.assertEqual(got, b"before" + expected + b"after")
+        query = b"\x1b]52;c;?\a"
+        self.assertEqual(clip.TerminalCopy().feed(query), query)
+
+    def test_remote_lookup_uses_project_root_even_with_old_branches(self):
+        rows = "head\nhost\tReady\tSample\tsample\nhost\tReady\tSample/branches/main\tsample-main"
+        with patch.object(shell, "output", return_value=rows):
+            self.assertEqual(shell.remote_sandbox(["ssh", "host"], "Sample/branches/main/sub"), "sample")
+            with self.assertRaises(ValueError):
+                shell.remote_sandbox(["ssh", "host"], "Other/branches/missing")

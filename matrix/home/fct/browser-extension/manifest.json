@@ -1,0 +1,31 @@
+{
+  "manifest_version": 2,
+  "name": "fct downloads",
+  "version": "1.0.0",
+  "description": "Hands every download to aria2c through fct, so it shows in fct status and the bar. The toolbar button turns it off and on.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "fct-downloads@matrix",
+      "strict_min_version": "115.0"
+    }
+  },
+  "permissions": [
+    "downloads",
+    "cookies",
+    "nativeMessaging",
+    "storage",
+    "webRequest",
+    "<all_urls>"
+  ],
+  "background": {
+    "scripts": ["background.js"]
+  },
+  "icons": {
+    "48": "icon.svg",
+    "96": "icon.svg"
+  },
+  "browser_action": {
+    "default_icon": "icon.svg",
+    "default_title": "fct downloads"
+  }
+}
