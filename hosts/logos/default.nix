@@ -68,6 +68,7 @@ in
 
     # Each start of the phone, in `matrix log boot` like the PCs' starts; it notifies at once.
     ../../modules/android/services/boot-watch
+    ../../modules/android/services/daily-reboot
 
     # Its texts in Matrix, one room per conversation, and what is written there sent as texts: the SMS bridge on
     # mjolnir (modules/server/synapse/sms.nix). The phone's own SMS app sends them (settings in section 5).
@@ -638,6 +639,12 @@ in
   # user's home (section 1's imports), where the PCs read them over SSH.
   services.password-watch.user = me.user;
   services.boot-watch.user = me.user;
+
+  # The phone's local time. Android may keep apps locked until the first unlock.
+  services.daily-reboot = {
+    enable = true;
+    time = "03:00";
+  };
 
   # The SMS bridge on mjolnir (synapse.bridges.sms.port there), over the tailnet.
   services.sms-bridge.server = "http://${net.hosts.mjolnir.ip}:8090";

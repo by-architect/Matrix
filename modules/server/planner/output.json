@@ -1,0 +1,25 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["tag", "items"],
+  "properties": {
+    "tag": {"type": "string"},
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "title", "start", "end", "due", "project", "location"],
+        "properties": {
+          "kind": {"type": "string", "enum": ["event", "personal", "project"]},
+          "title": {"type": "string"},
+          "start": {"type": "string"},
+          "end": {"type": "string"},
+          "due": {"type": "string"},
+          "project": {"type": "string"},
+          "location": {"type": "string"}
+        }
+      }
+    }
+  }
+}

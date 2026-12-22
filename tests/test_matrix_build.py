@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import pty
+import runpy
 import select
 import shlex
 import shutil
@@ -11,6 +12,7 @@ import subprocess as sp
 import tempfile
 import time
 import unittest
+import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,11 +34,35 @@ let
   }).config.security.sudo.extraRules;
 in builtins.mapAttrs (host: _: rules host) (import ../../helpers/host-data.nix {})
 """
+TIMERS = """
+let
+  timer = host: let
+    file = import (../../../hosts + "/${host}/default.nix");
+    settings = (file (builtins.mapAttrs (_: _: null) (builtins.functionArgs file))).services.matrix;
+    module = import ./. {
+      config.networking.hostName = host;
+      config.services.matrix.securityUpdates = {
+        inherit (settings.securityUpdates) enable;
+        calendar = module.options.services.matrix.securityUpdates.calendar.default;
+      };
+      lib = {
+        mkOption = opt: opt;
+        mkMerge = sections: builtins.elemAt sections 1;
+        mkIf = enabled: body: if enabled then body else {};
+        getExe = app: "/bin/" + app.name;
+      };
+      pkgs.writeShellApplication = app: app;
+    };
+  in module.config.systemd.user;
+in builtins.mapAttrs (host: _: timer host) (import ../../helpers/host-data.nix {})
+"""
 PREAMBLE = r"""
 set -euo pipefail
 BUILD_TARGETS="$FIXTURE/targets"
 BUILD_WORKER="$FIXTURE/bin/worker"
 export MATRIX_SYSTEM_JOB="$HOME/system-job"
+export MATRIX_RUNNING_LOCK="$HOME/running.lock"
+export MATRIX_SECURITY_CHECK="$FIXTURE/bin/security-check"
 help_wanted() { return 1; }
 fail() { echo "$*" >&2; }
 """
@@ -59,28 +85,106 @@ case "$tool" in
     shift
     exec "$@"
     ;;
+  logger)
+    [[ $* == --journald ]]
+    cat >> "$HOME/announcements"
+    ;;
   pmc)
     [[ $1 == limited ]]
     shift
     exec "$@"
     ;;
   git)
+    if [[ $1 == clone && $2 == --quiet ]]; then
+      [[ $* == "clone --quiet --shared --branch main -- $HOME/Matrix "* ]]
+      cp -R "$HOME/Matrix" "${!#}"
+      exit
+    fi
     if [[ $1 == clone ]]; then
       [[ $* == "clone --branch main -- $MATRIX_BUILD_REPO $HOME/Matrix" ]]
       cp -R "$FIXTURE/source" "$HOME/Matrix"
       exit
     fi
-    [[ $PWD == "$HOME/Matrix" ]]
+    [[ $PWD == "$HOME/Matrix" || $PWD == "$TMPDIR/"*/Matrix ]]
     case "$1" in
       branch) echo "${BRANCH:-main}" ;;
-      -c) [[ $* == "-c submodule.recurse=false pull --ff-only${MATRIX_BUILD_REPO:+ $MATRIX_BUILD_REPO main}" ]] ;;
+      -c)
+        [[ $* == "-c submodule.recurse=false pull --ff-only${MATRIX_BUILD_REPO:+ $MATRIX_BUILD_REPO main}" ]]
+        if [[ -e $HOME/pushed ]]; then
+          cp "$HOME/pushed" flake.lock
+          echo "${RACE:-new}" > revision
+        fi
+        ;;
+      status) echo "${DIRTY:-}" ;;
+      config) [[ $2 == --get && $3 == branch.main.remote ]]; echo origin ;;
+      remote) [[ $* == "remote get-url --push origin" ]]; echo https://example.invalid/Matrix ;;
+      rev-parse)
+        if [[ $2 == FETCH_HEAD ]]; then echo "${FETCHED:-old}"
+        elif [[ -e revision ]]; then cat revision
+        else echo old; fi
+        ;;
       diff) [[ ! -f changed ]] ;;
-      commit) [[ $* == 'commit --only -m Update flake inputs -- flake.lock' ]] ;;
-      push) exit "${PUSH_RC:-0}" ;;
+      commit)
+        if [[ $PWD == "$HOME/Matrix" ]]; then
+          [[ $* == 'commit --only -m Update flake inputs -- flake.lock' ]]
+        else
+          [[ $* == 'commit --only -m Update Nixpkgs for security fixes -- flake.lock' ]]
+          echo new > revision
+        fi
+        ;;
+      push)
+        if [[ $PWD != "$HOME/Matrix" && ${PUSH_RC:-0} == 0 ]]; then cp flake.lock "$HOME/pushed"; fi
+        exit "${PUSH_RC:-0}"
+        ;;
       *) exit 92 ;;
     esac
     ;;
+  curl)
+    if [[ -n ${OFFLINE:-} ]]; then exit 7; fi
+    case "${!#}" in
+      https://api.github.com/repos/CVEProject/cvelistV5/releases/latest) echo '{"tag_name":"cve_2026-12-01_1200Z"}' ;;
+      https://github.com/CVEProject/cvelistV5/releases/download/*) cat "$FIXTURE/feed.zip" ;;
+      *) exit 94 ;;
+    esac
+    ;;
+  vulnix)
+    [[ $1 == --closure && $2 == --json ]]
+    if [[ $3 == "$HOME/current-system" ]]; then
+      cat "$FIXTURE/before"
+      exit "${SCAN_RC:-2}"
+    fi
+    cat "$FIXTURE/after"
+    exit "${VERIFY_RC:-0}"
+    ;;
   nix)
+    if [[ $1 == path-info ]]; then
+      version=1.0
+      if [[ ${!#} != "$HOME/current-system" ]]; then version=${VERSION:-2.0}; fi
+      drv="$(printf '%s/%032d-sample-%s.drv' "$FIXTURE" 0 "$version")"
+      library="$(printf '%s/%032d-libfoo-%s.drv' "$FIXTURE" 0 "$version")"
+      touch "$drv" "$library"
+      printf '{"/nix/store/out":{"deriver":"%s"},"/nix/store/lib":{"deriver":"%s"}}\n' "$drv" "$library"
+      exit
+    fi
+    if [[ $PWD == "$TMPDIR/"*/Matrix ]]; then
+      case "$1" in
+        flake)
+          [[ $* == 'flake update nixpkgs nixpkgs-unstable' ]]
+          if ! cmp -s flake.lock "$FIXTURE/candidate"; then
+            cp "$FIXTURE/candidate" flake.lock
+            touch changed
+          fi
+          ;;
+        build)
+          [[ $* == "build --impure --no-update-lock-file --out-link $5 $PWD#nixosConfigurations.$CURRENT_HOST.config.system.build.toplevel" ]]
+          mkdir -p "$5/etc"
+          printf 'VERSION_ID="%s"\n' "${RELEASE:-26.05}" > "$5/etc/os-release"
+          exit "${BUILD_RC:-0}"
+          ;;
+        *) exit 95 ;;
+      esac
+      exit 0
+    fi
     [[ $PWD == "$HOME/Matrix" ]]
     if [[ $* == 'flake update' && -z ${NO_CHANGES:-} ]]; then touch changed; fi
     ;;
@@ -114,6 +218,8 @@ class MatrixBuild(unittest.TestCase):
             }}))
             cls.rules = json.loads(sp.check_output([*nix, "--json", "-E", RULES], cwd=MODULE,
                                                    env=dict(os.environ, MATRIX_VAULT_FILE=str(vault))))
+            cls.timers = json.loads(sp.check_output([*nix, "--json", "-E", TIMERS], cwd=MODULE,
+                                                    env=dict(os.environ, MATRIX_VAULT_FILE=str(vault))))
 
     def setUp(self):
         self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -148,9 +254,10 @@ class MatrixBuild(unittest.TestCase):
             path = bin_dir / name
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
-        for name in "ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env".split():
+        for name in "ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env curl vulnix logger".split():
             (bin_dir / name).symlink_to("stub")
-        self.env = dict(PATH=f"{bin_dir}:{os.environ['PATH']}", FIXTURE=str(self.root),
+        (self.root / "tmp").mkdir()
+        self.env = dict(PATH=f"{bin_dir}:{os.environ['PATH']}", FIXTURE=str(self.root), TMPDIR=str(self.root / "tmp"),
                         HOME=str(self.local), CURRENT_HOST=self.local.name,
                         SHELL=shutil.which("bash"), TERM="xterm", LANG="C.UTF-8")
 
@@ -162,6 +269,243 @@ class MatrixBuild(unittest.TestCase):
                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=8)
         self.assertEqual(result.returncode, code, result.stdout)
         return result.stdout
+
+    def test_mjolnir_shell_commands_use_the_local_launcher(self):
+        launcher = self.root / "bin/shell-launcher"
+        launcher.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$CURRENT_HOST" "$@"\n')
+        launcher.chmod(0o700)
+        env = dict(CURRENT_HOST=self.remote.name, HOME=str(self.remote), SHELL_CLI=str(launcher))
+        for group in ("shell", "shells"):
+            for args in (["list"], ["planner", "planner", "status"],
+                         ["project-manager", "matrix", "tasks", "list", "--text", "Two words"]):
+                self.assertEqual(self.call(group, *args, **env).splitlines(), ["mjolnir", *args])
+            self.assertEqual(self.call("help", group, **env).splitlines(), ["mjolnir", "--help"])
+
+    def security_fixture(self, early=None):
+        check = self.root / "bin/security-check"
+        source = (MODULE / "security-check.py").read_text()
+        check.write_text("#!/usr/bin/env python3\n" + source.replace(
+            'Path("/run/current-system")', 'Path.home() / "current-system"'))
+        check.chmod(0o700)
+        for home in (self.local, self.remote):
+            (home / "current-system/etc").mkdir(parents=True)
+            (home / "current-system/etc/os-release").write_text('VERSION_ID="26.05"\n')
+            pins = json.loads((ROOT / "flake.lock").read_text())
+            pins["nodes"]["nixpkgs"]["original"]["ref"] = "nixos-26.05"
+            pins["nodes"]["nixpkgs"]["locked"]["rev"] = "old"
+            (home / "running.lock").write_text(json.dumps(pins))
+            (home / "Matrix/flake.lock").write_text(json.dumps(pins))
+            pins["nodes"]["nixpkgs"]["locked"]["rev"] = "new"
+            (self.root / "candidate").write_text(json.dumps(pins))
+        (self.root / "before").write_text(json.dumps([dict(
+            pname="sample", version="1.0", affected_by=["CVE-2026-10000"])]))
+        (self.root / "after").write_text("[]")
+        self.write_feed(early)
+
+    def write_feed(self, early):
+        with zipfile.ZipFile(self.root / "feed.zip", "w") as feed:
+            if early:
+                feed.writestr("deltaCves/CVE-2026-22222.json", json.dumps(dict(
+                    cveMetadata=dict(cveId="CVE-2026-22222", state="PUBLISHED"),
+                    containers=dict(cna=dict(affected=[early])))))
+
+    def test_each_timer_runs_the_same_command_as_the_main_user(self):
+        for host, user in self.users.items():
+            with self.subTest(host=host):
+                units = self.timers[host]
+                timer = units["timers"]["matrix-security-update"]
+                service = units["services"]["matrix-security-update"]
+                for unit in (timer, service):
+                    self.assertEqual(unit["unitConfig"]["ConditionUser"], user)
+                self.assertTrue(timer["timerConfig"]["Persistent"])
+                self.assertEqual(timer["timerConfig"]["OnCalendar"], "*-*-* *:40:00")
+                self.assertIn("timers.target", timer["wantedBy"])
+                self.assertEqual(service["serviceConfig"]["ExecStart"], "/bin/matrix security-update")
+                self.assertIn(f"/etc/profiles/per-user/{user}", service["path"])
+                self.assertIn("/run/wrappers", service["path"])
+                self.assertFalse(service["restartIfChanged"])
+
+    def test_security_check_no_matches_or_bad_report_does_not_touch_checkout(self):
+        self.security_fixture()
+        self.call("build")
+        directory = self.local / ".local/state/matrix/builds"
+        build, = directory.glob("build-*.log")
+        (self.local / "calls").write_text("")
+        for report, rc, code in [("[]", "0", 0), ("", "2", 1), ("[]", "2", 1),
+                                 ('[{"affected_by": []}]', "2", 1)]:
+            (self.root / "before").write_text(report)
+            self.call("security-update", SCAN_RC=rc, code=code)
+        calls = (self.local / "calls").read_text()
+        for unwanted in ["git ", "nix flake", "nx-vault", "sudo "]:
+            self.assertNotIn(unwanted, calls)
+        self.assertTrue(build.exists())
+        self.assertEqual(len(list(directory.glob("security-*.log"))), 3)
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    def test_early_report_updates_only_an_affected_version(self):
+        product = dict(product="sample", defaultStatus="unaffected", versions=[dict(
+            version="1.0", status="affected", versionType="semver", lessThan="1.2")])
+        self.security_fixture(product)
+        (self.root / "before").write_text("[]")
+        output = self.call("security-update", SCAN_RC="0", VERSION="1.10")
+        self.assertIn("sample 1.0 -> 1.10  CVE-2026-22222", output)
+        calls = (self.local / "calls").read_text()
+        self.assertIn("git push https://example.invalid/Matrix main", calls)
+        self.assertEqual(calls.count("nixos-rebuild switch"), 1)
+        self.assertEqual((self.local / "Matrix/flake.lock").read_bytes(), (self.root / "candidate").read_bytes())
+        self.assertIn("MATRIX_NAME=sample\n", (self.local / "announcements").read_text())
+
+    def test_security_update_never_crosses_a_release(self):
+        self.security_fixture()
+        # A new release on main, even with a consistent, already updated lock.
+        lock = self.local / "Matrix/flake.lock"
+        pins = json.loads(lock.read_text())
+        pins["nodes"]["nixpkgs"]["original"]["ref"] = "nixos-26.11"
+        lock.write_text(json.dumps(pins))
+        self.assertIn("manual", self.call("security-update", code=1))
+        calls = self.local / "calls"
+        self.assertNotIn("nix flake update", calls.read_text())
+        # A changed system output despite unchanged input names.
+        lock.write_bytes((self.local / "running.lock").read_bytes())
+        self.assertIn("manual", self.call("security-update", RELEASE="26.11", code=1))
+        for unwanted in ["git commit", "git push", "sudo ", "logger "]:
+            self.assertNotIn(unwanted, calls.read_text())
+
+    def test_early_report_does_not_approve_a_downgrade(self):
+        product = dict(product="sample", defaultStatus="unaffected", versions=[dict(
+            version="1.0", status="affected", versionType="semver", lessThan="1.2")])
+        self.security_fixture(product)
+        (self.root / "before").write_text("[]")
+        output = self.call("security-update", SCAN_RC="0", VERSION="0.9")
+        self.assertIn("No matching security fixes", output)
+        self.assertNotIn("git push", (self.local / "calls").read_text())
+
+    def test_early_reports_skip_ambiguous_ranges_and_honor_withdrawals(self):
+        read_delta = runpy.run_path(str(MODULE / "security-check.py"))["read_delta"]
+        version = dict(version="1.0", status="affected", versionType="semver", lessThan="1.2")
+        product = dict(product="sample", defaultStatus="unaffected", versions=[version])
+        self.write_feed(product)
+        feed = self.root / "feed.zip"
+        records = {}
+        read_delta(feed.read_bytes(), records, 10)
+        self.assertEqual(records, {"CVE-2026-22222": [10, [["sample", "1.0", "1.2"]]]})
+        for other in [dict(product, platforms=["Windows"]), dict(product, defaultStatus="unknown"),
+                      dict(product, versions=[dict(version, changes=[dict(at="1.1", status="unaffected")])]),
+                      dict(product, versions=[dict(version, lessThan="*")])]:
+            self.write_feed(other)
+            read_delta(feed.read_bytes(), records, 20)
+            self.assertEqual(records, {})
+        self.write_feed(product)
+        read_delta(feed.read_bytes(), records, 30)
+        with zipfile.ZipFile(feed, "w") as archive:
+            archive.writestr("deltaCves/CVE-2026-22222.json", json.dumps(dict(
+                cveMetadata=dict(cveId="CVE-2026-22222", state="REJECTED"))))
+        read_delta(feed.read_bytes(), records, 40)
+        self.assertEqual(records, {})
+
+    def test_security_update_skips_unfixed_and_unchanged_candidates(self):
+        self.security_fixture()
+        after = self.root / "after"
+        after.write_text((self.root / "before").read_text().replace("1.0", "2.0"))
+        self.assertIn("No matching security fixes", self.call("security-update", VERIFY_RC="2"))
+        self.assertIn("Waiting for changes", self.call("security-update", VERIFY_RC="2"))
+        (self.root / "candidate").write_bytes((self.local / "running.lock").read_bytes())
+        self.assertIn("Already running", self.call("security-update"))
+        calls = (self.local / "calls").read_text()
+        self.assertEqual(calls.count("pmc limited nix build"), 1)
+        self.assertNotIn("git commit", calls)
+        self.assertNotIn("git push", calls)
+        self.assertNotIn("sudo ", calls)
+        self.assertFalse((self.local / "announcements").exists())
+
+    def test_security_update_requires_successful_scan_build_and_clean_main(self):
+        self.security_fixture()
+        self.call("security-update", code=1, DIRTY=" M flake.lock")
+        self.call("security-update", code=1, FETCHED="not-local")
+        self.call("security-update", code=18, BUILD_RC="18")
+        self.call("security-update", code=1, VERIFY_RC="2")
+        (self.root / "candidate").write_text('{"nodes":{ "other":{} }}')
+        self.call("security-update", code=1)
+        calls = (self.local / "calls").read_text()
+        self.assertEqual(calls.count("pmc limited nix build"), 2)
+        for unwanted in ["git commit", "git push", "sudo "]:
+            self.assertNotIn(unwanted, calls)
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    def test_security_update_rejects_new_problems_or_missing_evidence(self):
+        self.security_fixture()
+        (self.root / "after").write_text((self.root / "before").read_text().replace("10000", "33333"))
+        self.assertIn("introduces new", self.call("security-update", VERIFY_RC="2"))
+        (self.root / "after").write_text("[]")
+        (self.root / "candidate").write_text((self.root / "candidate").read_text().replace("new", "next"))
+        self.assertIn("No matching security fixes", self.call("security-update", VERSION="1.0"))
+        self.assertNotIn("git push", (self.local / "calls").read_text())
+
+    def test_security_update_applies_existing_fix_and_does_not_republish(self):
+        self.security_fixture()
+        before = self.root / "before"
+        findings = json.loads(before.read_text())
+        findings[0]["affected_by"].append("CVE-2026-22222")
+        findings.append(dict(pname="other", version="1.0", affected_by=["CVE-2026-33333"]))
+        findings.append(dict(pname="libfoo", version="1.0", affected_by=["CVE-2026-44444"]))
+        before.write_text(json.dumps(findings))
+        (self.remote / "Matrix/flake.lock").write_bytes((self.root / "candidate").read_bytes())
+        self.call("security-update", "mjolnir", OFFLINE="yes")
+        calls = (self.remote / "calls").read_text()
+        self.assertNotIn("git commit", calls)
+        self.assertNotIn("git push", calls)
+        self.assertIn("nixos-rebuild switch", calls)
+        self.assertLess(calls.index("logger --journald"), calls.index("nixos-rebuild switch"))
+        event = (self.remote / "announcements").read_text()
+        self.assertIn("MATRIX_HOST=mjolnir\n", event)
+        self.assertIn("MATRIX_NAME=libfoo, sample\n", event)
+        self.assertNotIn("other", event)
+
+    def test_security_push_failure_or_changed_main_prevents_switch(self):
+        self.security_fixture()
+        self.call("security-update", PUSH_RC="34", code=34)
+        self.assertEqual((self.local / "Matrix/flake.lock").read_bytes(), (self.local / "running.lock").read_bytes())
+        self.assertIn("Main changed", self.call("security-update", RACE="someone-else", code=1))
+        self.assertNotIn("sudo ", (self.local / "calls").read_text())
+        self.assertFalse((self.local / "announcements").exists())
+
+    def test_manual_build_and_update_follow_automatic_job_and_return_its_status(self):
+        self.security_fixture()
+        hold = self.local / "hold"
+        hold.touch()
+        env = dict(self.env, REBUILD_RC="17", MATRIX_BUILD_REPO="https://example.invalid/main")
+        def start(action):
+            return self.enterContext(sp.Popen(
+                ["matrix", action], cwd=self.root, env=env, stdin=sp.DEVNULL,
+                stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
+        first = start("security-update")
+        calls = self.local / "calls"
+        try:
+            for _ in range(100):
+                if calls.exists() and "nixos-rebuild switch" in calls.read_text():
+                    break
+                time.sleep(0.04)
+            else:
+                self.fail(first.communicate(timeout=2)[0])
+            watchers = [start(action) for action in ("build", "update")]
+            for watcher in watchers:
+                # Wait for the join before releasing the worker. A readline
+                # here can buffer the log and hide it from communicate().
+                self.assertTrue(select.select([watcher.stdout], [], [], 5)[0])
+        finally:
+            hold.unlink()
+        for viewer in [first, *watchers]:
+            output = viewer.communicate(timeout=5)[0]
+            if viewer is not first:
+                self.assertIn("already working", output)
+            self.assertIn("CVE-2026-10000", output)
+            self.assertIn("Starting security update on nebuchadnezzar for sample", output)
+            self.assertIn("switch complete", output)
+            self.assertEqual(viewer.returncode, 17, output)
+        commands = calls.read_text()
+        self.assertEqual(commands.count("pmc limited nix flake update"), 1)
+        self.assertIn("git push https://example.invalid/main main", commands)
+        self.assertEqual(commands.count("nixos-rebuild switch"), 1)
 
     def test_only_fixed_system_actions_are_passwordless_on_each_host(self):
         for host, user in self.users.items():
@@ -257,9 +601,10 @@ class MatrixBuild(unittest.TestCase):
             os.close(fd)
         second = self.enterContext(sp.Popen(["matrix", "update", "mjolnir"], env=self.env, cwd=self.root,
                                            stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
-        self.assertIn("already working", second.stdout.readline())
+        self.assertTrue(select.select([second.stdout], [], [], 5)[0])
         hold.unlink()
         out = second.communicate(timeout=5)[0]
+        self.assertIn("already working", out)
         self.assertIn("building mjolnir", out)
         self.assertIn("switch complete", out)
         self.assertEqual(second.returncode, 0, out)

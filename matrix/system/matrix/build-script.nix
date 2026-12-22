@@ -29,6 +29,7 @@
       echo "Matrix is already working on $CURRENT_HOST. Following the running job."
     else
       if [[ $action == clean ]]; then kind=clean; fi
+      if [[ $action == security-update ]]; then kind=security; fi
       log="$BUILD_DIR/$kind-$(date -u +%Y%m%dT%H%M%S.%NZ)-$host.log"
       : > "$log"
       printf '%s\n' "$log" > "$BUILD_DIR/current"

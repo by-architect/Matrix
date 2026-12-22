@@ -20,6 +20,8 @@
 #      a Rust program in ./monitor, handed the same host list and log paths.
 #      Every machine runs its own agent (`matrix monitor --agent`, over SSH),
 #      so each one with it built shows in full.
+#   6. The security update timer runs `matrix security-update` as the main
+#      user. It shares the build worker and its log with manual commands.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/matrix ];
 # Settings:    logs: each machine's named logs and logger targets, matrix.machine.logs in its host file
@@ -127,10 +129,20 @@ let
     null (homeCfg.git-sync.repos or [ ]);
   buildWorker = pkgs.writeShellApplication {
     name = "matrix-build-worker";
-    runtimeInputs = with pkgs; [ coreutils git openssh util-linux ];
+    runtimeInputs = with pkgs; [ coreutils git openssh util-linux jq ];
     runtimeEnv.MATRIX_SYSTEM_JOB = "${systemJob}";
     runtimeEnv.MATRIX_BUILD_REPO = if mainRepo == null then "" else mainRepo.url;
+    runtimeEnv.MATRIX_SECURITY_CHECK = lib.getExe securityCheck;
+    runtimeEnv.MATRIX_RUNNING_LOCK = "${../../../flake.lock}";
     text = builtins.readFile ./build-worker.sh;
+  };
+
+  securityCheck = pkgs.writeShellApplication {
+    name = "matrix-security-check";
+    runtimeInputs = with pkgs; [ nix vulnix curl ];
+    text = ''
+      exec ${pkgs.python3}/bin/python3 -I -u ${./security-check.py} "$@"
+    '';
   };
 
   # The service CLIs matrix dispatches to. Each is built by its own module,
@@ -437,6 +449,7 @@ let
     { action = "sync"; desc = "sync-backup-manager runs and restores, and Syncthing events"; }
     { action = "file"; desc = "cp/mv/rm/curl/wget/scp/git clone, from the fct wrappers and shims, and the file picker's copies and moves"; }
     { action = "build"; desc = "NixOS generation changes"; }
+    { action = "security-update"; desc = "Security updates starting on reachable NixOS hosts and the packages being fixed"; }
     { action = "boot"; desc = "Each start and wake from sleep, and how each boot ended"; }
     { action = "network-device"; desc = "Local-network scan results"; }
     { action = "password"; desc = "Wrong passwords typed: lock screen, sudo, su, polkit, login screen, SSH"; }
@@ -496,6 +509,7 @@ let
         items = [
           { action = "build [host]"; desc = "Pull main in ~/Matrix and rebuild on the chosen host (default here)"; }
           { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
+          { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
           { action = "clean [host]"; desc = "Remove old generations and unused Nix files on that host (default here)"; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
@@ -506,6 +520,7 @@ let
           { action = "log <kind>"; desc = "Every event of a kind, from every host, newest first; --watch to follow"; }
           { action = "sync"; desc = "Sync pairs and borg backups: what is set up, run one now, restore"; }
           { action = "shell"; desc = "List and inspect local OpenShell sandboxes, or use shell --pick or shell NAME [COMMAND ...]"; }
+          { action = "shells"; desc = "Same as shell. Use matrix shells list to see the sandboxes on this machine"; }
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
           { action = "vault"; desc = "The vault the builds read: pull, list, renew, …, and create-key <name> (a new key, stored by itself)"; }
@@ -537,7 +552,7 @@ let
     ];
 
     paths = [
-      { name = "builds"; path = "~/.local/state/matrix/builds"; desc = "The last three builds and updates on the machine doing the work"; }
+      { name = "builds"; path = "~/.local/state/matrix/builds"; desc = "The last three builds and updates, plus three security checks"; }
       { name = "logs"; path = cfg.logger.directory; desc = "File copies matrix-logger keeps, one <name>.json per target"; }
       { name = "live state"; path = "$XDG_RUNTIME_DIR/matrix/fct"; desc = "Operations running right now, read by `matrix status current`"; }
       { name = "hosts"; path = "the vault notes matrix-host-<name>"; desc = "Which hosts to fan out to"; }
@@ -553,6 +568,7 @@ let
       description = {
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
         update = "Pull main in ~/Matrix, update the flake, commit only flake.lock, push and rebuild.";
+        security-update = "Scan the running system, try fresh Nixpkgs and apply the result if a reported problem clears.";
         clean = "Delete old generations and collect unused Nix files for the system and user.";
       }.${name};
       help = [{
@@ -561,13 +577,16 @@ let
           { action = "host"; desc = "This machine by default. A remote NixOS host runs its own command over SSH."; }
           { action = "permissions"; desc = "The main user on each NixOS host can run this job without a sudo password."; }
           { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
-          { action = "already busy"; desc = "Follow the current job on that host without starting another."; }
-        ] ++ lib.optional (name == "build") {
+          { action = "already busy"; desc = "Follow the running job, including automatic security updates, without starting another."; }
+        ] ++ lib.optional (name == "security-update") {
+          action = "timer";
+          desc = "The main user's matrix-security-update.timer runs this same command. See security-*.log in the builds folder.";
+        } ++ lib.optional (name == "build") {
           action = "build <phone> [adb|adb:<serial>]";
           desc = "Build here with Nixup and apply on the phone. The default uses its configured connection.";
         };
       }];
-    }) [ "build" "update" "clean" ] ++ [
+    }) [ "build" "update" "security-update" "clean" ] ++ [
       {
         name = "monitor";
         description = "A live screen of every machine at once, in tabs.";
@@ -921,6 +940,19 @@ in
       description = "The built matrix CLI.";
     };
 
+    securityUpdates.enable = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Run automatic security updates as the main user.";
+    };
+
+    securityUpdates.calendar = lib.mkOption {
+      type = lib.types.str;
+      # The CVE List hourly batch usually arrives around half past.
+      default = "*-*-* *:40:00";
+      description = "When to check for security fixes, in systemd calendar format.";
+    };
+
     monitor.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -1092,6 +1124,39 @@ in
         "Z /home/${hostConfig.user.name}/.local/share/matrix - ${hostConfig.user.name} users -"
       ];
     }
+
+    (lib.mkIf cfg.securityUpdates.enable {
+      # The same lingering user owns pmc.slice, the tmux socket, the
+      # checkout, the vault and the existing passwordless switch command.
+      systemd.user.timers.matrix-security-update = {
+        description = "Check Matrix for security updates";
+        wantedBy = [ "timers.target" ];
+        unitConfig.ConditionUser = net.self.user;
+        timerConfig = {
+          OnCalendar = cfg.securityUpdates.calendar;
+          Persistent = true;
+          RandomizedDelaySec = "10min";
+        };
+      };
+      systemd.user.services.matrix-security-update = {
+        description = "Check installed Nix packages and apply Matrix security updates";
+        unitConfig.ConditionUser = net.self.user;
+        restartIfChanged = false;
+        # Include the sudo wrapper and Home Manager's pmc even before login.
+        path = [
+          "/run/wrappers"
+          "/etc/profiles/per-user/${net.self.user}"
+          "${net.self.home}/.nix-profile"
+          "/run/current-system/sw"
+        ];
+        serviceConfig = {
+          Type = "oneshot";
+          ExecStart = "${lib.getExe matrixApp} security-update";
+          TimeoutStartSec = "infinity";
+          SyslogIdentifier = "matrix-security-update";
+        };
+      };
+    })
 
     (lib.mkIf cfg.logger.enable {
       environment.systemPackages = [ loggerApp ];

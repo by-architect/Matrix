@@ -202,6 +202,7 @@ def register(registry, config, context):
                 raise ToolError(str(error))
 
     context.shared["nextcloud"] = Files()
+    context.shared["nextcloud_client"] = cloud
 
     # ------------------------------------------------------------- helpers
 

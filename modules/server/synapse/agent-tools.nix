@@ -149,12 +149,14 @@ in
       message = "Synapse shell mail needs Postmoogle fetch accounts.";
     };
 
-    # Only the SSH login can connect. The existing chat client receives the
-    # listening socket from systemd and keeps its own session and private files.
+    # Share only the socket directory with the local shell. The /run name
+    # remains available to laptops forwarding the socket over SSH.
     systemd.sockets.matrix-synapse-mail = lib.mkIf shellMail {
       wantedBy = [ "sockets.target" ];
-      listenStreams = [ "/run/matrix-synapse-mail.sock" ];
+      listenStreams = [ "/var/lib/matrix-synapse-mail/mail.sock" ];
       socketConfig = {
+        Symlinks = "/run/matrix-synapse-mail.sock";
+        RemoveOnStop = true;
         SocketUser = cfg.shellMailUser;
         SocketMode = "0600";
         Service = "matrix-server-agent-tools.service";

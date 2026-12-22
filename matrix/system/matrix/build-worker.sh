@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 action=$1 host=$2 phone=$3 log=$4
 repo="$HOME/Matrix"
-tool=""
+tool="" trial=""
 # Keep the worker's terminal open for the lifetime of the job. Closing all
 # three standard streams otherwise tells tmux the pane has gone away.
 exec 3>&1 </dev/null >>"$log" 2>&1
@@ -14,11 +14,14 @@ finish() {
   local -a logs
   trap - EXIT
   if [[ -n $tool ]]; then rm -f -- "$tool"; fi
+  if [[ -n $trial ]]; then rm -rf -- "$trial"; fi
   # UTC names sort in start order. Only the worker rotates, even if
-  # everybody disconnected. Clean has its own log outside the three.
+  # everybody disconnected. Routine checks must not evict build logs.
   if [[ $action == clean ]]; then
     logs=("$dir"/clean-*.log)
     keep=1
+  elif [[ $action == security-update ]]; then
+    logs=("$dir"/security-*.log)
   else
     logs=("$dir"/build-*.log)
   fi
@@ -46,6 +49,12 @@ fi
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+if [[ $action == security-update ]]; then
+  trial="$(mktemp -d)"
+  pmc limited "$MATRIX_SECURITY_CHECK" scan "$trial"
+  [[ -s $trial/findings.json ]] || exit 0
+fi
+
 remote=()
 if [[ -n ${MATRIX_BUILD_REPO:-} ]]; then
   remote=("$MATRIX_BUILD_REPO" main)
@@ -62,10 +71,21 @@ fi
 # between the flake update and the switch.
 exec 8<.git
 flock 8
-if [[ $(git branch --show-current) != main ]]; then
-  echo "Expected the Matrix checkout on branch main in $repo." >&2
-  exit 1
-fi
+check_checkout() {
+  local status
+  if [[ $(git branch --show-current) != main ]]; then
+    echo "Expected the Matrix checkout on branch main in $repo." >&2
+    exit 1
+  fi
+  if [[ $action == security-update ]]; then
+    status="$(git status --porcelain)"
+    if [[ -n $status ]]; then
+      echo "Save the local changes in $repo before automatic updates." >&2
+      exit 1
+    fi
+  fi
+}
+check_checkout
 echo "Pulling main in $repo"
 git -c submodule.recurse=false pull --ff-only "${remote[@]}"
 if [[ $action == update ]]; then
@@ -81,6 +101,64 @@ if [[ $action == update ]]; then
   fi
   # This also retries a push that failed after a previous update committed.
   git push "${remote[@]}"
+elif [[ $action == security-update ]]; then
+  # Never publish a local commit or switch to someone's work in progress.
+  base="$(git rev-parse HEAD)"
+  if [[ $base != "$(git rev-parse FETCH_HEAD)" ]]; then
+    echo "The local main has unpublished commits. Skipping automatic updates." >&2
+    exit 1
+  fi
+  # main may already have moved to a new release on another host. Only
+  # refresh the same two inputs the running system was built from.
+  if ! jq -es '
+    def sources:
+      .nodes[.root].inputs as $inputs
+      | select($inputs.nixpkgs == "nixpkgs" and $inputs["nixpkgs-unstable"] == "nixpkgs-unstable")
+      | [.nodes.nixpkgs.original, .nodes["nixpkgs-unstable"].original];
+    map(sources) | length == 2 and .[0] == .[1]
+      and (.[0][0].ref | test("^nixos-[0-9]{2}[.](05|11)$"))
+      and .[0][1].ref == "nixos-unstable"
+  ' "$MATRIX_RUNNING_LOCK" flake.lock >/dev/null; then
+    echo "The Nixpkgs sources changed. NixOS release upgrades are manual." >&2
+    exit 1
+  fi
+  push_url="${MATRIX_BUILD_REPO:-}"
+  if [[ -z $push_url ]]; then
+    upstream="$(git config --get branch.main.remote)"
+    push_url="$(git remote get-url --push "$upstream")"
+  fi
+
+  # A failed trial or a concurrent push from another host leaves main
+  # clean and ready for the next timer tick. Only this clone edits the lock.
+  git clone --quiet --shared --branch main -- "$repo" "$trial/Matrix"
+  cd -- "$trial/Matrix"
+  if [[ $(git rev-parse HEAD) != "$base" ]]; then
+    echo "Main changed before the trial. Will retry on the next check." >&2
+    exit 1
+  fi
+  pmc limited nix flake update nixpkgs nixpkgs-unstable
+  if ! jq -es 'map(del(.nodes.nixpkgs.locked, .nodes["nixpkgs-unstable"].locked)) | .[0] == .[1]' \
+    "$repo/flake.lock" flake.lock >/dev/null; then
+    echo "Refusing changes outside the two Nixpkgs inputs." >&2
+    exit 1
+  fi
+  pins() {
+    jq -er '.nodes | .nixpkgs.locked.rev, .["nixpkgs-unstable"].locked.rev' "$1"
+  }
+  current="$(pins "$MATRIX_RUNNING_LOCK")"
+  candidate="$(pins flake.lock)"
+  if [[ $candidate == "$current" ]]; then
+    echo "Already running the latest Nixpkgs revisions. Waiting for fixes."
+    exit 0
+  fi
+  # Do not rebuild the same unsuccessful candidate every hour. A change
+  # to the system, checkout, pins or findings warrants another look.
+  previous="${log%/*}/security-last-trial"
+  key="$( { printf '%s\n' "$base" "$candidate"; cat "$trial/findings.json"; } | sha256sum)"
+  if [[ -f $previous && $(cat "$previous") == "$key" ]]; then
+    echo "This candidate failed the security check. Waiting for changes."
+    exit 0
+  fi
 fi
 
 # The checkout's vault reader produces the format its modules expect.
@@ -92,6 +170,48 @@ if [[ -f $script ]]; then
   NX_VAULT_TOOL="$tool" nx-vault pull
 else
   nx-vault pull
+fi
+if [[ $action == security-update ]]; then
+  echo "Building a candidate system for $host"
+  pmc limited nix build --impure --no-update-lock-file --out-link "$trial/system" \
+    "$PWD#nixosConfigurations.$host.config.system.build.toplevel"
+  pmc limited "$MATRIX_SECURITY_CHECK" verify "$trial"
+  if [[ ! -s $trial/approved ]]; then
+    printf '%s\n' "$key" > "$previous"
+    exit 0
+  fi
+
+  # Another host may already have published the right lock. In that
+  # case apply it here without making or pushing a redundant commit.
+  if ! git diff --quiet HEAD -- flake.lock; then
+    git commit --only -m "Update Nixpkgs for security fixes" -- flake.lock
+    git push "$push_url" main
+  fi
+  tested="$(git rev-parse HEAD)"
+  cd -- "$repo"
+  check_checkout
+  if [[ $tested != "$base" ]]; then
+    git -c submodule.recurse=false pull --ff-only "${remote[@]}"
+  fi
+  check_checkout
+  if [[ $tested != "$(git rev-parse HEAD)" ]]; then
+    echo "Main changed during the security check. Will retry with the new revision." >&2
+    exit 1
+  fi
+
+  # Announce the actual switch, including an already published fix. Scans,
+  # trial builds and failed pushes must never look like an update starting.
+  names="$(<"$trial/approved")"
+  echo "Starting security update on $host for $names"
+  logger --journald <<EOF || echo "Could not log the security update to the journal." >&2
+SYSLOG_IDENTIFIER=matrix-security-update-start
+MESSAGE=Starting security update for $names
+MATRIX_HOST=$host
+MATRIX_SERVICE=matrix
+MATRIX_COMMAND=security-update
+MATRIX_STATUS=started
+MATRIX_NAME=$names
+EOF
 fi
 if [[ -n $phone ]]; then
   pmc limited nix run "$repo#nixup-rebuild" -- switch --flake "$repo#$host" --target-host "$phone"

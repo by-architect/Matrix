@@ -1,0 +1,3 @@
+interface:
+  display_name: "Plan from Matrix"
+  short_description: "Find events, tasks and project tags in Matrix updates"

@@ -139,8 +139,11 @@ in
 
     systemd.sockets.matrix-nextcloud-tasks = lib.mkIf shellTasks {
       wantedBy = [ "sockets.target" ];
-      listenStreams = [ "/run/matrix-nextcloud-tasks.sock" ];
+      # OpenShell can share this directory. Preserve the laptop's SSH path.
+      listenStreams = [ "/var/lib/matrix-nextcloud-tasks/tasks.sock" ];
       socketConfig = {
+        Symlinks = "/run/matrix-nextcloud-tasks.sock";
+        RemoveOnStop = true;
         SocketUser = cfg.shellTasksUser;
         SocketMode = "0600";
         Service = "matrix-server-agent-tools.service";
