@@ -553,6 +553,10 @@ The [Matrix room bridge](modules/server/synapse/matrix.nix) on `mjolnir` alerts 
 
 Each log reconnects independently and reads recent entries again to catch failures that happened offline. The bridge remembers which entries it has posted. Delivery still depends on a working connection to the device and to Synapse.
 
+The bridge checks storage on each trusted computer and phone at startup and every minute. It tracks mounted physical disks, internal phone storage and memory cards separately. Each gets an **amber warning at 80% used** and a **red critical alert at 90%**. The message names the host and storage location and shows the percentage used, free space and total size.
+
+Healthy disks stay quiet. If usage stays high, the room repeats the alert every six hours by default. Freeing space resets the alert for the next increase. A device going offline does not reset its alerts or delay checks on other devices. The room uses its own limits, so desktop warnings stay unchanged.
+
 Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
 
 #### GitHub

@@ -32,6 +32,8 @@ What it adds is deciding what deserves a notification:
              woke up, a wrong password, a login that is not yours. Each one
              notifies at once, every time, ahead of everything waiting, with
              what happened as its first line.
+  storage    current usage on the computers and phones, checked every minute.
+             Each disk warns separately, with a second alert at critical usage.
   important  other security and device trouble (the `rules`, and optionally
              new devices on selected networks): m.text mentioning the owners,
              which notifies. The same news again within repeatHours is quiet.
@@ -924,6 +926,7 @@ class Bridge:
         self.bot = bot
         self.rules = Rules(cfg["rules"])
         self.skip = [Matcher(entry) for entry in cfg.get("skip", [])]
+        self.storage = Storage(self)
         self.window = cfg["digestMinutes"] * 60
         self.pacer = Pacer(self.window)
         # Urgent records first, then the rest in the order they came.
@@ -952,6 +955,9 @@ class Bridge:
         said = ("Failed logins, suspicious access, starts and wakes notify at once. "
                 "Busy logs send other important records together every "
                 f"{self.cfg['digestMinutes']} minutes.")
+        if self.storage.hosts:
+            said += (f" Storage warns at {self.cfg['storageWarnPercent']}% used"
+                     f" and is critical at {self.cfg['storageCriticalPercent']}%.")
         if not self.cfg["notifyLogins"]:
             said += " Routine successful SSH logins stay in matrix log."
         if not self.cfg["newDeviceHosts"]:
@@ -1082,9 +1088,12 @@ class Bridge:
         return important, False, waits, repeat
 
     def skipped(self, record):
-        """Skip unselected network scans before learning devices or pacing messages."""
+        """Filter unwanted records before learning devices or pacing messages."""
         if (record.get("service") == "security-manager" and record.get("command") == "network-device"
                 and record.get("host") not in self.cfg["newDeviceHosts"]):
+            return True
+        if (record.get("service") == "storage-watch"
+                and ("storage" in self.cfg["exclude"] or self.storage.replaces(record))):
             return True
         return any(matcher.takes(record) for matcher in self.skip)
 
@@ -1302,7 +1311,7 @@ class Bridge:
             await self.summarize()
 
 
-# --------------------------------------------------------------------------- matrix log
+# --------------------------------------------------------------------------- subprocesses
 
 
 async def capture(argv, timeout, env=None):
@@ -1315,6 +1324,150 @@ async def capture(argv, timeout, env=None):
         await proc.wait()
         raise
     return out.decode("utf-8", "replace")
+
+
+# --------------------------------------------------------------------------- storage
+
+
+# Nixup exposes internal storage and mounted cards in the SSH user's /storage.
+# Skip the parent and the alias for internal storage. An unmounted card
+# leaves a directory on tmpfs, which phone_disks ignores.
+PHONE_STORAGE = """bash -c '
+    for path in /storage/emulated/0 /storage/*; do
+        case "$path" in /storage/emulated|/storage/self) continue ;; esac
+        [ -d "$path" ] || continue
+        stat -f -c "%n|%T|%S|%b|%f|%a" -- "$path"
+    done'
+"""
+DISK_STATUS = "/run/current-system/sw/bin/storage-watch"
+StorageAlert = collections.namedtuple("StorageAlert", "key level body formatted notify")
+
+
+def phone_disks(output):
+    """Read the same block counts as storage-watch, excluding reserved space."""
+    for line in output.splitlines():
+        try:
+            mount, fs, *counts = line.split("|")
+            block, total, free, available = map(int, counts)
+        except ValueError:
+            continue
+        if (not mount.startswith("/storage/") or fs == "tmpfs" or block <= 0
+                or not 0 <= available <= free <= total or total == 0):
+            continue
+        used = total - free
+        capacity = used + available
+        if capacity:
+            yield {"mount": mount, "size": block * total, "free": block * available,
+                   "percent": (100 * used + capacity - 1) // capacity}
+
+
+class Storage:
+    """Current usage per host and mount, independent of the desktop thresholds."""
+
+    def __init__(self, bridge):
+        self.bridge = bridge
+        self.cfg = bridge.cfg
+        self.hosts = self.cfg.get("storageHosts", {}) if "storage" not in self.cfg["exclude"] else {}
+        self.measured = {}
+
+    def replaces(self, record):
+        """Use room thresholds for space only. Keep disk faults, inode
+        warnings and the computer's own warning if we lost its readings."""
+        host = record.get("host")
+        if host not in self.hosts or record.get("command") != "disk":
+            return False
+        if "used" not in data_fields(text(record.get("data"))) or "inodes used" in text(record.get("log")):
+            return False
+        return (record.get("status") == "success" or host not in self.measured
+                or record.get("name") in self.measured[host])
+
+    @staticmethod
+    def readable(disk):
+        if not isinstance(disk, dict) or disk.get("state") == "unreadable":
+            return False
+        mount, percent = disk.get("mount"), disk.get("percent")
+        size, free = disk.get("size"), disk.get("free")
+        return (isinstance(mount, str) and bool(mount)
+                and all(type(n) is int for n in (size, free, percent))
+                and size > 0 and 0 <= free <= size and 0 <= percent <= 100)
+
+    async def read(self, host):
+        device = self.hosts[host]
+        phone = device["system"] == "android"
+        command = [DISK_STATUS, "status", "--json"]
+        if host != self.cfg["hostName"]:
+            # An SSH connection opened before a phone's card was mounted
+            # keeps its old storage view even after sshd restarts.
+            command = [self.cfg["ssh"], "-n", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                       *(["-S", "none"] if phone else []),
+                       "-p", str(device["sshPort"]), f"{device['user']}@{device['ip']}",
+                       PHONE_STORAGE if phone else " ".join(command)]
+        try:
+            output = await capture(command, 25)
+            disks = list(phone_disks(output)) if phone else json.loads(output.strip() or "[]")
+            if not isinstance(disks, list):
+                raise ValueError("expected a list of disks")
+        except (OSError, ValueError, asyncio.TimeoutError) as error:
+            log.warning("storage on %s: %s", host, error)
+            disks = []
+        readings = [disk for disk in disks if self.readable(disk)]
+        self.measured[host] = {disk["mount"] for disk in readings}
+        return readings
+
+    def alerts(self, host, disks, now):
+        """Yield only new warnings, escalations and due reminders.
+
+        Missing readings never clear an alert. A drop to a lower level
+        silently arms the next increase. Remember successful sends across
+        restarts so a busy disk cannot notify on every check.
+        """
+        warn, critical = self.cfg["storageWarnPercent"], self.cfg["storageCriticalPercent"]
+        remind = self.cfg["storageRemindHours"] * 3600
+        for disk in disks:
+            mount, percent = disk["mount"], disk["percent"]
+            size, free = disk["size"], disk["free"]
+            level = 2 if percent >= critical else 1 if percent >= warn else 0
+            key = f"storage:{host}:{mount}"
+            previous, sent = json.loads(self.bridge.state.get(key, "[0, 0]"))
+            if level < previous:
+                self.bridge.state.set(key, json.dumps([level, now]))
+                continue
+            if not level or (level == previous and (not remind or now - sent < remind)):
+                continue
+            status = "fail" if level == 2 else "warn"
+            record = {"service": "storage-watch", "command": "disk", "host": host,
+                      "status": status, "name": mount, "source": disk.get("device"),
+                      "data": f"used={percent}%"}
+            if any(matcher.takes(record) for matcher in self.bridge.skip):
+                continue
+            icon, colour = STATUS[status]
+            label = "Storage critical" if level == 2 else "Storage warning"
+            if mount == "/storage/emulated/0":
+                mount = "Internal storage"
+            elif self.hosts[host]["system"] == "android":
+                mount = f"SD card {mount}"
+            first = f"{icon} {host} · {mount} · {label} · {percent}% used"
+            space = f"{megabytes(free / 2**20)} free of {megabytes(size / 2**20)}"
+            formatted = f'<font color="{colour}"><b>{esc(first)}</b></font><br/>{esc(space)}'
+            yield StorageAlert(key, level, f"{first}\n{space}", formatted, self.bridge.rules.important(record))
+
+    async def check(self, host):
+        disks = await self.read(host)
+        for alert in self.alerts(host, disks, int(time.time())):
+            await self.bridge.post(alert.body, alert.formatted, alert.notify)
+            self.bridge.state.set(alert.key, json.dumps([alert.level, int(time.time())]))
+
+    async def watch(self, host):
+        while True:
+            try:
+                await self.check(host)
+            except Exception:
+                # A broken reading must never stop the other hosts or logins.
+                log.exception("could not check storage on %s", host)
+            await asyncio.sleep(60)
+
+
+# --------------------------------------------------------------------------- matrix log
 
 
 class Watcher:
@@ -1463,7 +1616,8 @@ async def serve(cfg):
                     + bridge.describe() + " What happened before now is not posted.")
             await bridge.post(note, esc(note), False)
             state.set("announced", "1")
-        await asyncio.gather(bridge.sender(), bridge.flusher(), bridge.summarizer(), watcher.run())
+        await asyncio.gather(bridge.sender(), bridge.flusher(), bridge.summarizer(), watcher.run(),
+                             *(bridge.storage.watch(host) for host in bridge.storage.hosts))
 
 
 async def dry_run(cfg, limit):
@@ -1488,6 +1642,16 @@ async def dry_run(cfg, limit):
 
     # The bridge's own decisions, on a state that is thrown away.
     decider = Bridge(cfg, State(":memory:"), None)
+    if decider.storage.hosts:
+        print("Current storage alerts, ignoring past notifications:")
+        hosts = decider.storage.hosts
+        results = await asyncio.gather(*(decider.storage.read(host) for host in hosts))
+        for host, disks in zip(hosts, results):
+            if not disks:
+                print(f"  {host} · no current reading")
+                continue
+            for alert in decider.storage.alerts(host, disks, int(time.time())):
+                print("  " + alert.body.replace("\n", " · "))
     alone = collections.Counter()
     waited = collections.Counter()
     left_out = collections.Counter()

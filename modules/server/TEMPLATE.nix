@@ -743,6 +743,8 @@ in
 #   each entry has:
 #     match = { };                                        # Record fields the rule needs, as matrix log --json prints them
 #     pattern = null;                                     # A regular expression the record's text must contain
+# services.synapse.bridges.matrix.storageCriticalPercent = 90;  # Disk usage percentage that triggers a critical alert in the Matrix room
+# services.synapse.bridges.matrix.storageWarnPercent = 80;  # Disk usage percentage that triggers a warning in the Matrix room
 # services.synapse.bridges.matrix.urgentCatchUpHours = 168;  # Hours back an urgent record may be and still be posted
 #
 # ---- modules/server/synapse/message-log.nix ----------------------------
