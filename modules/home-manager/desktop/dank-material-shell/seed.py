@@ -16,8 +16,18 @@ def merge(settings, overrides):
 
 
 def seed(defaults, directory, cache):
+    # Before DMS first runs, keep using the existing folder so new defaults
+    # cannot shadow its settings. DMS also links dms back to this folder
+    # when it cannot rename it (for example, a mount point).
+    legacy = directory.with_name("DankMaterialShell")
+    if not legacy.is_symlink() and legacy.is_dir():
+        if directory.is_symlink():
+            if directory.readlink() in (Path(legacy.name), legacy):
+                directory = legacy
+        elif not directory.exists():
+            directory = legacy
     if directory.is_symlink():
-        raise SystemExit("Use a local DankMaterialShell directory instead of a link.")
+        raise SystemExit(f"Use a local desktop settings directory at {directory} instead of a link.")
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     missing = []
     for source in defaults.glob("*.json"):

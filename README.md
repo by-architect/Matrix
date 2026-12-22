@@ -1096,7 +1096,7 @@ Press Enter for a local preview. Answer **yes** to import the three notes into t
 
 The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. The Matrix repository address comes from the host files. The installer defaults to [Matrix on GitHub](https://github.com/by-architect/Matrix) and accepts `MATRIX_REPO_URL` as an override. Older vault notes can keep their unused `gitUrl` field.
 
-Desktop activation combines [public defaults](modules/home-manager/desktop/dank-material-shell/defaults) with the local vault copy when a settings file is missing. Existing files in `~/.config/DankMaterialShell/` keep local edits. To restore a file from the vault, move the local file aside and activate the desktop again. Android Studio workspaces and Deemix queues stay local.
+Desktop activation combines [public defaults](modules/home-manager/desktop/dank-material-shell/defaults) with the local vault copy when a settings file is missing. Existing files in `~/.config/dms/` keep local edits. On older installations Matrix uses `~/.config/DankMaterialShell/` until the desktop moves the folder and leaves a compatibility link. Keep that link in place. To restore a file from the vault, move the local file aside and activate the desktop again. Android Studio workspaces and Deemix queues stay local.
 
 Publish only the cleaned branch folder. Keep the project’s `secrets/`, the old checkout and any built systems private. Some services still write credentials into the local Nix store.
 
