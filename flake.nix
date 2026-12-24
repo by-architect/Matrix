@@ -116,8 +116,21 @@
       #   home-manager switch --flake '.#<host>' --impure
       homeConfigurations = lib.genAttrs (namesOf "nix") mkHome;
 
-      # nixup-rebuild at the version flake.lock pins: builds a phone's config
-      # here and applies it on the phone, over ssh or adb.
-      apps.x86_64-linux.nixup-rebuild = nixup.apps.x86_64-linux.nixup-rebuild;
+      # Fetch private APKs here before the pinned Nixup sends the profile.
+      apps.x86_64-linux.nixup-rebuild =
+        let
+          pkgs = nixpkgs.legacyPackages.x86_64-linux;
+          upstream = nixup.apps.x86_64-linux.nixup-rebuild;
+        in upstream // {
+          program = lib.getExe (pkgs.writeShellApplication {
+            name = "matrix-nixup-rebuild";
+            runtimeInputs = with pkgs; [ coreutils gh jq ];
+            runtimeEnv = {
+              NIXUP_REBUILD = upstream.program;
+              DICIO_RELEASE = "${./modules/android/apps/dicio/release.json}";
+            };
+            text = builtins.readFile ./matrix/system/matrix/nixup-rebuild.sh;
+          });
+        };
     };
 }
