@@ -361,8 +361,15 @@ in
   services.sudo.rules = [ "nix" ];
   services.sudo.user = user;   # whose rules they are
 
-  # The main user, and the machines the modules work with (a module uses no helper: the host gives it these).
+  # This laptop uses QEMU/KVM. NixOS also puts Cloud Hypervisor on
+  # virtchd's path, which pulls in the insecure package even without guests.
   programs.virt-manager.user = user;
+  systemd.services.virtchd = {
+    enable = false;
+    path = lib.mkForce [ ];
+  };
+
+  # The main user, and the machines the modules work with (a module uses no helper: the host gives it these).
   programs.miracast.user = user;   # whose desktop shows a received screen; may receive with no sudo password
   programs.openshell.server = "mjolnir";  # keep the original T3 and default gateway
   programs.openshell.serverDnsName = net.hosts.mjolnir.dns;
