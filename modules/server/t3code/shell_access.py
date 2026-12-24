@@ -14,6 +14,8 @@ import time
 
 MANAGED_ENV = {"HOME", "USER", "SHELL", "SSL_CERT_FILE", "T3CODE_HOME", "CODEX_HOME",
                "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "LD_PRELOAD"}
+ACCESS_DEFAULTS = {"network": True, "adb": True, "builds": False}
+BUILD_DIR = "/sandbox/.pmc-builds"
 
 
 def managed_env(key):
@@ -40,8 +42,8 @@ def sandbox_path(source, target):
         dest = Path("/sandbox/shared") / source.name
     if (not str(dest).isprintable() or ".." in dest.parts or len(dest.parts) < 3
             or dest.parts[1] != "sandbox" or not dest.is_absolute()
-            or dest.parts[2] in ("Projects", "data", "Opt", ".config")):
-        raise ValueError("Choose a target inside /sandbox outside Projects, data, Opt and .config")
+            or dest.parts[2] in ("Projects", "data", "Opt", ".config", Path(BUILD_DIR).name)):
+        raise ValueError("Choose a target inside /sandbox outside Projects, data, Opt, .config and .pmc-builds")
     return str(dest)
 
 
@@ -87,7 +89,7 @@ class Access:
         return {key: spec for key, spec in merged.items() if spec is not None}
 
     def enabled(self, key):
-        return self.settings["config"].get(key, True)
+        return self.settings["config"].get(key, ACCESS_DEFAULTS[key]) is True
 
     def revision(self):
         return [self.settings] if any(self.settings.values()) else []
@@ -102,12 +104,14 @@ class Access:
                 if args:
                     raise ValueError("list takes no additional arguments")
             elif kind == "config":
-                if action not in ("network", "adb") or args not in ([], ["on"], ["off"]):
-                    raise ValueError("Use pm shell config network on|off or config adb on|off")
-                if args == ["off"]:
-                    self.settings["config"][action] = False
-                elif args:
-                    self.settings["config"].pop(action, None)
+                if action not in ACCESS_DEFAULTS or args not in ([], ["on"], ["off"]):
+                    raise ValueError("Use pm shell config network|adb|builds on|off")
+                if args:
+                    enabled = args == ["on"]
+                    if enabled == ACCESS_DEFAULTS[action]:
+                        self.settings["config"].pop(action, None)
+                    else:
+                        self.settings["config"][action] = enabled
             elif kind == "path":
                 self.change_path(action, args)
             else:

@@ -69,9 +69,10 @@ let
           { action = "shell <name> [command ...]"; desc = "Open a local OpenShell sandbox or run a command in it. Choose one with matrix shell --pick"; }
         ++ lib.optionals projectShell [
           { action = "shell"; desc = "Open this folder in the project's one OpenShell sandbox and connect T3 at the project root"; }
-          { action = "shell config [--project <name>]"; desc = "Show network, packages, skills, variables and access"; }
+          { action = "shell config [--project <name>]"; desc = "Show network, builds, packages, skills, variables and access"; }
           { action = "shell config network on|off"; desc = "Off keeps Claude and Codex model access and blocks the web, GitHub, GitLab and Android devices"; }
           { action = "shell config adb on|off"; desc = "Allow or disable the direct connection to Android devices when networking is on"; }
+          { action = "shell config builds on|off"; desc = "Let this project's pmc builds share pmc.slice on the host. Off by default. Stop and reopen the shell after changing it"; }
           { action = "shell package add|remove|reset <name>…"; desc = "Change project packages, including defaults, on the selected machine"; }
           { action = "shell package list [--project <name>]"; desc = "Show required, default, added and removed packages"; }
           { action = "shell skill [--project <name>]"; desc = "Choose skills with fzf once and load them on every project opening"; }
@@ -374,7 +375,7 @@ let
           { action = "-m, --machine [<name>]"; desc = "Build on another of your machines (not a phone), picked from a list unless named; into its builds/"; }
           { action = "--module <app>"; desc = "Which app of a build that has several (:fenix, app); kept for next time"; }
           { action = "--flavor <name>"; desc = "Which product flavor to build (fdroid, play), or all; kept for next time"; }
-          { action = "--memory <size|none>"; desc = "The RAM builds may hold while this runs (12G, 75%, none for all they need), instead of their share"; }
+          { action = "--memory <size|none>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
           { action = "-- <argument>..."; desc = "What the program pmc run starts is given (pmc cargo run -- --help)"; }
           { action = "-h, --help"; desc = "Show this help, or a command's: pmc build -h"; }
         ];
@@ -422,9 +423,10 @@ let
               { action = "pmc.slice"; desc = "Every build is in this systemd slice: pmc build, run, scripts, these commands, their Gradle and Kotlin daemons"; }
               { action = "their share"; desc = "Together they hold ${cfg.pmc.buildMemory} of RAM (services.project-manager.pmc.buildMemory); past it their memory goes to swap"; }
               { action = "swap"; desc = "zram first, then the disk, never limited: builds slow down instead of taking your apps' RAM, and are never stopped for it"; }
-              { action = "daemons"; desc = "Gradle and Kotlin daemons started outside pmc are moved in; what they held before stays counted where they started"; }
-              { action = "--memory <size>"; desc = "The RAM builds may hold while this runs (12G, 75%), or none for all they need; their share again after"; }
-              { action = "no systemd"; desc = "In a sandbox or a login without a systemd user session, it says so and runs like any program"; }
+              { action = "daemons"; desc = "Host pmc also moves existing Gradle and Kotlin daemons into the group. Shell builds include the daemons they start"; }
+              { action = "--memory <size>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
+              { action = "project shell"; desc = "Run pm shell config builds on from the host and reopen the stopped shell. Project builds require pmc.slice and use the host's memory setting"; }
+              { action = "no systemd"; desc = "A host login without a systemd user session warns and runs like any program"; }
               { action = "exit status"; desc = "The command's"; }
             ];
           }
@@ -460,7 +462,7 @@ let
               { action = "-m, --machine [<name>]"; desc = "Build on another of your machines, picked from a list unless named (below)"; }
               { action = "--module <app>"; desc = "The app, when the build has several; otherwise asked once and kept"; }
               { action = "--flavor <name>"; desc = "The product flavor, or all; otherwise asked once and kept"; }
-              { action = "--memory <size|none>"; desc = "The RAM builds may hold while this one runs (12G, 75%, none), instead of their share"; }
+              { action = "--memory <size|none>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
             ];
           }
           {
@@ -698,6 +700,7 @@ let
       PMC_VERSION="1.9.0"
       PMC_PROJECTS_ROOT="${cfg.projectsRoot}"
       PMC_BUILD_MEMORY="${cfg.pmc.buildMemory}"
+      PMC_SHELL_PYTHON=${lib.escapeShellArg (if sandbox then "${pkgs.python3}/bin/python3" else "")}
       PMC_FDROID_REPO="''${PMC_FDROID_REPO:-${cfg.pmc.fdroidRepo}}"
       PMC_FDROID_TEST_REPO="''${PMC_FDROID_TEST_REPO:-${cfg.pmc.fdroidTestRepo}}"
       PMC_MACHINES=${lib.escapeShellArg (if sandbox then "" else buildMachines)}

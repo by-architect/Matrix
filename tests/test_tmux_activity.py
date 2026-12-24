@@ -12,6 +12,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 AGENT = r"[⠋⠙⠸⠴]"
+ORANGE_AGENT = rf"#\[fg=#d97757\]{AGENT}#\[default\]"
 COMMAND = r"[◐◓◑◒]"
 
 # Render only these modules. No host vault, package builds or desktop restore.
@@ -78,15 +79,25 @@ class TmuxActivity(unittest.TestCase):
         self.tmux("select-pane", "-T", "✳ Claude Code")
         self.assertNotRegex(self.status(), AGENT)
         self.tmux("select-pane", "-T", "⠼ Fix tests | project")
-        first = self.status().strip()[0]
-        self.assertRegex(first, AGENT)
-        self.wait_for(lambda: first != self.status().strip()[0])
-        self.assertRegex(self.status(), AGENT)
+        first = self.status().split()[0]
+        self.assertRegex(first, ORANGE_AGENT)
+        self.wait_for(lambda: first not in self.status())
+        self.assertRegex(self.status(), ORANGE_AGENT)
         self.tmux("select-pane", "-T", "project")
         self.tmux("send-keys", "echo '• Working (2s • esc to interrupt)'", "Enter")
         self.wait_for(lambda: self.status(fmt="#{E:@matrix-agent}") == "codex")
         self.tmux("send-keys", "C-l")
         self.wait_for(lambda: not self.status(fmt="#{E:@matrix-agent}"))
+
+    def test_project_tab_colors(self):
+        self.tmux("set-option", "-w", "@project_match", "1")
+        self.assertRegex(self.status(), r"#\[fg=#c6c6c6\]\d+·")
+        self.tmux("send-keys", "echo '✻ Thinking… (3s)'", "Enter")
+        self.wait_for(lambda: self.status(fmt="#{E:@matrix-agent}") == "claude")
+        for fmt in ("#{T:window-status-format}", "#{T:window-status-current-format}"):
+            self.assertRegex(self.status(fmt=fmt), rf"{ORANGE_AGENT} #\[fg=#c6c6c6\]\d+·")
+        self.tmux("set-option", "-w", "@needs_attention", "1")
+        self.assertRegex(self.status(), r"#\[fg=#d18f52\]\d+·")
 
     def test_idle_programs_and_temporary_job(self):
         for name in ("openshell", "codex", "claude"):
