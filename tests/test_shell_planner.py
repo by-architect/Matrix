@@ -340,6 +340,23 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.next())["input"]["text"], "Could not classify")
         self.assertEqual(len(self.nc.items), 1)
 
+    def test_worker_reads_shared_edits_on_the_next_job(self):
+        skill = Path(self.folder) / "SKILL.md"
+        seen = []
+
+        def request(op, **fields):
+            if op == "next":
+                if len(seen) == 2:
+                    raise StopIteration
+                skill.write_text("original" if not seen else "updated")
+                return {"input": {}, "lease": "job"}
+
+        with patch.object(worker, "request", request), patch.object(worker, "SKILL", skill), \
+                patch.object(worker, "classify", lambda payload, text, schema: seen.append(text)), \
+                self.assertRaises(StopIteration):
+            worker.run("schema")
+        self.assertEqual(seen, ["original", "updated"])
+
     def test_worker_uses_installed_skill_and_passes_content_only_on_stdin(self):
         skill = (server.parents[1] / "matrix/shell-skills/plan-inbox/SKILL.md").read_text()
         schema = str(server / "planner/output.json")
@@ -350,6 +367,7 @@ class PlannerTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("--ephemeral", args)
             self.assertIn("--no-subagents", args)
             self.assertEqual(args[args.index("--disable") + 1], "shell_tool")
+            self.assertEqual(args[args.index("--sandbox") + 1], "read-only")
             self.assertIn('web_search="disabled"', args)
             self.assertEqual(args[args.index("--output-schema") + 1], schema)
             self.assertIn(skill.encode(), options["input"])

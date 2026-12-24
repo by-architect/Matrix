@@ -1,9 +1,9 @@
 """pm shell: one sandbox and T3 environment per project on its owning machine."""
 
 import argparse
-import base64
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
+from functools import cached_property
 import hashlib
 import json
 import os
@@ -18,8 +18,9 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from codex_preferences import codex_preferences
-from shell_access import Access, BUILD_DIR, managed_env
+from shell_access import Access, BUILD_DIR, SKILL_DIR, managed_env
 import shell_clipboard
+import shell_skills
 
 
 ADB_HOST = "host.openshell.internal"
@@ -201,6 +202,8 @@ class Skills:
         self.record = state / (key + ".skills")
         self.common = gateway.root / "Common/skills"
         self.pool = Path(gateway.config["skillPool"]) if gateway.config.get("skillPool") else None
+        self.common_state = Path(gateway.config.get("commonSkillState", state.parent / "skills/common"))
+        self.pool_state = gateway.config.get("skillState")
 
     def available(self):
         skills = {}
@@ -239,7 +242,7 @@ class Skills:
             if not choices:
                 raise ValueError(f"No skills found. Add {self.common}/<name>/SKILL.md")
             command = ["fzf", "--reverse", "--multi", "--sync", "--prompt", "Skills > ",
-                       "--header", "Tab toggles · Enter saves (current row if none marked) · Esc cancels"]
+                       "--header", "Shared edits on this machine · Tab toggles · Enter saves · Esc cancels"]
             marks = [f"pos({i})+select" for i, name in enumerate(choices, 1) if name in old]
             if marks:
                 command += ["--bind", "load:" + "+".join(marks) + "+first"]
@@ -254,41 +257,32 @@ class Skills:
             with tempfile.NamedTemporaryFile("w", dir=self.record.parent, delete=False) as temp:
                 temp.writelines(name + "\n" for name in sorted(selected))
             os.replace(temp.name, self.record)
-            print("Skills will refresh the next time you open this project.")
+            print("Stop a running project with pm shell stop, then reopen it to change attached skills.")
         self.show()
 
-    def sync(self, session):
-        if not self.record.exists():
-            return
+    def attachments(self):
+        selected = self.names()
+        if not selected:
+            return {}
         available = self.available()
-        files = bytearray()
-        for name in sorted(self.names()):
+        result = {}
+        for name in sorted(selected):
             if name not in available:
                 print(f"pm shell: skipping unavailable skill {name}", file=sys.stderr)
                 continue
             folder = available[name]
-            # Send only the skill and its public resources. Never follow a
-            # link into another project or copy a hidden file such as .env.
-            for directory, dirs, names in os.walk(folder):
-                root = Path(directory)
-                if root == folder:
-                    dirs[:] = sorted(set(dirs) & {"agents", "assets", "references", "scripts"})
-                    names = ["SKILL.md"]
-                dirs[:] = [d for d in dirs if not d.startswith(".") and d not in ("__pycache__", "secrets")]
-                for leaf in names:
-                    source = root / leaf
-                    if (leaf.startswith(".") or not str(source).isprintable()
-                            or source.is_symlink() or not source.is_file() or source.resolve() != source):
-                        continue
-                    relative = source.relative_to(folder.parent)
-                    mode = "755" if os.access(source, os.X_OK) else "644"
-                    files.extend(f"{mode}\t{relative}\t".encode())
-                    files.extend(base64.b64encode(source.read_bytes()) + b"\n")
-        # The sandbox always has Bash and coreutils, even when the owner
-        # removes Python and tar. Keep file contents off the command line.
+            directory = self.common_state if folder.parent == self.common else Path(self.pool_state)
+            result[name] = (folder, directory / name)
+        return result
+
+    def sync(self, session):
+        if not self.record.exists():
+            return
+        # Only link the mounts chosen by the host. Ignore other files in
+        # the sandbox, including manually installed and built-in skills.
         sp.run([*session.command("/bin"), "--no-tty", "--", "bash", "-c",
-                session.cfg["syncSkills"], "pm-skills", session.cfg["dataPath"]],
-               input=files, check=True, stdout=sys.stderr)
+                session.cfg["syncSkills"], "pm-skills", session.cfg["dataPath"],
+                SKILL_DIR, *session.attached_skills], stdin=sp.DEVNULL, check=True, stdout=sys.stderr)
 
 
 class Packages:
@@ -538,6 +532,11 @@ class Session:
     def builds(self):
         return self.access.enabled("builds")
 
+    @cached_property
+    def attached_skills(self):
+        # Resolve one selection for both the access check and the mounts.
+        return self.skills.attachments()
+
     @property
     def providers(self):
         packages = self.cfg.get("providerPackages", {})
@@ -631,6 +630,9 @@ class Session:
         data = self.key + "-state"
         mounts = [volume(data, self.cfg["dataPath"])]
         mounts.extend(self.access.mounts(self.key, volume, host=self.gateway.host))
+        for name, (_, directory) in self.attached_skills.items():
+            tag = hashlib.sha256(str(directory).encode()).hexdigest()[:24]
+            mounts.append(volume(f"matrix-skill-{tag}", f"{SKILL_DIR}/{name}", directory))
         if self.builds:
             self.build_dir.mkdir(mode=0o700, exist_ok=True)
             mounts.append(volume(self.build_dir.name, BUILD_DIR, self.build_dir, read_only=True))
@@ -674,12 +676,14 @@ class Session:
         # Provider availability and image upgrades can vary independently
         # of the owner's access decisions. Do not reconnect with stale grants.
         settings = [self.selection, *self.access.revision()]
+        if self.attached_skills:
+            settings.append({name: str(path) for name, (_, path) in self.attached_skills.items()})
         return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:16]
 
     def restart_required(self, labels):
         applied = labels.get("matrix-settings")
         if applied is None:
-            return bool(self.selection or self.access.revision())
+            return bool(self.selection or self.access.revision() or self.attached_skills)
         return applied != self.settings_id()
 
     def check_settings(self, labels):
@@ -732,6 +736,11 @@ class Session:
             fcntl.flock(lock, fcntl.LOCK_EX)
             self.access.settings = self.access.read()
             self.selection = self.packages.names()
+            if action != "stop":
+                # Older saved host shares could claim the new agent write path.
+                for source, share in self.access.paths.items():
+                    if Path(share["target"]).is_relative_to(SKILL_DIR):
+                        raise ValueError(f"Move the host share for {source} outside {SKILL_DIR} with pm shell path.")
             if action == "pair-running":
                 # The browser's inventory may predate a stop. Automatic
                 # discovery must never provision or start a sandbox.
@@ -752,6 +761,8 @@ class Session:
                 return
             if action != "stop":
                 self.image = self.packages.ensure_image(self.selection)
+                for source, target in self.attached_skills.values():
+                    shell_skills.prepare(source, target)
             # Two projects can request the same readable name concurrently.
             with (self.state / "names.lock").open("a") as names:
                 fcntl.flock(names, fcntl.LOCK_EX)
@@ -1121,7 +1132,7 @@ Project settings on the selected host (use --project NAME outside a project)
   pm shell config adb on|off                 allow the host's Android devices when online
   pm shell config builds on|off              let pmc use the host's build memory group (default off)
   pm shell package add|remove|reset NAME ... pm shell package list
-  pm shell skill                             choose skills with fzf for every opening
+  pm shell skill                             choose editable skills shared on this machine
   pm shell skill list|reset                  show skills or clear the selection
   pm shell path add a+rwx ~/.mozbuild        pm shell path list
   pm shell path a-w ~/.mozbuild              pm shell path remove ~/.mozbuild
@@ -1130,7 +1141,7 @@ Project settings on the selected host (use --project NAME outside a project)
   pm shell env set JAVA_HOME=/sandbox/jdk    pm shell env list
   pm shell env add NAME                      copy a non-secret value from this host
   pm shell env remove|reset NAME             pm shell path reset SOURCE
-Skills refresh on opening. For other changes, run pm shell stop and reopen.
+Skill edits are shared immediately. After changing settings or the selection, run pm shell stop and reopen.
 Use OpenShell providers for secrets.""")
     parser.add_argument("action", nargs="?", default="open",
                         choices=("list", "open", "claude", "resume", "codex", "t3", "pair", "add", "stop",

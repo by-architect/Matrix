@@ -97,6 +97,7 @@ let
   # Codex's settings in the image, the same file as OpenShell's sandboxes have.
   codexConfig = project: import ../openshell/codex-config.nix {
     inherit project pkgs;
+    skillDirs = lib.optional project "/sandbox/skills";
     port = os.proxyPort;
     model = os.codexModel;
   };
@@ -128,20 +129,22 @@ let
   # What a sandbox made from this image may touch: OpenShell's default with /nix/store (every
   # program here lives there), the volume, and the pseudo-terminals T3 Code's terminals open.
   # The proxy and the providers have separate endpoints.
-  filesystem = {
+  filesystem = project: {
     read_only = [ "/bin" "/usr" "/lib" "/etc" "/proc" "/dev/urandom" "/var/log" "/nix/store" "/project-tools" ];
-    read_write = [ "/tmp" "/dev/null" "/dev/pts" "/dev/ptmx" cfg.dataPath ];
+    read_write = [ "/tmp" "/dev/null" "/dev/pts" "/dev/ptmx" cfg.dataPath ]
+      ++ lib.optional project "/sandbox/skills";
   };
-  shellPolicy = online: sharedMemory: pkgs.writeText "t3code-policy.yaml" (builtins.toJSON {
-    version = 1;
-    filesystem_policy = filesystem // {
-      include_workdir = true;
-      read_write = filesystem.read_write ++ lib.optional sharedMemory "/dev/shm";
-    };
-    landlock.compatibility = "best_effort";
-    network_policies = lib.optionalAttrs online { matrix_network = network.networkRule; };
-  });
-  policy = shellPolicy true false;
+  shellPolicy = { project ? true, online ? true, sharedMemory ? false }:
+    let paths = filesystem project;
+    in pkgs.writeText "t3code-policy.yaml" (builtins.toJSON {
+      version = 1;
+      filesystem_policy = paths // {
+        include_workdir = true;
+        read_write = paths.read_write ++ lib.optional sharedMemory "/dev/shm";
+      };
+      landlock.compatibility = "best_effort";
+      network_policies = lib.optionalAttrs online { matrix_network = network.networkRule; };
+    });
 
   projects = cfg.projectHosts != [ ];
   portal = projects && cfg.primary;
@@ -149,6 +152,7 @@ let
   manager = home.services.project-manager;
   projectRoot = manager.projectsRoot;
   tools = import ../openshell/tool-config.nix { inherit pkgs lib home; };
+  skillState = tools.skillState config.users.users.${os.user}.home;
   gitConfig = tools.gitConfig true;
   inherit (tools) tmuxConfig codexMerge;
   # These programs launch T3, initialise its state, and probe its local port.
@@ -248,7 +252,7 @@ let
       [ (server false) os.claudePackage os.codexPackage ] ++ os.sandboxPackages ++ cfg.packages);
     extraCommands = ''
       mkdir -p project-tools etc/openshell etc/codex tmp sandbox ${lib.removePrefix "/" cfg.dataPath}
-      cp ${policy} etc/openshell/policy.yaml
+      cp ${shellPolicy { inherit project; }} etc/openshell/policy.yaml
       cp ${codexConfig project} etc/codex/config.toml
       ${network.networkSetup project}
       # OpenShell reads the users through Docker's file copy, which hands
@@ -258,6 +262,8 @@ let
       done
       chmod 1777 tmp
       ${lib.optionalString project ''
+        mkdir -p sandbox/skills
+        install -Dm644 ${tools.claudeSkills [ "/sandbox/skills" ]} etc/claude-code/managed-settings.json
         cp ${gitConfig} etc/gitconfig
         ${tools.installLaunchers providerLaunchers}
         mkdir -p sandbox/.config/tmux sandbox/.config/nvim sandbox/.config/glab-cli
@@ -306,10 +312,11 @@ let
   projectConfig = pkgs.writeText "project-shell.json" (builtins.toJSON {
     inherit gateway projectRoot tmuxConfig codexMerge providerBin providerLaunchers;
     inherit (network) networkRule networkKeys;
-    inherit imageEnv filesystem;
-    sharedMemoryPolicy = shellPolicy true true;
-    offlinePolicy = shellPolicy false false;
-    offlineSharedMemoryPolicy = shellPolicy false true;
+    inherit imageEnv;
+    filesystem = filesystem true;
+    sharedMemoryPolicy = shellPolicy { sharedMemory = true; };
+    offlinePolicy = shellPolicy { online = false; };
+    offlineSharedMemoryPolicy = shellPolicy { online = false; sharedMemory = true; };
     packageBuilder = lib.getExe projectPackages.builder;
     buildService = lib.getExe buildService;
     defaultPackages = builtins.attrNames defaultPackages;
@@ -322,6 +329,8 @@ let
     t3Web = "http://${config.programs.openshell.serverDnsName}:${toString config.programs.openshell.t3code.port}";
     agentEnv = projectEnv;
     inherit (cfg) projectHosts skillPool address dataPath cpu;
+    skillState = if cfg.skillPool == null then null else skillState cfg.skillPool;
+    commonSkillState = skillState "${projectRoot}/Common/skills";
     syncSkills = import ./sync-skills.nix;
     inherit (os) dnsName;
     image = "${projectImage.imageName}:${projectImage.imageTag}";
@@ -330,6 +339,7 @@ let
     mkdir "$out"
     cp ${./project_shell.py} "$out/project_shell.py"
     cp ${../openshell/codex_preferences.py} "$out/codex_preferences.py"
+    cp ${../openshell/shell_skills.py} "$out/shell_skills.py"
     cp ${./shell_access.py} "$out/shell_access.py"
     cp ${./shell_clipboard.py} "$out/shell_clipboard.py"
   '';
@@ -463,6 +473,10 @@ in
     assertions = [ {
       assertion = !projects || builtins.elem gateway cfg.projectHosts;
       message = "services.t3code.projectHosts must include this gateway.";
+    } {
+      assertion = !projects || !(lib.hasPrefix "/sandbox/skills/" "${cfg.dataPath}/"
+        || lib.hasPrefix "${cfg.dataPath}/" "/sandbox/skills/");
+      message = "Keep services.t3code.dataPath separate from /sandbox/skills.";
     } ];
     environment.systemPackages = lib.optional projects projectShell;
     systemd.services.matrix-project-shell-image = lib.mkIf projects {

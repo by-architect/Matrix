@@ -46,8 +46,9 @@ class AccessTest(unittest.TestCase):
     def command(self, *args):
         shell.main(self.cfg, list(args))
 
-    def test_skill_picker_saves_per_machine_and_project_without_restarting(self):
+    def test_skill_picker_saves_per_machine_and_project_and_changes_mounts(self):
         self.cfg["skillPool"] = str(Path(__file__).resolve().parents[1] / "matrix/skills")
+        self.cfg["skillState"] = str(self.home / "packaged")
         common = self.root / "Common/skills"
         for name in ["example", "matrix", "third"]:
             (common / name).mkdir(parents=True)
@@ -56,6 +57,7 @@ class AccessTest(unittest.TestCase):
         (self.folder / "skills/checkout").mkdir(parents=True)
         (self.folder / "skills/checkout/SKILL.md").write_text("checkout")
         first = self.session()
+        old = {"matrix-settings": first.settings_id(), "matrix-revision": first.revision()}
         with patch.object(shell.sp, "run") as pick:
             pick.return_value = subprocess.CompletedProcess([], 0, "matrix\nexample\n")
             self.command("skill")
@@ -71,7 +73,10 @@ class AccessTest(unittest.TestCase):
         sibling = self.session("Sample/branches/second")
         self.assertEqual(sibling.skills.names(), {"matrix", "example"})
         self.assertEqual(sibling.skills.record.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(sibling.revision(), first.revision())
+        self.assertNotEqual(sibling.revision(), old["matrix-revision"])
+        self.assertTrue(sibling.restart_required(old))
+        self.assertTrue(sibling.restart_required({}))
+        self.assertEqual(sibling.attached_skills["matrix"][1], self.home / "packaged/matrix")
         self.assertEqual(sibling.skills.available()["matrix"], Path(self.cfg["skillPool"]) / "matrix")
         self.assertFalse(self.session("Other").skills.names())
         remote = shell.Gateway(dict(self.cfg, gateway="two"))
@@ -104,7 +109,7 @@ class AccessTest(unittest.TestCase):
     def local_skill_session(self):
         # Use the real Nix-generated installer with local files in place of OpenShell.
         data = self.home / "project data"
-        self.cfg.update(dataPath=str(data), syncSkills=subprocess.check_output(
+        self.cfg.update(address="127.0.0.1", dataPath=str(data), syncSkills=subprocess.check_output(
             ["nix-instantiate", "--eval", "--raw", "--expr", "import ./modules/server/t3code/sync-skills.nix"],
             cwd=Path(__file__).resolve().parents[1], text=True))
         agents = [("codex", "AGENTS.md"), ("claude", "CLAUDE.md")]
@@ -123,8 +128,15 @@ class AccessTest(unittest.TestCase):
                 return real_run(command[command.index("--") + 1:], **kwargs)
 
         def reopen():
-            with patch.object(shell.sp, "run", side_effect=local):
-                self.session().instructions()
+            session = self.session()
+            # Use the shared directories directly in place of Docker mounts.
+            with patch.object(shell, "SKILL_DIR", str(session.skills.common_state)), \
+                    patch.object(shell.sp, "run", side_effect=local), \
+                    patch.object(self.gateway, "inventory", return_value={}), \
+                    patch.object(session, "create"), patch.object(session, "wait_ready"), \
+                    patch.object(session, "prepare_adb"), patch.object(session, "prepare_codex"), \
+                    patch.object(session, "t3"):
+                session.ensure("open")
 
         return data, agents, reopen
 
@@ -195,6 +207,116 @@ class AccessTest(unittest.TestCase):
             self.assertEqual((data / agent / rules).read_text(), agent + " rules\n")
         self.assertEqual((own / "SKILL.md").read_text(), "manually installed")
 
+    def test_skill_edits_reach_other_attached_shells_and_survive_source_updates_and_reset(self):
+        data, agents, reopen = self.local_skill_session()
+        folder = self.root / "Common/skills/review"
+        (folder / "references").mkdir(parents=True)
+        original = folder / "SKILL.md"
+        original.write_text("original")
+        reference = folder / "references/example.md"
+        reference.write_text("first version")
+        session = self.session()
+        session.skills.record.write_text("review\n")
+        previous = data / ".pm-skills/review"
+        previous.mkdir(parents=True)
+        (previous / "SKILL.md").write_text("private")
+        (data / "codex/skills/review").symlink_to(previous)
+        reopen()
+        codex, claude = [data / agent / "skills/review/SKILL.md" for agent, _ in agents]
+        codex.write_text("verified fix")
+        self.assertEqual(claude.read_text(), "verified fix")
+        self.assertEqual((previous / "SKILL.md").read_text(), "private")
+        self.assertEqual(original.read_text(), "original")
+        self.assertFalse(self.session("Other").attached_skills)
+        self.session("Other").skills.record.write_text("review\n")
+        other = self.session("Other")
+        source, shared = other.attached_skills["review"]
+        self.assertTrue((shared / "SKILL.md").samefile(codex))
+        before = other.settings_id()
+        original.write_text("changed upstream")
+        reference.write_text("second version")
+        # The independent shell installer reads the same writable copy.
+        shell.shell_skills.prepare(source, shared)
+        self.assertEqual((shared / "SKILL.md").read_text(), "verified fix")
+        self.assertEqual((shared / "references/example.md").read_text(), "second version")
+        self.assertEqual(self.session("Other").settings_id(), before)
+        claude.write_text("improved again")
+        reopen()
+        self.assertEqual(codex.read_text(), "improved again")
+        self.command("skill", "reset")
+        reopen()
+        self.assertFalse(codex.exists())
+        self.assertEqual((shared / "SKILL.md").read_text(), "improved again")
+        self.assertEqual(original.read_text(), "changed upstream")
+
+    def test_mounts_only_selected_skills_and_stale_sessions_cannot_reconnect(self):
+        for name in ("a", "b"):
+            skill = self.root / "Common/skills" / name
+            skill.mkdir(parents=True)
+            (skill / "SKILL.md").write_text(name)
+        self.session().skills.record.write_text("a\n")
+        session = self.session()
+        with patch.object(shell, "volume", return_value={}) as volume, patch.object(shell, "run"):
+            session.create()
+        self.assertEqual(volume.call_count, 3)
+        self.assertEqual(volume.call_args.args[1:], ("/sandbox/skills/a", session.skills.common_state / "a"))
+        self.assertFalse(volume.call_args.kwargs.get("read_only", False))
+        session.skills.record.write_text("b\n")
+        with self.assertRaisesRegex(ValueError, "pm shell stop"):
+            self.session().check_settings({"matrix-settings": session.settings_id()})
+        session.skills.record.write_text("")
+        self.assertTrue(self.session().restart_required({"matrix-settings": session.settings_id()}))
+
+    def test_old_host_share_cannot_be_given_the_new_skill_permissions(self):
+        session = self.session()
+        session.access.record.write_text(json.dumps({
+            "paths": {str(self.sdk): {"target": "/sandbox/skills/old", "mode": "rw"}}
+        }))
+        with self.assertRaisesRegex(ValueError, "Move the host share"):
+            session.ensure("open")
+        self.command("path", "remove", str(self.sdk))
+        self.assertNotIn(str(self.sdk), self.session().access.paths)
+
+    def test_shared_skill_refresh_does_not_follow_links_created_in_a_shell(self):
+        skill = self.root / "Common/skills/demo"
+        (skill / "scripts").mkdir(parents=True)
+        (skill / "SKILL.md").write_text("original")
+        shared = self.home / "shared/demo"
+        shell.shell_skills.prepare(skill, shared)
+        outside = self.home / "outside"
+        outside.mkdir()
+        (shared / "scripts").symlink_to(outside)
+        (skill / "scripts/tool").write_text("new")
+        with self.assertRaises(OSError):
+            shell.shell_skills.prepare(skill, shared)
+        self.assertFalse((outside / "tool").exists())
+        (shared / "scripts").unlink()
+        (shared / "SKILL.md").unlink()
+        (shared / "SKILL.md").symlink_to(outside / "unrelated")
+        (skill / "SKILL.md").write_text("update")
+        with self.assertRaises(ValueError):
+            shell.shell_skills.prepare(skill, shared)
+        self.assertFalse((outside / "unrelated").exists())
+
+    def test_read_only_sources_seed_editable_files_and_preserve_deletions(self):
+        source = self.home / "source/demo"
+        target = self.home / "shared/demo"
+        (source / "references").mkdir(parents=True)
+        entry = source / "SKILL.md"
+        entry.write_text("public")
+        entry.chmod(0o444)
+        note = source / "references/note.md"
+        note.write_text("example")
+        shell.shell_skills.prepare(source, target)
+        self.assertTrue(os.access(target / "SKILL.md", os.W_OK))
+        (target / "SKILL.md").unlink()
+        (target / "references/note.md").unlink()
+        note.write_text("updated")
+        shell.shell_skills.prepare(source, target)
+        self.assertEqual((target / "SKILL.md").read_text(), "public")
+        self.assertFalse((target / "references/note.md").exists())
+        self.assertEqual(entry.stat().st_mode & 0o777, 0o444)
+
     def test_modes_are_incremental_and_removal_restores_old_revision(self):
         initial = self.session().revision()
         self.command("path", "add", "a+r", str(self.sdk))
@@ -218,6 +340,7 @@ class AccessTest(unittest.TestCase):
         for mode, source, dest in [
             ("a+r", link, "/sandbox/test"), ("a+r", self.home, "/sandbox/everything"),
             ("a+r", self.root, "/sandbox/Projects"), ("a+r", self.root, "/sandbox/data/secret"),
+            ("a+rw", self.root, "/sandbox/skills/demo"),
             ("a+r", self.root, "/sandbox/../etc"), ("a+r", self.root, "/sandbox/tools/overlap"),
             ("a+r", self.sdk, "/bin"), ("a+z", self.sdk, "/sandbox/tools"),
             ("a+rw", "/run", "/sandbox/bus"), ("a+r", "/dev/shm", "/sandbox/shm"),

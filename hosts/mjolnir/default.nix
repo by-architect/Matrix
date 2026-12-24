@@ -672,7 +672,7 @@ in
   services.agent = {
     model = "claude-sonnet-5-6";
     phoneAddress = net.hosts.logos.ip;
-    prompt = builtins.readFile ../../matrix/shell-skills/personal-assistant/SKILL.md;
+    promptSkill = ../../matrix/shell-skills/personal-assistant;
   };
   services.agentTools.vision.model = config.services.agent.model;
   services.agentTools.weatherLocation = "Istanbul";

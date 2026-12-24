@@ -5,6 +5,8 @@ description: Work on the Matrix Nix configuration repository. Use when adding, f
 
 # Working on Matrix
 
+If a verified fix or a user correction reveals a gap in this skill, improve the attached `SKILL.md` with the smallest reusable change. Leave out private details and one-off workarounds. Mention any change in your summary.
+
 ## Keep modules portable
 
 - Start with the nearest `TEMPLATE.nix` and a similar module. Put reusable server, system, Home Manager and Android modules under `modules/`. Keep Matrix-specific integration in `matrix/system`, `matrix/home` and `matrix/helpers`.

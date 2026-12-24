@@ -6,6 +6,23 @@ let
   tmux = home.programs.tmux or { };
 in
 {
+  # Nix gives the checkout a new store hash on every rebuild. Identify a
+  # pool by its location within that checkout, keeping namesakes separate.
+  skillState = userHome: pool: let
+    path = toString pool;
+    suffix = builtins.match "/nix/store/[a-z0-9]+-(.*)" path;
+    key = builtins.hashString "sha256" (if suffix == null then path else builtins.head suffix);
+  in "${userHome}/.local/state/matrix/skills/${builtins.substring 0 16 key}";
+
+  # Claude treats paths starting with // as absolute. Use the real mount
+  # paths so neither agent needs permission to edit its configuration.
+  claudeSkills = directories: pkgs.writeText "claude-skill-settings.json" (builtins.toJSON {
+    permissions = {
+      additionalDirectories = directories;
+      allow = lib.concatMap (dir: [ "Read(/${dir}/**)" "Edit(/${dir}/**)" ]) directories;
+    };
+  });
+
   credentials = {
     matrix-github = {
       binary = "gh";

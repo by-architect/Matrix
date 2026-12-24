@@ -11,7 +11,8 @@
 # Example for a host with T3 Code project shells:
 #   services.t3code.skillPool = ../../matrix/skills;
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
-# in the project to choose which ones Codex and Claude load on every opening.
+# in the project to choose which ones Codex and Claude can edit. Stop and
+# reopen a running project after changing the selection.
 # With the host user's services.project-manager.pmc.enable set to true,
 # run `pm shell config builds on` in the project on the host. Stop and
 # reopen the shell to let pmc use the host's shared build memory budget.
@@ -22,7 +23,7 @@
 #   imports = [ ../../matrix/system/assistant-shell ];
 #   services.agent.phoneAddress = net.hosts.logos.ip;
 #   services.agent.model = "claude-sonnet-5-6";
-#   services.agent.prompt = builtins.readFile ../../matrix/shell-skills/personal-assistant/SKILL.md;
+#   services.agent.promptSkill = ../../matrix/shell-skills/personal-assistant;
 # For a shell that needs just one direct connection, set its tcp entry
 # alongside its other settings and leave network off.
 #   tcp.web = { binary = lib.getExe pkgs.curl; host = "host.openshell.internal"; port = 3130; };
@@ -30,6 +31,10 @@
 # For an independent shell, set skills directly on its entry in
 # services.openshell.shells. An entry with pkgs.codex can set
 #   skills = [ ../../matrix/shell-skills/manage-inbox ];
+# To share edits with a project that selected matrix from the pool above,
+# attach the same folder on this machine. Both shells and their agents edit
+# /sandbox/skills/matrix/SKILL.md and keep changes across rebuilds.
+#   skills = [ ../../matrix/skills/matrix ];
 # Import ../../modules/server/planner to run the separate planner shell.
 #   services.planner.projectsFolder = "Projects";
 #   services.planner.linkRooms = config.services.synapse.karakeepLinks.rooms;
@@ -460,7 +465,7 @@ in
 #       paths.source = …;                                 # Existing host path, absolute or starting with ~/ for the OpenShell user
 #       paths.target = …;                                 # Location of this share below /sandbox
 #     providers = [ ];                                    # Additional OpenShell providers to attach by name
-#     skills = [ ];                                       # Skill directories to install in this shell's managed agent homes at build…
+#     skills = [ ];                                       # Skill directories to share for editing with other shells on this machine
 # services.openshell.user = …;                            # The main user, who gets the gateway's client certificate
 #
 # ---- modules/server/oracle ---------------------------------------------

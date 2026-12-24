@@ -8,7 +8,7 @@
 #   port    CLIProxyAPI's port on the host (services.cliproxyapi.settings.server.port)
 #   model   the model Codex starts with
 #   project whether to fall back to CLAUDE.md for project instructions
-{ pkgs, port, model, project ? false }:
+{ pkgs, port, model, project ? false, skillDirs ? [ ] }:
 
 let
   defaults = builtins.fromTOML (builtins.readFile ../../home-manager/apps/codex/claude-defaults.toml);
@@ -36,4 +36,6 @@ in
   check_for_update_on_startup = false;
   analytics.enabled = false;
   feedback.enabled = false;
+} // pkgs.lib.optionalAttrs (skillDirs != [ ]) {
+  sandbox_workspace_write.writable_roots = skillDirs;
 })

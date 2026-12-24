@@ -229,7 +229,12 @@ class Agent:
         return messages
 
     def system_prompt(self):
-        prompt = self.config["prompt"].replace("{datetime}", time.strftime("%A %d %B %Y, %H:%M"))
+        if "promptFile" in self.config:
+            with open(self.config["promptFile"], encoding="utf-8") as file:
+                prompt = file.read()
+        else:
+            prompt = self.config["prompt"]
+        prompt = prompt.replace("{datetime}", time.strftime("%A %d %B %Y, %H:%M"))
         if self.instructions:
             prompt += "\n\nAbout the tools:\n" + self.instructions
         return prompt
@@ -242,11 +247,12 @@ class Agent:
         turns = self.load(conversation)
         turn = [{"role": "user", "content": text}]
         steps = self.config.get("maxSteps", 16)
+        prompt = self.system_prompt()
         ask_user = False
         for step in range(steps):
             payload = {
                 "model": self.config["model"],
-                "messages": [{"role": "system", "content": self.system_prompt()}]
+                "messages": [{"role": "system", "content": prompt}]
                 + self.history(turns) + turn,
                 "max_tokens": self.config.get("maxTokens", 32000),
                 "stream": False,

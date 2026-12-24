@@ -46,13 +46,13 @@ def classify(payload, skill, schema):
 
 
 def run(schema):
-    skill = SKILL.read_text(encoding="utf-8")
     while True:
         try:
             job = request("next")
             if not job:
                 continue
             try:
+                skill = SKILL.read_text(encoding="utf-8")
                 result = classify(job["input"], skill, schema)
             except (OSError, subprocess.SubprocessError, ValueError):
                 request("retry", lease=job["lease"])

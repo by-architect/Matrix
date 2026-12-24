@@ -19,13 +19,15 @@ let
   '';
   # Only public settings go into the image. Both HTTP paths travel over
   # the same private Unix socket, whose host end owns the credentials.
-  settings = pkgs.writeText "assistant-settings.json" (builtins.toJSON {
+  settings = pkgs.writeText "assistant-settings.json" (builtins.toJSON ({
     inherit state;
-    inherit (cfg) model prompt maxTokens maxSteps historyTurns httpTimeout;
+    inherit (cfg) model maxTokens maxSteps historyTurns httpTimeout;
     toolsSocket = "/sandbox/.services/tools.sock";
     mcpUrl = "http://localhost/mcp";
     endpoint = "http://localhost/v1/chat/completions";
-  });
+  } // (if cfg.promptSkill == null then { inherit (cfg) prompt; } else {
+    promptFile = "/sandbox/skills/${baseNameOf (toString cfg.promptSkill)}/SKILL.md";
+  })));
   assistant = pkgs.writeShellScriptBin "assistant" ''
     export PATH="/bin:$PATH"
     cd /sandbox/work || exit 1
@@ -78,6 +80,11 @@ in
   options.services.agent.phoneAddress = lib.mkOption {
     type = lib.types.nonEmptyStr;
     description = "Private address of the main phone for Android debugging and music playback.";
+  };
+  options.services.agent.promptSkill = lib.mkOption {
+    type = lib.types.nullOr lib.types.path;
+    default = null;
+    description = "Skill directory to attach and read for each assistant request in place of the fixed prompt.";
   };
 
   config = {
@@ -166,6 +173,7 @@ in
     };
     services.openshell.shells = [ {
       name = "assistant";
+      skills = lib.optional (cfg.promptSkill != null) cfg.promptSkill;
       command = [ "/bin/assistant" "serve" ];
       packages = [
         assistant (deviceClient "logos") (deviceClient "files") (deviceClient "mpc")

@@ -141,6 +141,19 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.worker.load("!room:test"), [])
         self.assertTrue(self.worker.load("voice-phone"))
 
+    async def test_shared_skill_changes_apply_to_the_next_request(self):
+        with tempfile.TemporaryDirectory() as folder:
+            skill = Path(folder) / "SKILL.md"
+            self.worker.config.pop("prompt")
+            self.worker.config["promptFile"] = str(skill)
+            for text in ("Initial", "Improved"):
+                skill.write_text(text + " {datetime}")
+                self.answers.append({"content": "done"})
+                await self.client.ask("terminal", "test")
+                prompt = self.rounds[-1]["messages"][0]["content"]
+                self.assertTrue(prompt.startswith(text + " "))
+                self.assertNotIn("{datetime}", prompt)
+
     async def test_first_limit_no_retry_no_fallback(self):
         self.answers.append(429)
         with self.assertRaises(agent.LimitReached) as raised:

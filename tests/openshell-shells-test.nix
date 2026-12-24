@@ -17,6 +17,19 @@ let
         # Check the actual image inputs too. Empty option defaults alone
         # would not catch accidental inheritance from the gateway image.
         nixpkgs.overlays = [ (final: prev: {
+          writeText = name: text:
+            let spec = builtins.fromJSON (builtins.unsafeDiscardStringContext text);
+            in
+            assert name != "openshell-both.json" || spec.paths == [ {
+              source = "${files.skillState "/home/owner" ../matrix/skills}/matrix";
+              target = "/sandbox/skills/matrix";
+              readOnly = false;
+            } ];
+            assert name != "openshell-both-policy.yaml" ||
+              spec.filesystem_policy.read_write == [
+                "/tmp" "/dev/null" "/dev/pts" "/dev/ptmx" "/sandbox/skills/matrix"
+              ];
+            prev.writeText name text;
           dockerTools = prev.dockerTools // {
             streamLayeredImage = args:
               assert args.name != "localhost/matrix-shell-notes" || (
@@ -30,6 +43,11 @@ let
               assert args.name != "localhost/matrix-shell-worker" || (
                 args.config.Cmd == [ "/bin/python3" "-m" "http.server" ]
                 && lib.elem "SHELL=/bin/sh" args.config.Env
+              );
+              assert args.name != "localhost/matrix-shell-both" || (
+                lib.all (home: lib.hasInfix "ln -s /sandbox/skills/matrix sandbox/.${home}/skills/matrix"
+                  args.extraCommands) [ "codex" "claude" ]
+                && lib.hasInfix "etc/claude-code/managed-settings.json" args.extraCommands
               );
               assert args.name != "localhost/matrix-shell-editors" || (
                 lib.hasInfix "sandbox/.vimrc" args.extraCommands
@@ -116,6 +134,8 @@ let
   withTools = configure (laptop.services.openshell.shells ++ [
     { name = "editors"; packages = [ pkgs.vim pkgs.neovim ]; environment.EDITOR = "vim"; }
     { name = "github"; packages = [ pkgs.gh ]; providers = [ "matrix-github" "example" ]; }
+    { name = "both"; packages = [ pkgs.codex (pkgs.runCommand "claude-code-1" { } "mkdir $out") ];
+      skills = [ ../matrix/skills/matrix ]; }
     { name = "custom"; packages = [ pkgs.codex ]; environment.CODEX_HOME = "/sandbox/custom"; }
     { name = "shared"; packages = [ pkgs.codex ]; paths = [
       { source = "~/other"; target = "/sandbox/.codex"; }
@@ -214,11 +234,21 @@ let
     };
   };
   git = files.gitConfig false;
+  skillPaths = [ "/sandbox/skills/matrix" ];
+  claude = builtins.fromJSON (files.claudeSkills skillPaths);
+  codex = import ../modules/server/openshell/codex-config.nix {
+    pkgs = { inherit lib; formats.toml = _: { generate = _: value: value; }; };
+    port = 8017;
+    model = "test";
+    skillDirs = skillPaths;
+  };
   mail = files.notmuchConfig "/sandbox/Mail";
   invalid = errors (configure [
     login login
     { name = "bad-command"; command = [ "" ]; }
     { name = "bad-skill"; skills = [ ../modules/server/planner ]; }
+    { name = "skill-overlap"; skills = [ ../matrix/skills/matrix ];
+      paths = [ { source = "~/other"; target = "/sandbox/skills/matrix/scripts"; } ]; }
     (login // { name = "check-claude"; })
     (login // { name = "overlap"; paths = [
       { source = "/a"; target = "/sandbox/foo"; }
@@ -273,6 +303,17 @@ assert lib.hasInfix "Service=matrix-server-agent-tools.service" planning.systemd
 assert lib.elem "matrix-planner.socket" plannerService.requires;
 assert lib.hasInfix "matrix-shell-planner:" plannerService.preStart;
 assert rejected "'bad-skill'";
+assert rejected "'skill-overlap'";
+assert codex.sandbox_workspace_write.writable_roots == skillPaths;
+assert claude.permissions == {
+  additionalDirectories = skillPaths;
+  allow = [ "Read(//sandbox/skills/matrix/**)" "Edit(//sandbox/skills/matrix/**)" ];
+};
+assert files.skillState "/home/owner" "/nix/store/abc-source/matrix/skills" ==
+  files.skillState "/home/owner" "/nix/store/def-source/matrix/skills";
+assert files.skillState "/home/owner" ../matrix/skills != files.skillState "/home/owner" ../matrix/shell-skills;
+assert lib.hasInfix "runuser -u owner" toolUnits.matrix-openshell-shell-both.preStart;
+assert lib.hasInfix "openshell-both.json" toolUnits.matrix-openshell-shell-both.serviceConfig.ExecStart;
 assert tools.editors.environment == baseEnv // { EDITOR = "vim"; VISUAL = "nvim"; };
 assert tools.editors.providers == [ ];
 assert tools.github.providers == [ "matrix-github" "example" ];

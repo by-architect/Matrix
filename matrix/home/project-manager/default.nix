@@ -75,7 +75,7 @@ let
           { action = "shell config builds on|off"; desc = "Let this project's pmc builds share pmc.slice on the host. Off by default. Stop and reopen the shell after changing it"; }
           { action = "shell package add|remove|reset <name>…"; desc = "Change project packages, including defaults, on the selected machine"; }
           { action = "shell package list [--project <name>]"; desc = "Show required, default, added and removed packages"; }
-          { action = "shell skill [--project <name>]"; desc = "Choose skills with fzf once and load them on every project opening"; }
+          { action = "shell skill [--project <name>]"; desc = "Choose editable skills shared on this machine. Stop and reopen a running project after changing the selection"; }
           { action = "shell skill list|reset"; desc = "Show available and selected skills or clear the saved selection"; }
           { action = "shell path add a+r[wx] <source> [target]"; desc = "Share a file or folder with project shells. Use a-w to drop write access"; }
           { action = "shell path list|remove|reset [source]"; desc = "Show, remove or restore host shares, including the project itself"; }
