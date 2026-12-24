@@ -111,9 +111,7 @@ in
     # agent tools 8012, voice 8013, openshell 8016, cliproxyapi 8017, t3code 3773,
     # vaultwarden 8222 (+443/vault via Tailscale), netdata 19999.
     #
-    # Every AI here goes through CLIProxyAPI (the Claude subscription, below).
-    # When its limit is used up, the background jobs (oracle, room-analyzer)
-    # wait for the reset; the assistant and voice say "limit reached".
+    # The assistant and voice use CLIProxyAPI and report when the limit is reached.
     #
     # Tools for the agent (an MCP server on 8012, tailnet only): the web and
     # GitHub here, Nextcloud's and the chats' in their own files below
@@ -157,7 +155,7 @@ in
     # the tailnet.
     # Pair each device once: `matrix vault create-key t3` puts a link into the vault.
     ../../modules/server/t3code
-    ../../modules/server/oracle        # scheduled AI reports into Matrix rooms (tasks below)
+    # ../../modules/server/oracle        # Scheduled reports are off. Tasks are saved below.
     # Feeds for sites that have none: http://<this machine>:8007/<route>
     # (routes: docs.rsshub.app). Add them to services.karakeep.rss below like any
     # other feed, as plain http (it has no https): an Instagram page is
@@ -209,9 +207,7 @@ in
     # Links and files from chosen rooms, tagged "room: <name>" in Karakeep
     # (rooms below).
     ../../modules/server/synapse/karakeep-links.nix
-    # A prompt per room, answered by Claude Haiku 5.5 through CLIProxyAPI
-    # (rules below; SMS codes are switched off).
-    ../../modules/server/synapse/room-analyzer.nix
+    # ../../modules/server/synapse/room-analyzer.nix  # Off. Room rules are saved below.
     # Every chat (WhatsApp, Signal, SMS, LinkedIn, mail, …) as agent tools: unread
     # messages, reading, sending, email. As the admin account.
     ../../modules/server/synapse/agent-tools.nix
@@ -619,7 +615,7 @@ in
   services.metabase.user = user;
   services.nextcloud.user = user;
   services.ntfy.user = user;
-  services.oracle.user = user;
+  # services.oracle.user = user;
   services.rsshub.user = user;
   services.stemdeck.user = user;
   services.synapse.user = user;      # every bridge too
@@ -742,6 +738,7 @@ in
   services.assistant.rooms = private.services.assistantRooms;
   services.assistant.reminders.calendars = private.services.calendars;
 
+  /*
   # Scheduled AI reports (oracle): each task runs `command`, asks the model
   # `prompt` about its output, and posts the answer into `room`. When:
   # onCalendar (a time, e.g. "*-*-* 07:00:00") or interval (e.g. "1d"). keep:
@@ -772,9 +769,7 @@ in
         line instead of writing a report.
       '';
     }
-    # Off: the most expensive report (about ten minutes of CPU on a month of chat). Set enable to true
-    # to run it on the 1st of each month at 09:00, or run it once with: systemctl start
-    # matrix-server-oracle-people
+    # Monthly report on the past month of chat.
     {
       name = "people";
       enable = true;
@@ -844,6 +839,7 @@ in
       '';
     }
   ];
+  */
 
   services.agentTools.github.owners = private.services.githubOwners;
 
@@ -883,8 +879,8 @@ in
       { login = private.accounts.musicBot; password = vault."matrix-music".password; }
     ];
 
-    # Lets the room-analyzer bot into every SMS room the bridge makes.
-    bridges.sms.observers = [ (private.accounts.smsObserver + ":" + net.self.dns) ];
+    # Room Analyzer is off, so the bridge no longer invites it to new SMS rooms.
+    # bridges.sms.observers = [ (private.accounts.smsObserver + ":" + net.self.dns) ];
 
     # The GitHub watcher: every repository below is its own Matrix user in the
     # room "GitHub". Switches: releases, tags, commits (true for the default
@@ -948,6 +944,7 @@ in
     # The rooms whose links and files go into Karakeep, by room id.
     karakeepLinks.rooms = map (id: id + ":" + net.self.dns) private.services.roomIds;
 
+    /*
     roomAnalyzer.model = "matrix";
     # A prompt per room. match: a room name, alias or id (exact), or with
     # prefix = true the start of the name, or with contains = true any part
@@ -994,6 +991,7 @@ in
         '';
       }
     ];
+    */
   };
 
   # ── Secrets, from the vault ─────────────────────────────────────────────
@@ -1021,8 +1019,8 @@ in
   # The bots' Matrix passwords.
   services.synapse.bridges.postmoogle.password = vault."matrix-postmoogle".password;
   services.synapse.bridges.postmoogle.dataSecret = vault."matrix-key-postmoogle_data".key;
-  services.synapse.roomAnalyzer.password = vault."matrix-room-analyzer".password;
-  services.oracle.password = vault."matrix-oracle".password;
+  # services.synapse.roomAnalyzer.password = vault."matrix-room-analyzer".password;
+  # services.oracle.password = vault."matrix-oracle".password;
   services.synapse.bridges.matrix.password = vault."matrix-bridge".password;
   services.synapse.bridges.github.password = vault."matrix-github".password;
   services.synapse.bridges.artificialAnalysis.password = vault."matrix-aimodels".password;
@@ -1142,8 +1140,7 @@ in
       nextcloudPassword = private.primary.password;
     };
 
-    # "today", "tomorrow" instead of dates: the oracle calendar report
-    # reads this, and date sums are what a small model gets wrong.
+    # Show "today" and "tomorrow" instead of dates.
     programs.todoman.humanize = true;
 
     # `sm`: the music library lives here, on the local-storage drive
