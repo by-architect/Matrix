@@ -596,7 +596,6 @@ in
           dhcpdump
           dnstop
           driftnet
-          dsniff
           fluere
           goreplay
           httpdump
