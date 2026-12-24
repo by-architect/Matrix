@@ -24,6 +24,7 @@ let
     accent = "#4aa5f0";
     bgAlt = "#1a1a1a";
     border = "#3a3d45";
+    claudeOrange = "#d97757";
     fg = "#c6c6c6";
     fgDim = "#8a8d95";
     surface = "#2a2a2a";
@@ -43,8 +44,8 @@ let
   frame = "#{e|m:%s,4}";
   spinner = a: b: c: d:
     "#{?#{==:${frame},0},${a},#{?#{==:${frame},1},${b},#{?#{==:${frame},2},${c},${d}}}}";
-  windowFormat = " #{?@needs_attention,#[fg=${ui.warning}],#{?@project_match,#[fg=${ui.accent}],}}"
-    + "#{?#{P:#{E:@matrix-agent}},#{T:@agent-spinner} ,#{?@command_running,#{T:@command-spinner} ,}}#I·#W ";
+  windowFormat = " #{?#{P:#{E:@matrix-agent}},#{T:@agent-spinner} ,#{?@command_running,#{T:@command-spinner} ,}}"
+    + "#{?@needs_attention,#[fg=${ui.warning}],#{?@project_match,#[fg=${ui.fg}],}}#I·#W ";
 
   resurrectDirPath = "~/.config/tmux/resurrect";
   resurrectDir = "${config.home.homeDirectory}/.config/tmux/resurrect";
@@ -363,7 +364,7 @@ in
         # command in a split. This also works in OpenShell's own tmux,
         # where there's no host watcher. Leave Codex's bell styling alone.
         set -g @matrix-agent '#{?pane_dead,,#{?#{||:${codexTitle},${codexStatus}},codex,#{?${claudeStatus},claude,}}}'
-        set -g @agent-spinner '${spinner "⠋" "⠙" "⠸" "⠴"}'
+        set -g @agent-spinner '#[fg=${ui.claudeOrange}]${spinner "⠋" "⠙" "⠸" "⠴"}#[default]'
         set -g @command-spinner '${spinner "◐" "◓" "◑" "◒"}'
         set -g window-status-format '${windowFormat}'
         set -g window-status-current-format '${windowFormat}'

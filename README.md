@@ -753,7 +753,7 @@ Syncthing follows the same Data Saver and size settings as scheduled file copies
 <details>
 <summary><h3>tmux-activity</h3></summary>
 
-The dots spin while Codex or Claude is working, including in OpenShell. A split window shows the dots if either pane has a working assistant. Codex keeps its usual white completion alert.
+Tabs that match the session's project use the default white text. Orange dots spin while Codex or Claude is working, including in OpenShell. A split window shows the dots if either pane has a working assistant. Codex keeps its usual white completion alert.
 
 The rotating circle marks a foreground command on the host. Leaving a shell, editor, or assistant open keeps the tab quiet. Press **Alt+0** to reload the settings in a running tmux server.
 
