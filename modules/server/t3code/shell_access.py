@@ -16,6 +16,7 @@ MANAGED_ENV = {"HOME", "USER", "SHELL", "SSL_CERT_FILE", "T3CODE_HOME", "CODEX_H
                "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "LD_PRELOAD"}
 ACCESS_DEFAULTS = {"network": True, "adb": True, "builds": False}
 BUILD_DIR = "/sandbox/.pmc-builds"
+SKILL_DIR = "/sandbox/skills"
 
 
 def managed_env(key):
@@ -42,8 +43,8 @@ def sandbox_path(source, target):
         dest = Path("/sandbox/shared") / source.name
     if (not str(dest).isprintable() or ".." in dest.parts or len(dest.parts) < 3
             or dest.parts[1] != "sandbox" or not dest.is_absolute()
-            or dest.parts[2] in ("Projects", "data", "Opt", ".config", Path(BUILD_DIR).name)):
-        raise ValueError("Choose a target inside /sandbox outside Projects, data, Opt, .config and .pmc-builds")
+            or dest.parts[2] in ("Projects", "data", "Opt", ".config", Path(BUILD_DIR).name, Path(SKILL_DIR).name)):
+        raise ValueError("Choose a target inside /sandbox outside Projects, data, Opt, skills, .config and .pmc-builds")
     return str(dest)
 
 

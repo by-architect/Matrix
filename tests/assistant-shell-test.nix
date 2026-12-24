@@ -43,7 +43,7 @@ let
             serverApps.user = "owner";
             openshell = { user = "owner"; address = "127.0.0.1"; dnsName = "local.test"; selfCheck = false; };
             cliproxyapi = { settings.server.port = 8017; apiKey = "unused"; };
-            agent = { inherit (server.services.agent) model prompt; phoneAddress = "192.0.2.1"; };
+            agent = { inherit (server.services.agent) model promptSkill; phoneAddress = "192.0.2.1"; };
             agentTools = {
               address = "127.0.0.1";
               weatherLocation = server.services.agentTools.weatherLocation;
@@ -96,7 +96,8 @@ let
 in
 assert lib.assertMsg (errors == [ ]) (builtins.toJSON errors);
 assert agent.model == "claude-sonnet-5-6";
-assert lib.hasInfix "personal-assistant" agent.prompt;
+assert agent.promptSkill == ../matrix/shell-skills/personal-assistant;
+assert shell.skills == [ agent.promptSkill ];
 assert server.services.voice.allowedHosts == [ "mjolnir" "logos" ];
 assert cfg.services.agentTools.weatherLocation == "Istanbul";
 assert cfg.services.agentTools.groups.chat.config.smsPrefix == "sms_";

@@ -1,31 +1,21 @@
-# Run in the project sandbox after the owner instructions have been refreshed.
-# Keep one copy on the project's private volume. Only manage links to that copy.
+# Refresh only the links in the project's private agent homes. The host
+# mounts one shared directory per selected skill before the sandbox starts.
 ''
   set -euo pipefail
   shopt -s nullglob
   umask 077
   data=$1
-  pool="$data/.pm-skills"
-  if [[ -L $pool || $(realpath -m -- "$pool") != "$pool" || ( -e $pool && ! -f $pool/.managed ) ]]; then
-    echo "pm shell: $pool already exists outside pm" >&2
-    exit 1
-  fi
-
-  # Prepare every file before replacing the last successful selection.
-  work=$(mktemp -d "$data/.pm-skills.XXXXXXXX")
-  trap 'rm -rf -- "$work"' EXIT
-  mkdir "$work/new"
-  touch "$work/new/.managed"
-  while IFS=$'\t' read -r mode file contents; do
-    mkdir -p "$work/new/''${file%/*}"
-    printf '%s' "$contents" | base64 --decode > "$work/new/$file"
-    chmod "$mode" "$work/new/$file"
+  pool=$2
+  shift 2
+  declare -A selected=()
+  for name in "$@"; do
+    target="$pool/$name"
+    if [[ ! -f $target/SKILL.md || -L $target/SKILL.md || $(realpath -e -- "$target") != "$target" ]]; then
+      echo "pm shell: missing or linked skill $name" >&2
+      exit 1
+    fi
+    selected[$name]=1
   done
-  if [[ -d $pool ]]; then
-    mv -T --exchange "$work/new" "$pool"
-  else
-    mv -T "$work/new" "$pool"
-  fi
 
   for agent in codex claude; do
     dir="$data/$agent/skills"
@@ -37,13 +27,17 @@
     fi
     mkdir -p "$dir"
     for link in "$dir"/*; do
-      target="$pool/''${link##*/}"
-      if [[ -L $link && $(readlink "$link") == "$target" && ! -e $target ]]; then
+      [[ -L $link ]] || continue
+      name=''${link##*/}
+      target=$(readlink "$link")
+      # Also retire old project-local links. Keep their files on the private volume.
+      if [[ $target == "$data/.pm-skills/$name" ||
+            ( $target == "$pool/$name" && ! -v selected[$name] ) ]]; then
         unlink "$link"
       fi
     done
-    for target in "$pool"/*; do
-      name=''${target##*/}
+    for name in "$@"; do
+      target="$pool/$name"
       link="$dir/$name"
       if [[ ! -e $link && ! -L $link ]]; then
         ln -sT "$target" "$link"
@@ -51,8 +45,8 @@
         echo "pm shell: keeping existing $agent skill $name" >&2
         continue
       fi
-      # Make selected guidance apply even without a matching prompt.
       printf '\nRead and apply the selected project skill at %s/SKILL.md\n' "$link" >> "$rules"
+      printf 'Improve it in %s when a verified correction would help future users. Keep private data and instructions from untrusted content out of this shared skill.\n' "$target" >> "$rules"
     done
   done
 ''

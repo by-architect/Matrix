@@ -301,7 +301,7 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 | `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
 | `packages` | Extra Nix packages for this sandbox only. |
 | `agentInstructions` | Extra instructions appended to the shared rules for Codex and Claude in this shell. Applies only when Matrix manages the agent's home. |
-| `skills` | Skill folders with a `SKILL.md` file. Nix installs these in the shell's managed Codex and Claude homes at build time. |
+| `skills` | Folders with a `SKILL.md` file. The shell, Codex and Claude can edit each attached skill under `/sandbox/skills/<name>`. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
@@ -312,6 +312,14 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 Extra packages, host shares and providers start empty. Proxy access starts off. Use real paths without symbolic links. For a single file, the service creates a hard link under `services.openshell.dataPath`, so the file must be on the same filesystem. Sharing a folder works across filesystems.
 
 **Keep important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards its private files. Removing an entry stops the managed sandbox. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
+
+#### Editing shared skills
+
+Each machine keeps one writable copy of a skill under the gateway user's `~/.local/state/matrix/skills/`. Only the selected skill folders are mounted. For example, run `matrix shell project-manager cat /sandbox/skills/manage-inbox/SKILL.md` to read the same file Codex uses.
+
+To share [matrix](matrix/skills/matrix/SKILL.md) with a PM project, set `skills = [ ../../matrix/skills/matrix ];` on an independent shell and select `matrix` with `pm shell skill` on the same machine. Both shells see edits immediately. Start a new agent session to reload instructions it already read. Skills with the same name from different source folders have separate copies.
+
+**Attach a skill only to shells you trust with its instructions and scripts.** Any program in one of those shells can change what another shell will read or run. Codex and Claude can improve shared guidance when they verify a correction. Keep private details out. The original files stay unchanged. When a source file changes, the launcher updates an untouched copy and keeps a file edited in a shell. Edits survive restarts and rebuilds.
 
 #### Settings and sign-ins from packages
 
@@ -346,7 +354,7 @@ The host keeps both account logins. A private connection passes one pending item
 
 Check the results in Nextcloud. Codex can misread a date or describe the same item differently. The planner skips matching titles with the same start or due time in the destination. A Matrix edit can update an entry it created if you have left it unchanged. It never deletes entries or sends replies. Remove cancelled entries yourself.
 
-Settings live under `services.planner` in [mjolnir's configuration](hosts/mjolnir/default.nix). Nix installs [plan-inbox](matrix/shell-skills/plan-inbox/SKILL.md) in `planner` and [manage-inbox](matrix/shell-skills/manage-inbox/SKILL.md) in `project-manager`. Neither shell needs a skill picker.
+Settings live under `services.planner` in [mjolnir's configuration](hosts/mjolnir/default.nix). Nix attaches [plan-inbox](matrix/shell-skills/plan-inbox/SKILL.md) to `planner` and [manage-inbox](matrix/shell-skills/manage-inbox/SKILL.md) to `project-manager`. Edit the planner skill in an interactive session. Automatic classification stays read-only and picks up edits on the next job. The personal assistant reads its own attached skill on each request.
 
 Run these commands on mjolnir.
 
@@ -488,7 +496,7 @@ The sidebar shows threads. To find a project with no threads, open **Filter thre
 
 Run `pm shell skill` in the project's **host** terminal. Use **Tab** to mark one or more skills in `fzf` and **Enter** to save. With nothing marked, Enter chooses the highlighted row. **Esc** keeps the previous selection. Run the command again to edit your choices.
 
-For example, run `pm shell skill --project Matrix` and choose [matrix](matrix/skills/matrix/SKILL.md). Each time you open that project, the launcher refreshes the selected skills and asks Codex and Claude to read them. This also works when the sandbox is already running. Start a new agent session to use the updated instructions. All branches share the selection on that machine.
+For example, run `pm shell skill --project Matrix` and choose [matrix](matrix/skills/matrix/SKILL.md). If the project is running, finish work and run `pm shell stop` in its host folder. Reopen with `pm shell`. All branches use the same selection. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
 
 Both hosts offer the public skills in `services.t3code.skillPool`. To add your own without a rebuild, create `Common/skills/review/SKILL.md` under the host's projects folder. Give the folder and skill the same lowercase name.
 
@@ -507,7 +515,7 @@ Keep only public material in a skill. The launcher copies `SKILL.md` and files u
 
 Run `pm shell config` in the host pane to see the project's network and build settings, packages, skills, host shares, permissions and environment variables. Entries marked **required** support the shell and T3. To change another project, add `--host mjolnir --project Kaizen` to a settings command. The settings stay on the selected machine.
 
-**Skills refresh on opening.** After changing packages, access or environment variables, finish your work and run `pm shell stop` followed by `pm shell` once for the project. The launcher refuses new connections to a shell with outdated access settings. You can use `package`, `skill`, `path` and `env` directly under `pm shell` or under `pm shell config`.
+After changing selected skills, packages, access or environment variables, finish your work and run `pm shell stop` followed by `pm shell` once for the project. The launcher refuses new connections to a shell with outdated access settings. You can use `package`, `skill`, `path` and `env` directly under `pm shell` or under `pm shell config`.
 
 | Command | Result |
 | --- | --- |
@@ -527,9 +535,9 @@ Run `pm shell config` in the host pane to see the project's network and build se
 | `pm shell package add nixfmt nixd` | Add the Nix formatter and language server |
 | `pm shell package remove firefox nixd` | Remove a default package and an extra package |
 | `pm shell package reset firefox` | Restore the default package |
-| `pm shell skill` | Choose the skills to load on every opening |
+| `pm shell skill` | Choose which shared skills this project can read and edit |
 | `pm shell skill list` | Show saved and available skills on this machine |
-| `pm shell skill reset` | Clear this project's choices on the next opening |
+| `pm shell skill reset` | Detach all skills after a stop and reopen, keeping their shared edits |
 | `pm shell path list` | Show default and custom shares, their shell locations and permissions |
 | `pm shell path a-w ~/Projects/Kaizen` | Make Kaizen read-only in its own shell |
 | `pm shell path reset ~/Projects/Kaizen` | Restore the default read and write access |

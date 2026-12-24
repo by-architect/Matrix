@@ -823,7 +823,7 @@ in
   #       paths.source = …;                               # Existing host path, absolute or starting with ~/ for the OpenShell user
   #       paths.target = …;                               # Location of this share below /sandbox
   #     providers = [ ];                                  # Additional OpenShell providers to attach by name
-  #     skills = [ ];                                     # Skill directories to install in this shell's managed agent homes at build…
+  #     skills = [ ];                                     # Skill directories to share for editing with other shells on this machine
   # services.openshell.user = …;                          # The main user, who gets the gateway's client certificate
 
   # ---- modules/server/oracle -------------------------------------------
