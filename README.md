@@ -55,7 +55,7 @@ files copy nebuchadnezzar:Documents/notes.txt logos:Download/notes-copy.txt
 
 **Setup**
 
-Apply the updated configurations with `matrix build logos` and `matrix build mjolnir` once the changes are on main. Logos supplies the shared storage links, music player and SMS bridge. Its Dicio entry keeps the manually installed voice client across rebuilds. The server starts the shell and connects the existing room and voice services. New conversations start with empty history.
+Apply the updated configurations with `matrix build logos` and `matrix build mjolnir` once the changes are on main. Logos installs the [Dicio voice client](#dicio) and supplies the shared storage links, music player and SMS bridge. Mjolnir runs the shell and connects the existing room and voice services. The assistant stays available when nebuchadnezzar is off. Files on that computer need it online.
 
 The model in `hosts/mjolnir/default.nix` is `claude-sonnet-5-6`. Check that the local CLIProxyAPI lists that exact name. The first quota response stops the request without retry or model change. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
 
@@ -787,7 +787,7 @@ Run `setup-server-vaultwarden.sh` to update the domain or rotate the admin token
 <details>
 <summary><h3>voice</h3></summary>
 
-Point the Dicio voice client on Logos at mjolnir's private address on port `8013`. The app sends recordings to `/v1/ask`. Mjolnir transcribes Turkish or English, asks the assistant and returns speech and text. Say “next track” or “müziği duraklat” to control the music player on Logos.
+After the first install, open Dicio on Logos. In Settings, enter mjolnir’s Tailscale address followed by `:8013` and tap **Test connection**. Allow the microphone when Android asks. The app sends recordings to `/v1/ask`. Mjolnir transcribes Turkish or English, asks the assistant and returns speech and text. Say “next track” or “müziği duraklat” to control the music player on Logos.
 
 Use the same session name for follow-up answers. The service also accepts `/v1/ask-text` for typed input and `/v1/reset` to forget a voice conversation. Only mjolnir and Logos are configured for voice access. Matrix voice messages use the server's transcription service and stay in their room's conversation.
 
@@ -969,7 +969,20 @@ Use the same session name for follow-up answers. The service also accepts `/v1/a
 </details>
 
 <details>
+<summary><h3>dicio</h3></summary>
+
+`matrix build logos` installs the custom DicioAndroid release (`com.byarchitect.dicio`). The build computer downloads the exact APK in [release.json](modules/android/apps/dicio/release.json) from GitHub with the vault’s GitHub login or an existing `gh` login. It checks the file against the recorded SHA-256 hash and sends it to Logos through Nixup. GitHub credentials stay on the computer.
+
+Later builds can reuse the checked file in the Nix store. If GitHub is unavailable the builder can also use the identical file in `~/Projects/Matrix/builds/`. A different file stops the build. To update Dicio, verify the new APK’s package and signing certificate, then update the tag, filename and file hash in `release.json`.
+
+The old debug app keeps its own settings. Logos leaves it hidden and uses the release for new installs and backups. See [voice](#voice) for the first connection.
+
+</details>
+
+<details>
 <summary><h3>dicio-debug</h3></summary>
+
+This module backs up a manually installed debug copy of DicioAndroid. Logos now uses [dicio](#dicio).
 
 </details>
 

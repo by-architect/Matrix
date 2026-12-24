@@ -128,6 +128,7 @@ in
     # From ByArchitect
     ../../modules/android/apps/dejavu
     ../../modules/android/apps/operator
+    ../../modules/android/apps/dicio              # custom voice client for mjolnir
 
     # From their developers' releases (GitHub), signed with the keys of the copies the phone had
     ../../modules/android/apps/obtainium
@@ -190,7 +191,6 @@ in
     ../../modules/android/apps/e-devlet
 
     # Own builds and apps installed by hand: their settings and backups
-    ../../modules/android/apps/dicio-debug        # keep the voice client for mjolnir across strict rebuilds
     ../../modules/android/apps/haber-kupu
     ../../modules/android/apps/hadith
     ../../modules/android/apps/vantage

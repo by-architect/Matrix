@@ -59,6 +59,12 @@
     com.byarchitect.dejavu                        # Dejavu: browser
   ];
 
+  # For DicioAndroid, the builder fetches the signed APK so the phone needs
+  # no GitHub login. Matrix supplies DICIO_APK for Logos. To use the module
+  # in a standalone config, point it at the release listed in release.json.
+  # imports = [ ../modules/android/apps/dicio ];
+  # programs.dicio.apk = /path/to/dicio-v1.0.apk;
+
   # Apps from their developers' own releases (GitHub, GitLab, Codeberg, Forgejo), as Obtainium does.
   android.packages.obtainium = [
     {
