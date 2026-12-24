@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 set -euo pipefail
 umask 077
-action=$1 host=$2 phone=$3 log=$4
+action=$1 host=$2 phone=$3 log=$4 origin=$5
 repo="$HOME/Matrix"
 tool="" trial=""
 # Keep the worker's terminal open for the lifetime of the job. Closing all
@@ -38,9 +38,48 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 printf 'matrix %s %s started at %s\n' "$action" "$host" "$(date -Is)"
 
+empty_home_trash() {
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}" trash dir
+  trash="${data%/}/Trash"
+  if [[ $HOME != /* || $HOME == / || $trash != "$HOME/"* ]]; then
+    echo "Skipping Trash outside the home folder."
+    return 0
+  fi
+
+  # Read the mount table without visiting drives. /home can be a subvolume
+  # of the system disk. Reject other disks and any mount on or inside Trash,
+  # including bind mounts that find -xdev alone would cross.
+  if ! findmnt --json --list --nofsroot --output SOURCE,TARGET |
+    jq -e --arg home "$HOME" --arg trash "$trash" '
+      def under($dir): . == $dir or startswith($dir + "/");
+      .filesystems as $mounts
+      | ($mounts[] | select(.target == "/") | .source) as $system
+      | $system != null and all($mounts[];
+          .target as $path
+          | if ($home | under($path)) then .source == $system
+            else (($trash | under($path)) or ($path | under($trash))) | not end)
+    ' >/dev/null; then
+    echo "Skipping Trash because it could cross a mount."
+    return 0
+  fi
+  [[ -d $trash ]] || return 0
+  if [[ $(realpath -e -- "$trash") != "$trash" || -L $trash/files || -L $trash/info ]]; then
+    echo "Skipping Trash because its folders are linked or redirected."
+    return 0
+  fi
+
+  echo "Permanently emptying the home Trash."
+  for dir in "$trash/files" "$trash/info"; do
+    if [[ -d $dir ]]; then
+      find -P "$dir" -xdev -mindepth 1 -delete
+    fi
+  done
+}
+
 if [[ $action == clean ]]; then
   sudo -n "$MATRIX_SYSTEM_JOB" clean
   nix-collect-garbage -d
+  if [[ $origin == local ]]; then empty_home_trash; fi
   exit 0
 fi
 

@@ -85,6 +85,19 @@ case "$tool" in
     shift
     exec "$@"
     ;;
+  systemctl)
+    [[ $* == "is-active --quiet docker.service" && ${DOCKER_RUNNING:-1} == 1 ]]
+    ;;
+  docker)
+    [[ $DOCKER_HOST == unix:///run/docker.sock && $BUILDX_BUILDER == default ]]
+    [[ -z ${DOCKER_CONTEXT:-} && -z ${DOCKER_CONFIG:-} && -z ${BUILDKIT_HOST:-} ]]
+    if [[ $1 == "${PRUNE_FAIL:-}" ]]; then exit 1; fi
+    echo "reclaimed $1 space"
+    ;;
+  findmnt)
+    [[ $* == "--json --list --nofsroot --output SOURCE,TARGET" ]]
+    cat "$FIXTURE/mounts"
+    ;;
   logger)
     [[ $* == --journald ]]
     cat >> "$HOME/announcements"
@@ -254,8 +267,10 @@ class MatrixBuild(unittest.TestCase):
             path = bin_dir / name
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
-        for name in "ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env curl vulnix logger".split():
+        for name in ("ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env "
+                     "curl vulnix logger systemctl findmnt").split():
             (bin_dir / name).symlink_to("stub")
+        self.mounts()
         (self.root / "tmp").mkdir()
         self.env = dict(PATH=f"{bin_dir}:{os.environ['PATH']}", FIXTURE=str(self.root), TMPDIR=str(self.root / "tmp"),
                         HOME=str(self.local), CURRENT_HOST=self.local.name,
@@ -269,6 +284,11 @@ class MatrixBuild(unittest.TestCase):
                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=8)
         self.assertEqual(result.returncode, code, result.stdout)
         return result.stdout
+
+    def mounts(self, *extra):
+        mounts = [dict(source="/dev/system", target="/")]
+        mounts.extend(dict(source=source, target=str(path)) for source, path in extra)
+        (self.root / "mounts").write_text(json.dumps(dict(filesystems=mounts)))
 
     def test_mjolnir_shell_commands_use_the_local_launcher(self):
         launcher = self.root / "bin/shell-launcher"
@@ -528,14 +548,74 @@ class MatrixBuild(unittest.TestCase):
                 self.assertIn(f"nixos-rebuild switch --flake {home}/Matrix#{host} --impure\n", calls)
 
     def test_remote_update_and_clean_never_prompt(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        for home in (self.local, self.remote):
+            (home / ".local/share/Trash/files").mkdir(parents=True)
+            (home / ".local/share/Trash/files/keep").touch()
         self.call("update", "mjolnir", tty=True)
-        self.call("clean", "mjolnir", tty=True)
+        output = self.call("clean", "mjolnir", tty=True, DOCKER_HOST="ssh://example.invalid",
+                           DOCKER_CONTEXT="other", DOCKER_CONFIG="/other", BUILDX_BUILDER="other",
+                           BUILDKIT_HOST="tcp://example.invalid:1234")
+        self.assertIn("reclaimed image space", output)
+        self.assertIn("reclaimed builder space", output)
         calls = (self.remote / "calls").read_text().splitlines()
         self.assertEqual([line for line in calls if line.startswith("sudo ")],
                          [f"sudo -n {self.remote}/system-job {action}" for action in ("switch", "clean")])
+        self.assertEqual([line for line in calls if line.startswith("docker ")],
+                         ["docker image prune --force", "docker builder prune --force"])
         self.assertIn("nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system", calls)
         self.assertEqual(calls.count("nix-collect-garbage -d"), 2)
         self.assertNotIn("sudo ", (self.local / "calls").read_text())
+        self.assertNotIn("docker ", (self.local / "calls").read_text())
+        for home in (self.local, self.remote):
+            self.assertTrue((home / ".local/share/Trash/files/keep").exists())
+
+    def test_clean_skips_stopped_docker_and_continues_after_prune_errors(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        self.call("clean", DOCKER_RUNNING="0")
+        calls = self.local / "calls"
+        self.assertNotIn("docker ", calls.read_text())
+        output = self.call("clean", PRUNE_FAIL="image")
+        self.assertIn("Docker image cleanup failed", output)
+        self.assertIn("reclaimed builder space", output)
+        self.assertEqual(calls.read_text().count("nix-collect-garbage -d"), 4)
+
+    def test_clean_empties_home_trash_without_following_links_or_visiting_drives(self):
+        trash = self.local / ".local/share/Trash"
+        drive = self.local / "external drive"
+        external = drive / f".Trash-{os.getuid()}/files"
+        external.mkdir(parents=True)
+        (external / "keep").touch()
+        self.mounts(("/dev/system", self.local), ("/dev/other", drive))
+        (trash / "files/a folder").mkdir(parents=True)
+        (trash / "files/a folder/.hidden").touch()
+        (trash / "files/link").symlink_to(external)
+        (trash / "info").mkdir()
+        (trash / "info/.hidden.trashinfo").touch()
+        output = self.call("clean")
+        self.assertIn("Permanently emptying the home Trash", output)
+        for folder in ("files", "info"):
+            self.assertEqual(list((trash / folder).iterdir()), [])
+        self.assertTrue((external / "keep").exists())
+        self.assertNotIn("systemctl ", (self.local / "calls").read_text())
+
+    def test_clean_skips_redirected_trash_and_mounts_even_on_the_same_disk(self):
+        data = self.local / "my data"
+        trash = data / "Trash"
+        files = trash / "files"
+        files.mkdir(parents=True)
+        (files / "keep").touch()
+        for source, path in [("/dev/other", self.local), ("/dev/other", data),
+                             ("/dev/system", files), ("/dev/system", files / "keep")]:
+            with self.subTest(path=path):
+                self.mounts((source, path))
+                self.assertIn("Skipping Trash", self.call("clean", XDG_DATA_HOME=str(data)))
+                self.assertTrue((files / "keep").exists())
+        self.mounts()
+        self.assertIn("Skipping Trash", self.call("clean", XDG_DATA_HOME=str(self.root)))
+        (trash / "info").symlink_to(files)
+        self.assertIn("Skipping Trash", self.call("clean", XDG_DATA_HOME=str(data)))
+        self.assertTrue((files / "keep").exists())
 
     def test_missing_permission_fails_without_a_password_retry(self):
         output = self.call("build", tty=True, DENY_SUDO="yes", code=1)

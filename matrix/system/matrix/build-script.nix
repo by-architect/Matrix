@@ -13,7 +13,7 @@
   }
 
   follow_build() {
-    local action="$1" host="$2" phone="$3"
+    local action="$1" host="$2" phone="$3" origin="$4"
     local log pid rc kind=build
     BUILD_DIR="$HOME/.local/state/matrix/builds"
     umask 077
@@ -35,7 +35,7 @@
       printf '%s\n' "$log" > "$BUILD_DIR/current"
 
       build_tmux new-session -d -s matrix -c "$HOME" \
-        "$BUILD_WORKER" "$action" "$host" "$phone" "$log" 9>&-
+        "$BUILD_WORKER" "$action" "$host" "$phone" "$log" "$origin" 9>&-
       pid="$(build_pid)"
     fi
     exec 9>&-
@@ -54,6 +54,10 @@
   }
 
   cmd_build() {
+    # On the destination of an SSH request, host also equals CURRENT_HOST.
+    # Keep the origin explicit so only a local clean empties the user's Trash.
+    local origin="$1"
+    shift
     local action="$1" host="''${2:-$CURRENT_HOST}" phone="" ip port user system adb
     if [[ $# -gt 3 || ! $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
       fail "Usage: matrix $action [host]"
@@ -93,6 +97,6 @@
       fail "Usage: matrix $action [host]"
       return 2
     fi
-    follow_build "$action" "$host" "$phone"
+    follow_build "$action" "$host" "$phone" "$origin"
   }
 ''

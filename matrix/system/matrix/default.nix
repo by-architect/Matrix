@@ -116,6 +116,14 @@ let
         ;;
       clean)
         nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system
+        # Don't start an idle daemon through its socket or follow a remote context.
+        if command -v docker >/dev/null && systemctl is-active --quiet docker.service; then
+          unset DOCKER_CONTEXT DOCKER_CONFIG BUILDKIT_HOST
+          export DOCKER_HOST=unix:///run/docker.sock BUILDX_BUILDER=default
+          echo "Removing unused Docker build cache and untagged images no container uses."
+          docker image prune --force || echo "Docker image cleanup failed. Continuing." >&2
+          docker builder prune --force || echo "Docker build cache cleanup failed. Continuing." >&2
+        fi
         exec nix-collect-garbage -d
         ;;
       *) exit 2 ;;
@@ -129,7 +137,7 @@ let
     null (homeCfg.git-sync.repos or [ ]);
   buildWorker = pkgs.writeShellApplication {
     name = "matrix-build-worker";
-    runtimeInputs = with pkgs; [ coreutils git openssh util-linux jq ];
+    runtimeInputs = with pkgs; [ coreutils findutils git openssh util-linux jq ];
     runtimeEnv.MATRIX_SYSTEM_JOB = "${systemJob}";
     runtimeEnv.MATRIX_BUILD_REPO = if mainRepo == null then "" else mainRepo.url;
     runtimeEnv.MATRIX_SECURITY_CHECK = lib.getExe securityCheck;
@@ -510,7 +518,7 @@ let
           { action = "build [host]"; desc = "Pull main in ~/Matrix and rebuild on the chosen host (default here)"; }
           { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
           { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
-          { action = "clean [host]"; desc = "Remove old generations and unused Nix files on that host (default here)"; }
+          { action = "clean [host]"; desc = "Clean up Nix and Docker. Local runs also permanently empty your home Trash."; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
           { action = "devices"; desc = "Which devices answer over SSH, NixOS or not"; }
@@ -569,7 +577,7 @@ let
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
         update = "Pull main in ~/Matrix, update the flake, commit only flake.lock, push and rebuild.";
         security-update = "Scan the running system, try fresh Nixpkgs and apply the result if a reported problem clears.";
-        clean = "Delete old generations and collect unused Nix files for the system and user.";
+        clean = "Delete old system and user generations, collect unused Nix files and clean up Docker. Local runs permanently empty your home Trash.";
       }.${name};
       help = [{
         section = "How it runs";
@@ -578,6 +586,9 @@ let
           { action = "permissions"; desc = "The main user on each NixOS host can run this job without a sudo password."; }
           { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
           { action = "already busy"; desc = "Follow the running job, including automatic security updates, without starting another."; }
+        ] ++ lib.optionals (name == "clean") [
+          { action = "Trash"; desc = "Only your home Trash on the system disk. Remote runs and Trash on mounted drives are excluded."; }
+          { action = "Docker"; desc = "If Docker is running, remove unused build cache and untagged images no container uses. Keep containers, volumes, networks and tagged images."; }
         ] ++ lib.optional (name == "security-update") {
           action = "timer";
           desc = "The main user's matrix-security-update.timer runs this same command. See security-*.log in the builds folder.";

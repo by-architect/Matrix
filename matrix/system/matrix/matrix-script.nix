@@ -158,7 +158,7 @@
   fi
 
   case "''${1:-}" in
-    build | clean | update | security-update) cmd_build "$@" ;;
+    build | clean | update | security-update) cmd_build local "$@" ;;
     --on-host)
       # Check the destination before touching the checkout. Never forward
       # the command again if an address points at the wrong machine.
@@ -166,7 +166,7 @@
         fail "Invalid Matrix request for $CURRENT_HOST."
         exit 2
       fi
-      cmd_build "$3"
+      cmd_build remote "$3"
       ;;
     monitor) shift; cmd_monitor "$@" ;;
     services) cmd_services ;;

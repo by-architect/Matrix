@@ -426,6 +426,10 @@ EVERY_MACHINE_SETTINGS = r'''
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
+  # With matrix/system/matrix, running `matrix clean` locally permanently empties
+  # your home Trash on the system disk. It also asks Docker, if running, to
+  # remove unused build cache and untagged images no container uses.
+
   # The main user: its name and password from the vault (the item
   # matrix-login-<name>), its full name from its vault note matrix-host-<name>. A plain password
   # lands in /nix/store as it is, where every program on the machine can
