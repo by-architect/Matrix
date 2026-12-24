@@ -455,7 +455,7 @@ increase_reasoning_effort = ["shift-up"]
             "sample-main": dict(phase="Ready", labels={"matrix-project": "other"}),
         }
         with patch.object(self.gateway, "inventory", return_value=inventory), \
-                patch.object(s, "stop_forward") as forward, patch.object(shell, "run") as run:
+                patch.object(s, "stop_unit") as forward, patch.object(shell, "run") as run:
             s.ensure("stop")
         self.assertEqual([call.args for call in run.call_args_list],
                          [(*s.sandbox, "stop", name) for name in ("sample", "legacy")])

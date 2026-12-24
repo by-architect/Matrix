@@ -501,7 +501,7 @@ Keep only public material in a skill. The launcher copies `SKILL.md` and files u
 
 #### Project settings
 
-Run `pm shell config` in the host pane to see the project's network settings, packages, skills, host shares, permissions and environment variables. Entries marked **required** support the shell and T3. To change another project, add `--host mjolnir --project Kaizen` to a settings command. The settings stay on the selected machine.
+Run `pm shell config` in the host pane to see the project's network and build settings, packages, skills, host shares, permissions and environment variables. Entries marked **required** support the shell and T3. To change another project, add `--host mjolnir --project Kaizen` to a settings command. The settings stay on the selected machine.
 
 **Skills refresh on opening.** After changing packages, access or environment variables, finish your work and run `pm shell stop` followed by `pm shell` once for the project. The launcher refuses new connections to a shell with outdated access settings. You can use `package`, `skill`, `path` and `env` directly under `pm shell` or under `pm shell config`.
 
@@ -517,6 +517,8 @@ Run `pm shell config` in the host pane to see the project's network settings, pa
 | `pm shell config network on` | Restore the host's internet proxy and tool sign-ins |
 | `pm shell config adb off` | Disable the direct Android device connection independently of the web proxy |
 | `pm shell config adb on` | Enable the direct connection when networking is on |
+| `pm shell config builds on` | Let this project's sandbox use the host's shared build memory budget |
+| `pm shell config builds off` | Remove that permission when the shell stops and restore the default |
 | `pm shell package list` | Show required, default, added and removed packages |
 | `pm shell package add nixfmt nixd` | Add the Nix formatter and language server |
 | `pm shell package remove firefox nixd` | Remove a default package and an extra package |
@@ -599,7 +601,19 @@ Run `adb devices` inside the shell to see the phones attached to the **selected 
 
 `pm shell codex` runs the packaged Codex directly. The shared background server runs a copy from writable storage that OpenShell can block. If an older session keeps reconnecting, exit Codex and run `codex --no-daemon` inside the project shell.
 
-Use `pmc` in the **host pane** for builds so the machine can manage build memory. Use that pane for tasks that need host logins or direct USB access.
+**Builds in project shells** start off on each machine. The host's `pmc` works independently. To enable builds for all branches of Kaizen on mjolnir, finish any running work and use these commands in the **host terminal** on mjolnir, inside the checkout.
+
+```sh
+pm shell config builds on
+pm shell stop
+pm shell
+```
+
+The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. Use `pmc build debug` to build or `pmc run debug` to build, install and start the app. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
+
+The host mounts a private socket directory read-only for this project. Its service checks the user and container of the connecting process and its parent, then asks systemd to move the parent into `pmc.slice`. It accepts no command line or process number. Build tools, their output and their children stay inside OpenShell. The host keeps its systemd and Docker sockets private.
+
+The host sets the shared memory budget for all builds. Sandbox `pmc` stops if it cannot verify the group and cannot change the budget with `--memory`. The build group has separate CPU and process counts with the same ceilings as the project container. This setting controls `pmc` and leaves direct use of installed tools unchanged. To turn it off, run `pm shell config builds off` in the host terminal, then stop and reopen the shell. Use the host pane for tasks that need host logins or direct USB access.
 
 `pm create`, `pm clone` and `pm new <name>` open a tmux session with the editor and a split main window. `pm new branch <name>` opens a new window. Branch creation keeps the existing push to the project's remote. **Alt+G** creates a branch and **Alt+U** opens an existing one. Claude runs in OpenShell on the left and the host shell is on the right.
 

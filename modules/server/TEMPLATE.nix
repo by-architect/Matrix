@@ -12,6 +12,10 @@
 #   services.t3code.skillPool = ../../matrix/skills;
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude load on every opening.
+# With the host user's services.project-manager.pmc.enable set to true,
+# run `pm shell config builds on` in the project on the host. Stop and
+# reopen the shell to let pmc use the host's shared build memory budget.
+# The setting starts off for each project on each machine.
 #
 # A Matrix host with the assistant room, voice service and OpenShell can
 # run them through one private worker. Keep the model key on the host.

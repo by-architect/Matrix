@@ -314,6 +314,101 @@ class AccessTest(unittest.TestCase):
         args = execute.call_args.args[1]
         self.assertEqual(args[args.index("--workdir") + 1], s.workdir)
 
+    def test_builds_are_opt_in_per_project_and_host(self):
+        initial = self.session()
+        self.command("config", "builds")
+        self.assertIn("builds: off (default)", self.out.getvalue())
+        self.assertNotIn("PROJECT_BUILDS", initial.environment())
+        for args in (["maybe"], ["on", "off"]):
+            with self.assertRaises(ValueError):
+                self.command("config", "builds", *args)
+        with self.assertRaises(ValueError):
+            self.command("env", "set", "PROJECT_BUILDS=1")
+        with self.assertRaises(ValueError):
+            self.command("path", "add", "a+rx", str(self.sdk), shell.BUILD_DIR)
+        self.command("config", "builds", "on")
+        self.assertIn("builds: on", self.out.getvalue())
+        s = self.session("Sample/branches/main")
+        self.assertTrue(s.builds)
+        self.assertFalse(self.session("Other").builds)
+        remote = shell.Gateway(dict(self.cfg, gateway="two"))
+        self.assertFalse(shell.Session(remote, "Sample").builds)
+        self.assertTrue(s.restart_required({"matrix-settings": initial.settings_id()}))
+        with patch.object(shell, "volume", return_value={}) as volume, patch.object(shell, "run") as run:
+            s.create()
+        volume.assert_called_with(s.key + "-builds", shell.BUILD_DIR, s.build_dir, read_only=True)
+        self.assertEqual(s.build_dir.stat().st_mode & 0o777, 0o700)
+        for command in run.call_args.args, s.execute:
+            self.assertIn("PROJECT_BUILDS=1", command)
+        self.command("config", "network", "off")
+        self.assertTrue(self.session().builds)
+        self.assertFalse(self.session().adb)
+        self.command("config", "builds", "off")
+        self.assertFalse(self.session().builds)
+        self.assertFalse(self.session().network)
+        self.command("config", "network", "on")
+        self.assertEqual(self.session().revision(), initial.revision())
+        with patch.object(shell, "volume", return_value={}) as volume, patch.object(shell, "run"):
+            self.session().create()
+        self.assertEqual(volume.call_count, 2)
+
+    def test_host_checks_the_build_group_before_entry_and_stops_it_after_revocation(self):
+        self.cfg.update(buildService="/store/build-service", address="127.0.0.1")
+        self.command("config", "builds", "on")
+        s = self.session()
+        unit = s.key + "-builds.service"
+        cid = "a" * 64
+        limits = json.dumps({"NanoCpus": 2500000000, "PidsLimit": 512})
+        with patch.object(self.gateway, "inventory", return_value={}), \
+                patch.object(s, "wait_ready"), patch.object(s, "instructions"), patch.object(s, "t3"), \
+                patch.object(s, "prepare_adb"), patch.object(s, "prepare_codex"), \
+                patch.object(shell, "volume", return_value={}), patch.object(shell, "run") as run, \
+                patch.object(shell, "output", side_effect=[cid, "not-found", limits]), \
+                patch.object(s, "probe", return_value="0::/../../pmc.slice/" + unit) as probe:
+            s.ensure("open")
+            command = run.call_args.args
+            self.assertEqual(command[:2], ("systemd-run", "--user"))
+            self.assertIn("--slice=pmc.slice", command)
+            self.assertIn("--property=CPUQuota=250%", command)
+            self.assertIn("--property=TasksMax=512", command)
+            self.assertEqual(command[-3:], (self.cfg["buildService"], unit, cid))
+            probe.assert_called_once_with("pmc", "limited", "cat", "/proc/self/cgroup")
+        with patch.object(shell, "output", return_value=cid + "\n" + "b" * 64), \
+                self.assertRaisesRegex(ValueError, "one running"):
+            s.ensure_builds()
+        with patch.object(shell, "output", side_effect=[cid, "not-found", limits]), \
+                patch.object(shell, "run"), patch.object(s, "probe", return_value="0::/"), \
+                self.assertRaisesRegex(ValueError, "verify pmc.slice"):
+            s.ensure_builds()
+        self.command("config", "builds", "off")
+        with patch.object(shell.Session, "stop_unit") as stop, patch.object(shell, "run"):
+            self.session().stop("Ready")
+        stop.assert_called_with(unit)
+
+    def test_reopening_reuses_only_the_same_containers_build_service(self):
+        self.cfg["buildService"] = "/store/build-service"
+        self.command("config", "builds", "on")
+        s = self.session()
+        unit = s.build_dir.name + ".service"
+        cid = "a" * 64
+        with patch.object(Path, "is_socket", return_value=True), \
+                patch.object(shell.sp, "run", return_value=subprocess.CompletedProcess([], 0)), \
+                patch.object(s, "probe", return_value="0::/../../pmc.slice/" + unit) as probe, \
+                patch.object(shell, "output") as output, patch.object(shell, "run") as run:
+            output.side_effect = [cid, "OpenShell builds for container " + cid]
+            s.ensure_builds()
+            run.assert_not_called()
+            probe.assert_called_once()
+            replacement = "b" * 64
+            output.side_effect = [replacement, "OpenShell builds for container " + cid, "loaded", "{}"]
+            s.ensure_builds()
+            self.assertEqual(run.call_args_list[0].args, ("systemctl", "--user", "stop", unit))
+            self.assertEqual(run.call_args_list[1].args[-1], replacement)
+        with patch.object(s, "ensure_builds", side_effect=ValueError("no user session")), \
+                contextlib.redirect_stderr(io.StringIO()) as err:
+            s.prepare_builds()
+        self.assertIn("builds unavailable", err.getvalue())
+
     def test_network_off_retains_agent_providers_but_no_relay_tool_signins_or_adb(self):
         self.cfg.update(projectProviders=["claude", "codex", "matrix-github", "matrix-gitlab"],
                         offlinePolicy="offline.yaml", offlineSharedMemoryPolicy="offline-shm.yaml",
@@ -422,7 +517,7 @@ class AccessTest(unittest.TestCase):
 
     def test_remote_host_receives_literal_settings_for_selected_project(self):
         for args in [("env", "set", "XX=$(echo hello)"), ("path", "add", "a+r", "~/build tools"),
-                     ("config", "network", "off")]:
+                     ("config", "network", "off"), ("config", "builds", "on")]:
             with patch.object(os, "execvp", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
                 self.command(*args, "--host", "two")
             remote = shlex.split(execute.call_args.args[1][-1])
