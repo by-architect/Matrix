@@ -296,6 +296,13 @@ let
     base = imageArgs true;
   };
   projectImage = projectPackages.image;
+  buildService = pkgs.writeShellApplication {
+    name = "matrix-project-builds";
+    runtimeInputs = [ pkgs.systemd ];
+    text = ''
+      exec ${pkgs.python3}/bin/python3 -I ${./build_scope.py} "$@"
+    '';
+  };
   projectConfig = pkgs.writeText "project-shell.json" (builtins.toJSON {
     inherit gateway projectRoot tmuxConfig codexMerge providerBin providerLaunchers;
     inherit (network) networkRule networkKeys;
@@ -304,6 +311,7 @@ let
     offlinePolicy = shellPolicy false false;
     offlineSharedMemoryPolicy = shellPolicy false true;
     packageBuilder = lib.getExe projectPackages.builder;
+    buildService = lib.getExe buildService;
     defaultPackages = builtins.attrNames defaultPackages;
     requiredPackages = builtins.attrNames requiredPackages;
     providerPackages = lib.mapAttrs (_: spec: spec.binary) os.projectCredentials;

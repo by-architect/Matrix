@@ -18,7 +18,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from codex_preferences import codex_preferences
-from shell_access import Access, managed_env
+from shell_access import Access, BUILD_DIR, managed_env
 import shell_clipboard
 
 
@@ -524,6 +524,7 @@ class Session:
         self.legacy_provider_bin = None
         self.editors = editors(Path.home())
         self.unit = self.key + "-t3.service"
+        self.build_dir = self.state / (self.key + "-builds")
 
     @property
     def network(self):
@@ -534,16 +535,23 @@ class Session:
         return self.network and self.access.enabled("adb")
 
     @property
+    def builds(self):
+        return self.access.enabled("builds")
+
+    @property
     def providers(self):
         packages = self.cfg.get("providerPackages", {})
         return [p for p in self.cfg.get("projectProviders", AGENTS)
                 if (self.network or p in AGENTS) and "-" + packages.get(p, p) not in self.selection]
 
     def defaults(self):
-        return dict(item.split("=", 1) for item in self.cfg["agentEnv"]) | self.editors | {
+        values = dict(item.split("=", 1) for item in self.cfg["agentEnv"]) | self.editors | {
             "PROJECT_WORKDIR": self.workdir, "PROJECT_LABEL": self.title, "PROJECT_ROOT": self.workdir,
             "ADB_SERVER_SOCKET": f"tcp:{ADB_HOST}:{ADB_PORT}",
         }
+        if self.builds:
+            values["PROJECT_BUILDS"] = "1"
+        return values
 
     def environment(self):
         defaults = self.defaults()
@@ -585,6 +593,7 @@ class Session:
             print("network:", "on (default)" if self.network else "off (Claude and Codex only)")
             adb = "on (default)" if self.access.enabled("adb") else "off"
             print("adb:", adb if self.network else f"off while network is off, configured {adb}")
+            print("builds:", "on (pmc.slice)" if self.builds else "off (default)")
             if action != "list":
                 return
             print("\nPackages")
@@ -622,6 +631,9 @@ class Session:
         data = self.key + "-state"
         mounts = [volume(data, self.cfg["dataPath"])]
         mounts.extend(self.access.mounts(self.key, volume, host=self.gateway.host))
+        if self.builds:
+            self.build_dir.mkdir(mode=0o700, exist_ok=True)
+            mounts.append(volume(self.build_dir.name, BUILD_DIR, self.build_dir, read_only=True))
         shared_memory = "/dev/shm" in self.access.paths
         policy = []
         if not self.network:
@@ -734,6 +746,7 @@ class Session:
                 self.environment_id = self.read_identity()
                 if not self.environment_id:
                     raise ValueError("T3 unavailable")
+                self.prepare_builds()
                 self.ensure_forward()
                 self.issue_pairing("connect")
                 return
@@ -779,6 +792,7 @@ class Session:
                           "pm shell on the host for the new tools and name.", file=sys.stderr)
             self.wait_ready()
             self.verify_network()
+            self.prepare_builds()
             self.legacy_provider_bin = None
             if phase and labels.get("matrix-project") == self.key:
                 self.attach_project_providers()
@@ -800,28 +814,72 @@ class Session:
             # Ordinary pm shell and agents are visible in T3 too.
             self.t3(action)
 
-    def stop_forward(self, unit):
-        # A failed forward can be in auto-restart. is-active returns false
+    def stop_unit(self, unit):
+        # A failed service can be in auto-restart. is-active returns false
         # then, but the unit still holds the old sandbox name.
         if output("systemctl", "--user", "show", "-p", "LoadState", "--value", unit) == "loaded":
             run("systemctl", "--user", "stop", unit)
 
     def ensure_forward(self):
         if sp.run(["systemctl", "--user", "is-active", "--quiet", self.unit]).returncode:
-            self.stop_forward(self.unit)
+            self.stop_unit(self.unit)
             run("systemd-run", "--user", "--collect", "--unit", self.unit,
                 "--property=Restart=on-failure", "--property=RestartSec=5s",
                 "--setenv=PATH=" + os.environ["PATH"],
                 *self.gateway.cli, "forward", "start", f'{self.cfg["address"]}:{self.port}', self.name)
+
+    def prepare_builds(self):
+        if not self.builds:
+            return
+        # A failed memory check must stop pmc, but the shell can still edit
+        # files, read logs and debug an installed app.
+        try:
+            self.ensure_builds()
+        except (OSError, ValueError, sp.SubprocessError) as error:
+            print(f"pm shell: builds unavailable on {self.gateway.host}: {error}", file=sys.stderr)
+
+    def ensure_builds(self):
+        # Only the owning host can identify the running container and start
+        # the helper. A stopped sandbox may get a new Docker ID on restart.
+        name = self.build_dir.name
+        unit = name + ".service"
+        container = output("docker", "ps", "--no-trunc", "--quiet", "--filter", "volume=" + name)
+        if not re.fullmatch("[0-9a-f]{64}", container):
+            raise ValueError("Expected one running project container for " + name)
+        description = "OpenShell builds for container " + container
+        if (not (self.build_dir / "scope.sock").is_socket()
+                or sp.run(["systemctl", "--user", "is-active", "--quiet", unit]).returncode
+                or output("systemctl", "--user", "show", "-p", "Description", "--value", unit) != description):
+            self.stop_unit(unit)
+            limits = json.loads(output("docker", "inspect", "--type=container",
+                                       "--format", "{{json .HostConfig}}", container))
+            # The build group has its own CPU and task accounting. Apply
+            # the same ceilings as the project container to all its builds.
+            properties = []
+            if limits.get("NanoCpus"):
+                properties.append(f"--property=CPUQuota={limits['NanoCpus'] / 10_000_000:g}%")
+            if (limits.get("PidsLimit") or 0) > 0:
+                properties.append(f"--property=TasksMax={limits['PidsLimit']}")
+            run("systemd-run", "--user", "--collect", "--unit", unit, "--slice=pmc.slice",
+                "--description=" + description, "--property=Type=notify", "--property=Delegate=yes",
+                "--property=NoNewPrivileges=yes", *properties, "--working-directory=" + str(self.build_dir),
+                self.cfg["buildService"], unit, container)
+        # Check the real route through OpenShell before offering it to agents.
+        group = self.probe("pmc", "limited", "cat", "/proc/self/cgroup")
+        if not group or not group.endswith(f"/pmc.slice/{unit}"):
+            raise ValueError(f"Could not verify pmc.slice. Check journalctl --user -u {unit} "
+                             "or set pm shell config builds off and restart the shell.")
 
     def stop(self, phase):
         self.stop_owned(self.key, self.name, phase)
 
     def stop_owned(self, key, name, phase):
         (self.state / (key + ".online")).unlink(missing_ok=True)
-        self.stop_forward(key + "-t3.service")
+        self.stop_unit(key + "-t3.service")
         if phase and phase not in ("Stopped", "Completed"):
             run(*self.sandbox, "stop", name)
+        if (self.state / (key + "-builds")).is_dir():
+            self.stop_unit(key + "-builds.service")
         self.access.release(key)
 
     def stop_branches(self, inventory):
@@ -1061,6 +1119,7 @@ Project settings on the selected host (use --project NAME outside a project)
   pm shell config                            show all defaults and changes
   pm shell config network on|off             off keeps only Claude and Codex model access
   pm shell config adb on|off                 allow the host's Android devices when online
+  pm shell config builds on|off              let pmc use the host's build memory group (default off)
   pm shell package add|remove|reset NAME ... pm shell package list
   pm shell skill                             choose skills with fzf for every opening
   pm shell skill list|reset                  show skills or clear the selection

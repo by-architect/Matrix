@@ -496,6 +496,10 @@
     if (( MEMORY_SETTLED )); then return 0; fi
     MEMORY_SETTLED=1
     reply="''${MEMORY_OPT:-''${PMC_MEMORY:-}}"
+    if [[ -n $PMC_SHELL_PYTHON ]]; then
+      [[ -z $reply ]] || die "The host sets the memory share for project shells."
+      return 0
+    fi
     if [[ -z $reply ]]; then
       info "Memory:  builds hold $(share_shown) together, the rest goes to swap  ''${C_DIM}(--memory 12G gives them more this time)''${C_RESET}"
       return 0
@@ -606,14 +610,38 @@
     return 0
   }
 
+  # The host identifies this helper's parent from the socket. No command,
+  # environment or process number goes to the host. Check the move here too.
+  shell_build_scope() {
+    if [[ ''${PROJECT_BUILDS:-} != 1 ]]; then
+      die "Builds are off. On the host, run pm shell config builds on, then pm shell stop and reopen."
+    fi
+    if in_builds; then return 0; fi
+    "$PMC_SHELL_PYTHON" -I -c '
+  import socket, sys
+  with socket.socket(socket.AF_UNIX) as client:
+      client.settimeout(8)
+      try:
+          client.connect("/sandbox/.pmc-builds/scope.sock")
+          sys.exit(0 if client.recv(1) == b"1" else 1)
+      except OSError as error:
+          sys.exit(str(error))
+  ' || die "The host could not put pmc in pmc.slice. Stop and reopen the project shell on the host."
+    in_builds || die "Could not verify pmc.slice. The build was stopped."
+    info "Memory:  this build shares pmc.slice on the host."
+  }
+
   # memory_scope  -> this shell, and everything it starts from now on, among
   # the builds: in pmc.slice, in a scope of its own (nothing to do when it is
   # there already), with the daemons started outside moved in and the builds'
-  # share set (memory_share). Where there is no systemd user session (a
-  # sandbox, a login without one) it goes on in RAM like any program, and says
-  # so once.
+  # share set (memory_share). A project shell requires the host helper.
+  # An ordinary host login without systemd warns once and continues.
   memory_scope() {
     local i
+    if [[ -n $PMC_SHELL_PYTHON ]]; then
+      shell_build_scope
+      return 0
+    fi
     if ! in_builds; then
       if systemd_user StartTransientUnit 'ssa(sv)a(sa(sv))' "pmc-build-$BASHPID.scope" fail 4 \
            PIDs au 1 "$BASHPID" Slice s "$PMC_SLICE" MemorySwapMax t 18446744073709551615 \
