@@ -150,6 +150,7 @@ in
     # client certificate from here by itself).
     ../../modules/server/openshell
     ../../modules/server/planner       # an independent OpenShell service for Matrix and Nextcloud
+    ../../matrix/system/social         # conversations awaiting a reply in Nextcloud Tasks
     # T3 Code (desktop app, phone app, browser) driving Claude Code and
     # Codex, in its own OpenShell sandbox "t3": http://<this machine>:3773 on
     # the tailnet.
@@ -641,6 +642,10 @@ in
     calendar = "Main";
     personalList = "Main";
     projectList = "Project";
+  };
+  services.social = {
+    mailboxes = [ "by-architect" ];
+    listName = "social";
   };
   services.vaultwarden.bitwardenSync.user = user;
   # Where they listen and are reached: this machine's Tailscale address (its vault note).

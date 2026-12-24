@@ -34,6 +34,15 @@
 #   services.planner.projectsFolder = "Projects";
 #   services.planner.linkRooms = config.services.synapse.karakeepLinks.rooms;
 #
+# On a Matrix host with Postmoogle and the chat tools, track new mail,
+# GitHub and GitLab conversations in Nextcloud Tasks. A confirmed reply
+# finishes the task. A follow-up reopens it.
+#   imports = [ ../../matrix/system/social ];
+#   services.social.mailboxes = [ "work" ];
+# The Matrix import supplies the private accounts file from the vault.
+# For a standalone host, import ../../modules/server/social and set
+# services.social.accountsFile and services.social.matrixSessionFile.
+#
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing server app.
 #
@@ -515,6 +524,14 @@ in
 # services.simplelogin.domain = null;                     # The alias domain, also the web page's name
 # services.simplelogin.image = <from secrets>;            # SimpleLogin's image, pinned by digest
 # services.simplelogin.users = { };                       # The accounts, by address (its mailbox, also its login), each with its…
+#
+# ---- modules/server/social ---------------------------------------------
+# Keep a Nextcloud task for each conversation awaiting a reply
+# services.social.accountsFile = …;                       # Private JSON file with Nextcloud, GitHub, GitLab and Matrix settings
+# services.social.intervalSeconds = 300;                  # Seconds to wait between checks
+# services.social.listName = "social";                    # Nextcloud task list to create or reuse
+# services.social.mailboxes = [ ];                        # Postmoogle mailboxes to follow by alias or unique address local part
+# services.social.matrixSessionFile = "/var/lib/matrix-agent-tools/matrix-session.json";  # Existing Matrix session file for reading the selected rooms
 #
 # ---- modules/server/stemdeck -------------------------------------------
 # Splits songs into vocals, drums, bass and more, in the browser

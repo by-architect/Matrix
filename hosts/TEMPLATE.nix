@@ -42,6 +42,7 @@ in
     # ../../matrix/system/matrix                          # The `matrix` command, which checks every machine at once
     # ../../matrix/system/openvpn                         # One OpenVPN connection at a time, from a .ovpn file (`matrix security shield vpn`)
     # ../../matrix/system/security-manager                # Watches this machine and its network, and logs events
+    # ../../matrix/system/social                          # Supply the reply tracker with existing Matrix accounts
     # ../../matrix/system/ssh-link                        # Keeps the SSH links to the other machines alive, and lets go of
     # ../../matrix/system/ssh.nix                         # The SSH server, and each machine this one may reach as a folder here
     # ../../matrix/system/storage-watch                   # Logs how full every physical disk is, and warns when one
@@ -106,6 +107,7 @@ in
     # ../../modules/server/planner                        # Turn Matrix room updates into Nextcloud events and tasks in OpenShell
     # ../../modules/server/rsshub                         # RSS feeds for sites that have none (RSSHub)
     # ../../modules/server/simplelogin                    # Email aliases: a new address for every site, all reaching your mailbox
+    # ../../modules/server/social                         # Keep a Nextcloud task for each conversation awaiting a reply
     # ../../modules/server/stemdeck                       # Splits songs into vocals, drums, bass and more, in the browser
     # ../../modules/server/superproductivity              # A to-do list and time tracker in the browser
     # ../../modules/server/synapse                        # The Matrix homeserver that every bridge here plugs into
@@ -872,6 +874,13 @@ in
   # services.simplelogin.domain = null;                   # The alias domain, also the web page's name
   # services.simplelogin.image = <from secrets>;          # SimpleLogin's image, pinned by digest
   # services.simplelogin.users = { };                     # The accounts, by address (its mailbox, also its login), each with its…
+
+  # ---- modules/server/social -------------------------------------------
+  # services.social.accountsFile = …;                     # Private JSON file with Nextcloud, GitHub, GitLab and Matrix settings
+  # services.social.intervalSeconds = 300;                # Seconds to wait between checks
+  # services.social.listName = "social";                  # Nextcloud task list to create or reuse
+  # services.social.mailboxes = [ ];                      # Postmoogle mailboxes to follow by alias or unique address local part
+  # services.social.matrixSessionFile = "/var/lib/matrix-agent-tools/matrix-session.json";  # Existing Matrix session file for reading the selected rooms
 
   # ---- modules/server/stemdeck -----------------------------------------
   # services.stemdeck.cachePath = "/var/cache/stemdeck";  # Folder for the Demucs model files (about 170 MB)

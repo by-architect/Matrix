@@ -1,0 +1,52 @@
+# Check the standalone service and mjolnir's selections without a private vault.
+{ nixpkgs ? <nixpkgs> }:
+let
+  pkgs = import nixpkgs { };
+  inherit (pkgs) lib;
+  host = import ../hosts/mjolnir {
+    inherit pkgs lib;
+    config = { };
+    inputs = { };
+    hostName = "mjolnir";
+    system = pkgs.stdenv.hostPlatform.system;
+    pkgs-unstable = pkgs;
+  };
+  evaluate = modules: (import (nixpkgs + "/nixos/lib/eval-config.nix") {
+    system = pkgs.stdenv.hostPlatform.system;
+    modules = modules ++ [ { boot.isContainer = true; system.stateVersion = "26.05"; } ];
+  }).config;
+  standalone = evaluate [
+    ../modules/server/social
+    { services.social.accountsFile = "/private/accounts"; }
+  ];
+  server = evaluate [
+    ../matrix/system/social
+    {
+      networking.hostName = "mjolnir";
+      services.social = host.services.social;
+      services.synapse.user = "owner";
+      services.synapse.port = host.services.synapse.port;
+      services.nextcloud.port = host.services.nextcloud.port;
+    }
+  ];
+  unit = server.systemd.services.matrix-server-social;
+  setup = server.systemd.services.matrix-social-accounts;
+in
+assert builtins.elem ../matrix/system/social host.imports;
+assert standalone.systemd.services.matrix-server-social.serviceConfig.LoadCredential == [ "accounts:/private/accounts" ];
+assert standalone.services.social.listName == "social";
+assert builtins.all (a: a.assertion) standalone.assertions;
+assert unit.environment.SOCIAL_LIST == "social";
+assert builtins.fromJSON unit.environment.SOCIAL_MAILBOXES == [ "by-architect" ];
+assert unit.serviceConfig.LoadCredential == [
+  "accounts:/var/lib/matrix-social-accounts/accounts.json"
+  "session:/var/lib/matrix-agent-tools/matrix-session.json"
+];
+assert unit.serviceConfig.DynamicUser && unit.serviceConfig.StateDirectoryMode == "0700";
+assert lib.elem "matrix-social-accounts.service" unit.requires;
+assert lib.elem "timers.target" server.systemd.timers.matrix-server-social.wantedBy;
+assert server.systemd.timers.matrix-server-social.timerConfig.OnUnitInactiveSec == "300s";
+assert setup.serviceConfig.User == "owner" && setup.serviceConfig.UMask == "0077";
+assert lib.hasInfix "--arg port 8001" setup.script && lib.hasInfix "--arg matrixPort 8008" setup.script;
+assert lib.hasInfix "/social.py" unit.serviceConfig.ExecStart;
+true

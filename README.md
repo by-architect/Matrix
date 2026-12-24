@@ -651,6 +651,27 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 </details>
 
 <details>
+<summary><h3>social</h3></summary>
+
+On `mjolnir`, [the reply tracker](modules/server/social) checks for new activity every five minutes. It creates **social** in Nextcloud Tasks on the first check if needed. It starts with new activity and resumes where it stopped after a restart.
+
+Each task links to one conversation. Replying marks it done. A later message from someone else reopens the same task and keeps your edits. Your own new posts never start tasks. The tracker never sends replies.
+
+| Source | What starts or reopens a task | What finishes it |
+| --- | --- | --- |
+| Mail | Incoming mail in a selected Postmoogle room | Postmoogle confirms it sent your Matrix thread reply, including replies through `matrix synapse reply` |
+| GitHub | An issue, pull request, comment or review comment in a repository under `githubOwners` | Your comment or review message on the same issue or pull request |
+| GitLab | An issue, merge request or comment in a personal or group project where you are a member | Your comment on that issue or merge request |
+
+Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix). Use an exact account alias or the part before `@` if it identifies a single address. The tracker ignores mail from your configured addresses. Queued sends and replies made outside Matrix leave the task open.
+
+The GitHub and GitLab checks use your signed-in account numbers to recognize you. They cover repositories those accounts can read, independently of the Matrix news watch list. An empty `githubOwners` list selects the GitHub account's own repositories.
+
+The [host setup](matrix/system/social) refreshes a private file from the vault and keeps it for restarts. The worker gets that file and the existing Matrix session. It saves progress in `/var/lib/matrix-social`. Check the schedule with `systemctl list-timers matrix-server-social.timer` and errors with `journalctl -u matrix-social-accounts -u matrix-server-social`.
+
+</details>
+
+<details>
 <summary><h3>ssh-link</h3></summary>
 
 </details>
