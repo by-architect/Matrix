@@ -23,6 +23,8 @@ log = logging.getLogger("karakeep")
 
 # Karakeep's largest page size for bookmark listings.
 PAGE_SIZE = 100
+# The bookmark API counts note length in UTF-16 code units.
+MAX_NOTE_LENGTH = 50_000
 
 
 class Karakeep:
@@ -109,7 +111,7 @@ class Karakeep:
         response.raise_for_status()
         return response.json()["id"]
 
-    def add_asset(self, path, file_name, media_type):
+    def add_asset(self, path, file_name, media_type, note=None):
         """Upload a file, then bookmark it.
 
         Karakeep only takes images and PDFs as assets. Anything else is kept
@@ -134,15 +136,21 @@ class Karakeep:
         response.raise_for_status()
         asset = response.json()
 
+        body = {
+            "type": "asset",
+            "assetType": asset_type,
+            "assetId": asset["assetId"],
+            "fileName": file_name,
+        }
+        if note:
+            # An oversized note would cause Karakeep to reject the whole bookmark.
+            encoded = note.encode("utf-16-le")
+            if len(encoded) > MAX_NOTE_LENGTH * 2:
+                log.warning("shortening a bookmark note to fit Karakeep's limit")
+                note = encoded[:MAX_NOTE_LENGTH * 2].decode("utf-16-le", errors="ignore")
+            body["note"] = note
         response = self.session.post(
-            self._url("/bookmarks"),
-            json={
-                "type": "asset",
-                "assetType": asset_type,
-                "assetId": asset["assetId"],
-                "fileName": file_name,
-            },
-            timeout=self.timeout,
+            self._url("/bookmarks"), json=body, timeout=self.timeout
         )
         response.raise_for_status()
         return response.json()["id"]

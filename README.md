@@ -130,6 +130,10 @@ If `~/Matrix` still contains a previous repository with unrelated history, keep 
 <details>
 <summary><h3>karakeep</h3></summary>
 
+On `mjolnir`, the [room collector](modules/server/synapse/karakeep-links.nix) saves each new picture from the selected Matrix rooms with its caption as a note in Karakeep. Links in the caption also get their own bookmarks.
+
+Send the caption in the same message as the picture. The collector shortens captions that exceed Karakeep's note limit and leaves previously saved pictures unchanged.
+
 </details>
 
 <details>

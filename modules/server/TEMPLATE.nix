@@ -39,6 +39,11 @@
 #   services.planner.projectsFolder = "Projects";
 #   services.planner.linkRooms = config.services.synapse.karakeepLinks.rooms;
 #
+# With Synapse message logging and Karakeep configured, save pictures from
+# a selected room. Each picture's caption becomes its bookmark note.
+#   imports = [ ../../modules/server/synapse/karakeep-links.nix ];
+#   services.synapse.karakeepLinks.rooms = [ "!photos:example.invalid" ];
+#
 # On a Matrix host with Postmoogle and the chat tools, track new mail,
 # GitHub and GitLab conversations in Nextcloud Tasks. A confirmed reply
 # finishes the task. A follow-up reopens it.

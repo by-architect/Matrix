@@ -2,7 +2,7 @@
 #
 # How it works:
 #   1. Reads new Matrix messages from Synapse's database, after its own cursor.
-#   2. Bookmarks each link, image and file posted in a selected room.
+#   2. Bookmarks links and files, keeping picture captions as bookmark notes.
 #   3. Tags the bookmark with the room's name, or lists it, or both (fileInto).
 #   4. With migrateLists on, tags what the old per-room lists hold, once.
 #
@@ -164,7 +164,9 @@ def handle_event(cfg, conn, karakeep, seen, row):
     event = json.loads(raw)
     content = event.get("content") or {}
     msgtype = content.get("msgtype")
-    body = content.get("body") or ""
+    body = content.get("body")
+    if not isinstance(body, str):
+        body = ""
 
     targets = []
 
@@ -210,7 +212,9 @@ def handle_event(cfg, conn, karakeep, seen, row):
                 # bookmark, so it still gets this room's tag below.
                 bookmark_id = karakeep.add_link(value)
             else:
-                bookmark_id = handle_media(cfg, conn, karakeep, value)
+                bookmark_id = handle_media(
+                    cfg, conn, karakeep, value, content.get("filename"), body
+                )
                 if bookmark_id is None:
                     continue
 
@@ -227,7 +231,7 @@ def handle_event(cfg, conn, karakeep, seen, row):
             log.error("could not file %s: %s", value[:80], exc)
 
 
-def handle_media(cfg, conn, karakeep, mxc):
+def handle_media(cfg, conn, karakeep, mxc, filename, body):
     match = MXC.match(mxc)
     if not match:
         return None
@@ -255,7 +259,18 @@ def handle_media(cfg, conn, karakeep, mxc):
         log.warning("media missing on disk for %s", mxc)
         return None
 
-    return karakeep.add_asset(path, safe_name(upload_name), media_type)
+    note = None
+    if media_type and media_type.startswith("image/"):
+        # Matrix puts the caption in body and the original name in filename.
+        # Some bridges supply the name only when uploading the image.
+        if not isinstance(filename, str) or not filename.strip():
+            filename = upload_name
+        caption = body.strip()
+        if filename and caption and caption != filename.strip():
+            note = caption
+        upload_name = upload_name or filename
+
+    return karakeep.add_asset(path, safe_name(upload_name), media_type, note=note)
 
 
 # ------------------------------------------------------------------ lists to tags
