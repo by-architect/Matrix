@@ -21,6 +21,7 @@ let
   ];
   server = evaluate [
     ../matrix/system/social
+    ../modules/server/synapse/github.nix
     {
       networking.hostName = "mjolnir";
       services.social = host.services.social;
@@ -30,11 +31,15 @@ let
     }
   ];
   unit = server.systemd.services.matrix-server-social;
+  socket = server.systemd.sockets.matrix-server-social;
+  watcher = server.systemd.services.matrix-server-synapse-github;
   setup = server.systemd.services.matrix-social-accounts;
 in
 assert builtins.elem ../matrix/system/social host.imports;
 assert standalone.systemd.services.matrix-server-social.serviceConfig.LoadCredential == [ "accounts:/private/accounts" ];
 assert standalone.services.social.listName == "social";
+assert !(standalone.systemd.services ? matrix-server-synapse-github);
+assert standalone.systemd.sockets.matrix-server-social.socketConfig.SocketUser == "root";
 assert builtins.all (a: a.assertion) standalone.assertions;
 assert unit.environment.SOCIAL_LIST == "social";
 assert builtins.fromJSON unit.environment.SOCIAL_MAILBOXES == [ "by-architect" ];
@@ -44,8 +49,17 @@ assert unit.serviceConfig.LoadCredential == [
 ];
 assert unit.serviceConfig.DynamicUser && unit.serviceConfig.StateDirectoryMode == "0700";
 assert lib.elem "matrix-social-accounts.service" unit.requires;
-assert lib.elem "timers.target" server.systemd.timers.matrix-server-social.wantedBy;
-assert server.systemd.timers.matrix-server-social.timerConfig.OnUnitInactiveSec == "300s";
+assert !(server.systemd.timers ? matrix-server-social);
+assert lib.elem "multi-user.target" unit.wantedBy && unit.notSocketActivated;
+assert unit.serviceConfig.Type == "exec" && unit.serviceConfig.Restart == "on-failure";
+assert unit.serviceConfig.Sockets == [ "matrix-server-social.socket" ];
+assert lib.elem "matrix-server-social.socket" unit.requires;
+assert socket.listenDatagrams == [ watcher.environment.SOCIAL_SOCKET ];
+assert socket.socketConfig.SocketUser == "owner" && socket.socketConfig.SocketMode == "0600";
+assert lib.elem "matrix-server-social.socket" watcher.after;
+assert server.systemd.paths.matrix-social-refresh.pathConfig.PathChanged ==
+  [ server.services.social.accountsFile server.services.social.matrixSessionFile ];
+assert server.systemd.paths.matrix-social-accounts.pathConfig.PathChanged == "/run/matrix-vault/vault.json";
 assert setup.serviceConfig.User == "owner" && setup.serviceConfig.UMask == "0077";
 assert lib.hasInfix "--arg port 8001" setup.script && lib.hasInfix "--arg matrixPort 8008" setup.script;
 assert lib.hasInfix "/social.py" unit.serviceConfig.ExecStart;
