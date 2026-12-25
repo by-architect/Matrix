@@ -149,7 +149,6 @@ in
     # any machine that imports modules/system/apps/openshell (it fetches the
     # client certificate from here by itself).
     ../../modules/server/openshell
-    ../../modules/server/planner       # an independent OpenShell service for Matrix and Nextcloud
     ../../matrix/system/social         # conversations awaiting a reply in Nextcloud Tasks
     # T3 Code (desktop app, phone app, browser) driving Claude Code and
     # Codex, in its own OpenShell sandbox "t3": http://<this machine>:3773 on
@@ -635,13 +634,6 @@ in
   systemd.services.matrix-openshell-shell-project-manager = {
     after = map (name: "${name}.socket") managerSockets;
     requires = map (name: "${name}.socket") managerSockets;
-  };
-  services.planner = {
-    linkRooms = config.services.synapse.karakeepLinks.rooms;
-    projectsFolder = "Projects";
-    calendar = "Main";
-    personalList = "Main";
-    projectList = "Project";
   };
   services.social = {
     mailboxes = [ "by-architect" ];

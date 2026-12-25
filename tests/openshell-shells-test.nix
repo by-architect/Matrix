@@ -142,7 +142,8 @@ let
     ]; }
     { name = "empty"; }
   ]);
-  tools = lib.listToAttrs (map (shell: lib.nameValuePair shell.name shell) withTools.services.openshell.shells);
+  shellsByName = cfg: lib.listToAttrs (map (shell: lib.nameValuePair shell.name shell) cfg.services.openshell.shells);
+  tools = shellsByName withTools;
   manager = tools.project-manager;
   toolUnits = services withTools;
   # Inspect the script before writeShellApplication builds it. Project actions
@@ -184,20 +185,18 @@ let
     modules = [ { services.nextcloud.agentTools.shellTasksUser = "owner"; } ];
   };
   both = taskServer.config;
-  # Use mjolnir's own destinations and link-room wiring with a sample room.
+  # Use mjolnir's project manager with the local mail and task sockets.
   mjolnir = sockets: import ../hosts/mjolnir {
     inherit pkgs lib;
     hostName = "mjolnir";
     system = pkgs.stdenv.hostPlatform.system;
     pkgs-unstable = pkgs;
-    config.services.synapse.karakeepLinks.rooms = [ "!links:local.test" ];
     config.systemd.sockets = sockets;
     inputs = { };
   };
-  host = mjolnir planning.systemd.sockets;
-  planning = (taskServer.extendModules {
+  host = mjolnir both.systemd.sockets;
+  managed = taskServer.extendModules {
     modules = [
-      ({ config, lib, pkgs, ... }@args: (import ../modules/server/planner args) // { imports = [ ]; })
       ../modules/server/synapse/sms.nix
       {
         services.synapse.admin = { username = "owner"; password = "unused"; };
@@ -206,17 +205,28 @@ let
           address = "127.0.0.1";
           vision = { url = "unused"; apiKey = "unused"; };
         };
-        services.planner = host.services.planner;
         services.openshell.shells = host.services.openshell.shells;
         systemd.services.matrix-openshell-shell-project-manager =
           host.systemd.services.matrix-openshell-shell-project-manager;
       }
     ];
-  }).config;
-  serverShells = lib.listToAttrs (map (shell: lib.nameValuePair shell.name shell) planning.services.openshell.shells);
+  };
+  serverShells = shellsByName managed.config;
   serverManager = serverShells.project-manager;
-  managerService = planning.systemd.services.matrix-openshell-shell-project-manager;
-  planner = serverShells.planner;
+  managerService = managed.config.systemd.services.matrix-openshell-shell-project-manager;
+  # Exercise the optional planner separately, using a sample room.
+  planning = (managed.extendModules {
+    modules = [
+      ({ config, lib, pkgs, ... }@args: (import ../modules/server/planner args) // { imports = [ ]; })
+      {
+        services.planner = {
+          linkRooms = [ "!links:local.test" ];
+          projectsFolder = "Projects";
+        };
+      }
+    ];
+  }).config;
+  planner = (shellsByName planning).planner;
   plannerConfig = planning.services.agentTools.groups.planner.config;
   plannerService = planning.systemd.services.matrix-openshell-shell-planner;
   socket = both.systemd.sockets.matrix-synapse-mail;
@@ -266,9 +276,13 @@ assert lib.hasSuffix "-matrix-shell" withTools.services.openshell.package.outPat
 assert builtins.attrNames withTools.services.openshell.projectCredentials == [ "matrix-github" "matrix-gitlab" ];
 assert tools.empty.providers == [ ] && tools.empty.environment == baseEnv;
 assert tools.empty.skills == [ ] && manager.skills == [ ../matrix/shell-skills/manage-inbox ];
-assert lib.elem ../modules/server/planner host.imports;
-assert errors planning == [ ];
-assert builtins.attrNames serverShells == [ "planner" "project-manager" ];
+assert !(lib.elem ../modules/server/planner host.imports);
+assert !(host.services ? planner);
+assert errors managed.config == [ ];
+assert builtins.attrNames serverShells == [ "project-manager" ];
+assert !(managed.config.systemd.services ? matrix-openshell-shell-planner);
+assert !(managed.config.systemd.sockets ? matrix-planner);
+assert !(managed.config.services.agentTools.groups ? planner);
 assert serverManager.skills == manager.skills && serverManager.providers == manager.providers;
 assert serverManager.environment == manager.environment && !serverManager.network;
 assert map lib.getName serverManager.packages == map lib.getName manager.packages;
@@ -281,6 +295,8 @@ assert !(lib.elem "matrix-planner.socket" managerService.requires);
 assert lib.hasInfix "matrix-shell-project-manager:" managerService.preStart;
 assert lib.length (builtins.head (mjolnir { }).services.openshell.shells).paths == 1;
 assert (mjolnir { }).systemd.services.matrix-openshell-shell-project-manager.requires == [ ];
+assert errors planning == [ ];
+assert builtins.attrNames (shellsByName planning) == [ "planner" "project-manager" ];
 assert lib.hasInfix "agent_server.py --config" planning.systemd.services.matrix-server-agent-tools.serviceConfig.ExecStart;
 assert lib.all (name: lib.elem "matrix-${name}.socket" planning.systemd.services.matrix-server-agent-tools.requires)
   [ "synapse-mail" "nextcloud-tasks" "planner" ];
