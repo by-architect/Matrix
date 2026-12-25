@@ -109,7 +109,7 @@ in
       tesseract
       quickshell
       material-symbols
-      dgop
+      dux-gop
       kdePackages.qwt
       kdePackages.qt6ct
       xkeyboard_config
@@ -128,7 +128,6 @@ in
       roboto
       inter-nerdfont
       hyprland-qt-support
-      hyprland-qtutils
       nautilus
       rofi
 

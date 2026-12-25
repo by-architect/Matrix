@@ -84,7 +84,8 @@
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/matrix/home/path-picker ];
 #              (the system desktop module routes "open file" dialogs to it)
-{ config, options, pkgs, lib, osConfig ? { }, ... }:
+#              Pass the flake inputs through home-manager.extraSpecialArgs for inputs.phone-mounts.
+{ config, options, pkgs, lib, inputs, osConfig ? { }, ... }:
 let
   cfg = config.programs.pathPicker;
   home = config.home.homeDirectory;
@@ -110,9 +111,14 @@ let
     })
     (lib.filterAttrs (name: _: builtins.elem name cfg.machines) allMachines);
 
-  # adbfs runs the `adb` on PATH, not the copy nixpkgs builds it with: an
-  # adb that differs from the one Android Studio started replaces its server.
-  adbfs = pkgs.adbfs-rootless.overrideAttrs { postPatch = ""; };
+  # The two phone mounts still use libfuse 2. It looks up fusermount on
+  # PATH. NixOS 26.11 provides only the compatible fusermount3 helper.
+  phoneMounts = inputs.phone-mounts.legacyPackages.${pkgs.stdenv.hostPlatform.system};
+  fusermount = pkgs.writeShellScriptBin "fusermount" ''
+    exec fusermount3 "$@"
+  '';
+  # Keep using the adb on PATH so Android Studio's server stays running.
+  adbfs = phoneMounts.adbfs-rootless.overrideAttrs { postPatch = ""; };
 
   # The path picker's colors (dark).
   colors = {
@@ -194,8 +200,9 @@ let
       udisks # udisksctl: mounting them
       openssh # the other machines: their mounts, searches and devices
       sshfs # each machine's disk, mounted here
+      fusermount
       adbfs # a phone with USB debugging, as a folder
-      jmtpfs # a phone in file transfer mode (MTP), as a folder
+      phoneMounts.jmtpfs # a phone in file transfer mode (MTP), as a folder
       glib # gio trash, when fct is off
       wl-clipboard # alt+y copies the path
       libnotify # notify-send, for the errors nobody would otherwise see

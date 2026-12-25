@@ -3,7 +3,7 @@
 # How it works:
 #   1. Shows the "rings" animation from adi1090x's theme pack by default.
 #   2. silentBoot hides kernel and startup messages, so they do not print over
-#      the splash. If the boot fails, an emergency shell still opens.
+#      the splash. The host controls emergency access during startup.
 #
 # Use it:      import it in a host: imports = [ …/modules/system/apps/plymouth ];
 { config, lib, pkgs, ... }:
@@ -72,17 +72,12 @@ in
       inherit (cfg) theme themePackages;
     };
 
-    # mkDefault throughout: a host that is chasing a boot problem overrides
-    # one of these without having to turn the splash off entirely.
+    # A host can raise the log level without turning off the splash.
     boot.consoleLogLevel = lib.mkIf cfg.silentBoot (lib.mkDefault 0);
-    boot.initrd.verbose = lib.mkIf cfg.silentBoot (lib.mkDefault false);
 
     boot.kernelParams = lib.mkIf cfg.silentBoot [
       # "splash" is not here: the NixOS plymouth module always adds it.
       "quiet"
-      # Keep the emergency shell reachable. Everything above hides output, and
-      # a boot that fails silently with no way in is the cost of that.
-      "boot.shell_on_fail"
       "udev.log_level=3"
       "rd.udev.log_level=3"
       # Stop the text-console cursor from blinking through the splash.

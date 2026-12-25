@@ -7,10 +7,9 @@
 # is left to do by hand after a switch.
 #
 # How it works:
-#   1. Runs NixOS's own CLIProxyAPI service (`cliproxyapi`). This NixOS
-#      (26.05) does not have it yet, so its module and program come from
-#      nixos-unstable (the program from cache.nixos.org, not compiled here)
-#      until a NixOS release brings its own module; then that one is used.
+#   1. Uses the CLIProxyAPI service included in NixOS 26.11. On older
+#      releases that lack the module, it imports it from nixos-unstable.
+#      The program itself still comes from nixos-unstable by default.
 #   2. Its logins (Claude, ChatGPT/Codex, …) are made in its web panel (5.
 #      below), by a browser login each, and kept as files in its state
 #      folder, /var/lib/cliproxyapi: they outlive restarts and rebuilds, and

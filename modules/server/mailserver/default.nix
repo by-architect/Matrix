@@ -425,11 +425,11 @@ in
         # Sending on 587 too (STARTTLS), next to 465 (TLS from the first
         # byte): Postmoogle, the Matrix mail bridge on mjolnir, sends its
         # replies only that way, and so do some older apps.
-        enableSubmission = true;
+        listeners.submission.enable = true;
 
         # Filters and away replies, kept on the server; the webmail edits
         # them over ManageSieve (4190, not opened to the internet).
-        enableManageSieve = true;
+        listeners.manageSieve.enable = true;
 
         # ClamAV would want more memory than a small server has (1.5 GB);
         # Rspamd catches spam without it.
@@ -452,9 +452,9 @@ in
       # IPv4.
       services.postfix.settings.main.smtp_address_preference = lib.mkDefault "ipv4";
 
-      # See 6 above: the mail server's resolver (kresd) answers in
-      # /etc/resolv.conf, and resolved would hand every lookup to the
-      # provider's shared resolvers instead.
+      # Since 26.11 the mail server no longer starts kresd for us.
+      # Keep lookups local for spam checks and DNSSEC (see 6 above).
+      services.kresd.enable = true;
       services.resolved.enable = lib.mkForce false;
 
       # This machine reaches its own servers by hostName (the webmail logs
@@ -516,8 +516,7 @@ in
           $config['smtp_host'] = "ssl://${cfg.hostName}:465";
           $config['smtp_user'] = "%u";
           $config['smtp_pass'] = "%p";
-          $config['managesieve_host'] = "tls://${cfg.hostName}";
-          $config['managesieve_port'] = 4190;
+          $config['managesieve_host'] = "ssl://${cfg.hostName}:${toString config.mailserver.listeners.manageSieve.port}";
           $config['product_name'] = "${mainDomain} mail";
           # Every login, good or failed, in the journal (-t roundcube).
           $config['log_logins'] = true;

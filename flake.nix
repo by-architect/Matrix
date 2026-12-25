@@ -4,10 +4,15 @@
   # Where every package and module comes from. Versions are pinned in
   # flake.lock; `nix flake update` moves them forward.
   inputs = {
-    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.05";
+    nixpkgs.url = "github:nixos/nixpkgs/nixos-26.11";
     nixpkgs-unstable.url = "github:nixos/nixpkgs/nixos-unstable";
+
+    # Only the path picker's adbfs and jmtpfs need the previous snapshot.
+    # NixOS 26.11 removed both along with the FUSE 2 library.
+    phone-mounts.url = "github:nixos/nixpkgs/d2459b10f99a84d4807eb2be29a0bb2ff2330323";
+
     home-manager = {
-      url = "github:nix-community/home-manager/release-26.05";
+      url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
     quickshell = {
@@ -32,13 +37,13 @@
     # module, which modules/server/mailserver sets up (osiris's mail). Its
     # branch must match the NixOS release above: move both together.
     nixos-mailserver = {
-      url = "gitlab:simple-nixos-mailserver/nixos-mailserver/nixos-26.05";
+      url = "gitlab:simple-nixos-mailserver/nixos-mailserver/nixos-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
     # Nixup (once called Seraph): the phone (hosts/logos, matrix.machine.system
     # = "android") configured like NixOS. Its Nix packages come from
-    # this flake's nixpkgs (nixos-26.05), so the phone and the machines share
+    # this flake's nixpkgs (nixos-26.11), so the phone and the machines share
     # one pinned release.
     nixup = {
       url = "github:by-architect/nixup";

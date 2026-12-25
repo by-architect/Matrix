@@ -3,8 +3,7 @@
 let
   pkgs = import nixpkgs { };
   inherit (pkgs) lib;
-  # The real host imports the unstable CLIProxyAPI service. Keep only
-  # its settings here so the fixture works with stable nixpkgs alone.
+  # Limit the fixture to the services and settings under test.
   withoutImports = module: { config, lib, pkgs, ... }@args:
     (import module args) // { imports = [ ]; };
   server = import ../hosts/mjolnir {
@@ -20,7 +19,7 @@ let
     specialArgs.pkgs-unstable = pkgs;
     modules = [
       ../modules/server/openshell
-      ../modules/server/common.nix
+      ../modules/server/cliproxyapi
       ../modules/server/nextcloud
       ../modules/server/synapse/sms.nix
       ../modules/server/synapse/mail-fetch.nix
@@ -33,7 +32,6 @@ let
       (withoutImports ../modules/server/nextcloud/agent-tools.nix)
       (withoutImports ../modules/server/synapse/agent-tools.nix)
       {
-        options.services.cliproxyapi = lib.mkOption { type = lib.types.attrs; };
         config = {
           boot.isContainer = true;
           system.stateVersion = "26.05";
