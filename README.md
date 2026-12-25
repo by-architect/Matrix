@@ -130,6 +130,10 @@ If `~/Matrix` still contains a previous repository with unrelated history, keep 
 <details>
 <summary><h3>karakeep</h3></summary>
 
+On `mjolnir`, the [room collector](modules/server/synapse/karakeep-links.nix) saves each new picture from the selected Matrix rooms with its caption as a note in Karakeep. Links in the caption also get their own bookmarks.
+
+Send the caption in the same message as the picture. The collector shortens captions that exceed Karakeep's note limit and leaves previously saved pictures unchanged.
+
 </details>
 
 <details>
@@ -283,7 +287,7 @@ services.openshell.shells = [
 ];
 ```
 
-Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `planner` and `project-manager`. Change settings in Nix and rebuild the host to apply them.
+Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `assistant` and `project-manager`. Change settings in Nix and rebuild the host to apply them.
 
 | Command | Result |
 | --- | --- |
@@ -336,9 +340,11 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 
 When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history inside the sandbox. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
 
-#### Automatic Matrix planner on mjolnir
+#### Optional Matrix planner
 
-The `planner` shell runs at startup, even with the laptop off. It watches new mail from configured Postmoogle mailboxes, incoming SMS and the Matrix rooms already used to save links. It reads the message, links and embedded previews visible to the Matrix account. It never visits linked sites or opens attachments.
+**The automatic planner is disabled on [mjolnir](hosts/mjolnir/default.nix).** Existing Nextcloud events and tasks stay in place. The personal assistant and `project-manager` still handle requests, and the separate `social` service still tracks conversations awaiting a reply.
+
+When enabled, the `planner` shell starts at boot. It watches new mail from configured Postmoogle mailboxes, incoming SMS and the Matrix rooms listed in `services.planner.linkRooms`. It reads the message, links and embedded previews visible to the Matrix account. It never visits linked sites or opens attachments.
 
 | What arrives | Nextcloud destination |
 | --- | --- |
@@ -346,17 +352,17 @@ The `planner` shell runs at startup, even with the laptop off. It watches new ma
 | Personal tasks, missions, assignments and exams | **Main** task list |
 | Project work | **Project** task list |
 
-The first run records the current state and skips old messages and tasks. The planner resumes from there after a restart. It uses mjolnir's time zone, treats date-only events as all-day events and allows an hour for timed events with no stated end. It creates missing destinations on first use. If Main already holds only tasks, the new Main calendar has a separate address.
+The first run records the current state and skips old messages and tasks. The planner resumes from there after a restart. It uses the host's time zone, treats date-only events as all-day events and allows an hour for timed events with no stated end. It creates missing destinations on first use. If Main already holds only tasks, the new Main calendar has a separate address.
 
-Every minute it checks both task lists for new or edited open tasks. When a project is clear, it adds its name as a tag, keeping existing tags and the list you chose. It leaves tag-only edits alone. Project names come from the immediate subfolders of Nextcloud's `Projects` folder, refreshed every 15 minutes. Add other names with `services.planner.projectTags`.
+By default, the planner checks both task lists every minute for new or edited open tasks. When a project is clear, it adds its name as a tag, keeping existing tags and the list you chose. It leaves tag-only edits alone. If you set `services.planner.projectsFolder`, the planner reads project names from its immediate subfolders in Nextcloud every 15 minutes. Add other names with `services.planner.projectTags`.
 
-The host keeps both account logins. A private connection passes one pending item to the shell at a time. **The configured Codex provider receives message text or changed task details and project names.** The shell has no project files, general network proxy or mail-sending command. The host checks the proposed changes before writing. Pending work stays on mjolnir in `/var/lib/matrix-agent-tools/planner.sqlite3`.
+The host keeps both account logins. A private connection passes one pending item to the shell at a time. **The configured Codex provider receives message text or changed task details and project names.** The shell has no project files, general network proxy or mail-sending command. The host checks the proposed changes before writing. Pending work stays on the host in `/var/lib/matrix-agent-tools/planner.sqlite3`.
 
 Check the results in Nextcloud. Codex can misread a date or describe the same item differently. The planner skips matching titles with the same start or due time in the destination. A Matrix edit can update an entry it created if you have left it unchanged. It never deletes entries or sends replies. Remove cancelled entries yourself.
 
-Settings live under `services.planner` in [mjolnir's configuration](hosts/mjolnir/default.nix). Nix attaches [plan-inbox](matrix/shell-skills/plan-inbox/SKILL.md) to `planner` and [manage-inbox](matrix/shell-skills/manage-inbox/SKILL.md) to `project-manager`. Edit the planner skill in an interactive session. Automatic classification stays read-only and picks up edits on the next job. The personal assistant reads its own attached skill on each request.
+The [server template](modules/server/TEMPLATE.nix) shows the planner import and the `services.planner` settings for saved-link rooms and project names. Nix attaches [plan-inbox](matrix/shell-skills/plan-inbox/SKILL.md) to `planner` and [manage-inbox](matrix/shell-skills/manage-inbox/SKILL.md) to `project-manager`. Edit the planner skill in an interactive session. Automatic classification stays read-only and picks up edits on the next job. The personal assistant reads its own attached skill on each request.
 
-Run these commands on mjolnir.
+These commands work on a host with the planner enabled.
 
 | Command | Result |
 | --- | --- |
