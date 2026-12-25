@@ -58,7 +58,7 @@ let
 in
 {
   imports = [
-    /etc/nixos/hardware-configuration.nix   # this machine's disks (nixos-generate-config)
+    (import ../../matrix/helpers/hardware-configuration.nix /etc/nixos/hardware-configuration.nix)
 
     # ── Every machine ───────────────────────────────────────────────────────
     ../../modules/system/rules/sudo-rules.nix   # passwordless sudo: the sets services.sudo.rules names
