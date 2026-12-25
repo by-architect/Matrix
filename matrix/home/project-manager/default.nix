@@ -14,7 +14,8 @@
 #      Android app, or what CMake, cargo, npm, … make (`pmc <kind> build`).
 #      Files go to its builds/, keys come from its secrets/, and a script of
 #      its own (scripts/build-apk-release, run-apk-debug, …) does a step in
-#      place of pmc, asking with pmc's questions. `pmc publish` sends a
+#      place of pmc, asking with pmc's questions. `pmc apk build-publish test`
+#      sends only the new build to testers without asking. `pmc publish` sends a
 #      release where you pick: GitHub, your own F-Droid repository, a test
 #      repository, F-Droid, the project's publish- scripts; `pmc publish
 #      fdroid` is the F-Droid wizard (fdroid-submit.sh) on its own. `pmc
@@ -333,6 +334,7 @@ let
         section = "Actions";
         items = [
           { action = "build [debug|release|test]"; desc = "Into builds/: an app's APKs, a release's AAB too, signed; a test, the app under a .test id — pmc build -h"; }
+          { action = "build-publish <test|release>"; desc = "Build once and publish only this run's files without questions — pmc build-publish -h"; }
           { action = "debug, release, test"; desc = "The same as pmc build debug, build release, build test"; }
           { action = "run [debug] [<device>]"; desc = "Built, installed on a phone or emulator and started, with its logs; other kinds started here — pmc run -h"; }
           { action = "sign [<apk|aab>...] [<key>]"; desc = "Sign APKs or AABs you already have, replacing any old signature — pmc sign -h"; }
@@ -512,6 +514,31 @@ let
               { action = "Mozilla trees"; desc = "Built with ./mach gradle; ./mach build first when Gecko is not built yet (asks). Only Gecko's ABI is kept"; }
               { action = "Android SDK"; desc = "ANDROID_HOME and ANDROID_SDK_ROOT are made to agree with the SDK the build names, as Gradle demands"; }
               { action = "React Native"; desc = "Capacitor and React Native: the JavaScript packages installed and the web app synced first (asks)"; }
+            ];
+          }
+        ];
+      }
+      {
+        name = "build-publish";
+        description = "Build once and publish only this run's files without questions.";
+        usage = "pmc [<kind>] build-publish <test|release> [--key <key>] [--output <folder>] [--module <app>] [--flavor <name>] [--memory <size>]";
+        help = [
+          {
+            section = "Destinations";
+            items = [
+              { action = "pmc apk build-publish test"; desc = "Send the new APKs to the matching test repository and run the project's publish-apk-test* scripts. Skip GitHub"; }
+              { action = "pmc build-publish release"; desc = "Publish to GitHub for built-in kinds with a GitHub remote, your configured F-Droid app and the project's release publishers"; }
+              { action = "project scripts"; desc = "Test runs publish-<kind>-test* scripts. Release skips test and debug scripts. The interactive F-Droid wizard stays separate"; }
+            ];
+          }
+          {
+            section = "Before running";
+            items = [
+              { action = "build"; desc = "Use local build options. Only the host accepts --memory. Set the key and any required PMC_ANSWER_* values in advance"; }
+              { action = "version"; desc = "Use the next free Android test number or the current release version. PMC_ANSWER_VERSION and PMC_ANSWER_CODE can supply the version"; }
+              { action = "files"; desc = "Build scripts save files using output_dir or PMC_OUTPUT. Publishers get those paths in PMC_ANSWER_FILES and PMC_ANSWER_UPLOAD=y"; }
+              { action = "GitHub"; desc = "Push the commit first. A new release uses v<version> and the changelog or commit titles. Existing files keep their contents"; }
+              { action = "errors"; desc = "Missing answers, no new files, no matching destination or a failed upload stop the command"; }
             ];
           }
         ];
@@ -699,7 +726,7 @@ let
     runtimeInputs = with pkgs; [ git gh curl gnused gawk gnugrep findutils openssh gnutar tmux procps ];
 
     preamble = ''
-      PMC_VERSION="1.9.0"
+      PMC_VERSION="1.10.0"
       PMC_PROJECTS_ROOT="${cfg.projectsRoot}"
       PMC_BUILD_MEMORY="${cfg.pmc.buildMemory}"
       PMC_SHELL_PYTHON=${lib.escapeShellArg (if sandbox then "${pkgs.python3}/bin/python3" else "")}

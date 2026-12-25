@@ -56,12 +56,20 @@
 
   # ---------------------------------------------------------------- questions
 
+  # Set only by build-publish and by scripts it runs. Never turn a missing
+  # answer into consent to make a key, replace a signature or edit a repo.
+  BUILD_PUBLISH=""
+
   # ask "Question" [default]  -> the answer, or the default when empty
-  ask() { prompt_line "$1" "''${2:-}" || die "Cancelled."; }
+  ask() {
+    [[ -z $BUILD_PUBLISH ]] || die "build-publish needs an answer in advance: $1"
+    prompt_line "$1" "''${2:-}" || die "Cancelled."
+  }
 
   # ask_secret "Question"  -> what was typed, not shown while typing
   ask_secret() {
     local reply=""
+    [[ -z $BUILD_PUBLISH ]] || die "Configure $1 in the signing settings before running build-publish."
     prompt_has_tty || die "no terminal to ask on: $1"
     printf '%s?%s %s: ' "$C_ACCENT" "$C_RESET" "$1" >&2
     IFS= read -rs reply < /dev/tty || true
@@ -70,7 +78,10 @@
   }
 
   # confirm "Question" [y|n]  -> success for yes; y is the default
-  confirm() { prompt_yes_no "$1" "''${2:-y}"; }
+  confirm() {
+    [[ -z $BUILD_PUBLISH ]] || die "build-publish cannot answer: $1"
+    prompt_yes_no "$1" "''${2:-y}"
+  }
 
   # choose_n "Question" item...  -> the number of the chosen item, asking only
   # when there is more than one
@@ -81,6 +92,7 @@
       echo 1
       return 0
     fi
+    [[ -z $BUILD_PUBLISH ]] || die "Choose in advance for build-publish: $question ($*)"
     prompt_choice "$question" "$@" || die "Cancelled."
   }
 
@@ -240,6 +252,7 @@
       fi
       caution "None of the files given (PMC_ANSWER_FILES) is ''${patterns[*]:-a file}."
     fi
+    [[ -z $BUILD_PUBLISH ]] || die "No matching files from this build for: $question"
     if [[ -d $dir ]]; then mapfile -t list < <(build_files "$dir" "''${patterns[@]}" | sed -n 1,20p); fi
 
     if (( ''${#list[@]} )); then
@@ -1125,6 +1138,7 @@
       note="as last time; --module picks another"
     else
       info "This build has ''${#mods[@]} apps:"
+      [[ -z $BUILD_PUBLISH ]] || die "Select an app with --module: ''${paths[*]}"
       n="$(choose_n "Which app?" "''${labels[@]}")"
       state_set module "''${paths[n - 1]}"
       note="kept for next time; --module picks another"
@@ -1187,6 +1201,7 @@
         options=("''${flavors[@]}")
         if [[ $PROJECT_TYPE != flutter ]]; then options+=(all); fi
         info "The app comes in flavors: ''${flavors[*]}"
+        [[ -z $BUILD_PUBLISH ]] || die "Select a flavor with --flavor: ''${options[*]}"
         FLAVOR="$(choose "Which flavor?" "''${options[@]}")"
         state_set flavor "$FLAVOR"
         note="kept for next time; --flavor picks another"
@@ -1265,7 +1280,7 @@
     else
       caution "Gecko is not built in this tree yet ($OBJDIR)."
     fi
-    confirm "Run ./mach build first? (an artifact build takes a few minutes)" y \
+    [[ -n $BUILD_PUBLISH ]] || confirm "Run ./mach build first? (an artifact build takes a few minutes)" y \
       || die "Cancelled. The app needs Gecko built first: ./mach build"
     step "Building Gecko (./mach build)"
     limited ./mach build || die "./mach build failed."
@@ -1282,13 +1297,13 @@
     fi
     if [[ ! -d ../node_modules ]]; then
       caution "The JavaScript packages are not installed (no node_modules)."
-      if confirm "Run $pm install in $(dirname "$PWD")?" y; then
+      if [[ -n $BUILD_PUBLISH ]] || confirm "Run $pm install in $(dirname "$PWD")?" y; then
         need "$pm"
         (cd .. && "$pm" install) || die "$pm install failed."
       fi
     fi
     if any_file ../capacitor.config.*; then
-      if confirm "Build the web app and copy it into android/ first ($pm run build, npx cap sync android)?" y; then
+      if [[ -n $BUILD_PUBLISH ]] || confirm "Build the web app and copy it into android/ first ($pm run build, npx cap sync android)?" y; then
         need npx
         if jq -e '.scripts.build' ../package.json >/dev/null 2>&1; then
           (cd .. && "$pm" run build) || die "Building the web app failed."
@@ -1375,6 +1390,7 @@
             $variant ]
         | join($sep)' "$meta" 2>/dev/null || true
     done | while IFS= read -r apk; do
+      if [[ -n $BUILD_PUBLISH && ! ''${apk%%"$SEP"*} -nt $MARKER ]]; then continue; fi
       if [[ -f ''${apk%%"$SEP"*} ]]; then printf '%s\n' "$apk"; fi
     done
     if (( ''${#older[@]} )); then return 0; fi
@@ -1382,6 +1398,7 @@
     # No metadata (an old Gradle plugin, Flutter's own copies): the APK files.
     find_outputs -name '*.apk' -path "*$type*" -not -path '*androidTest*' \
       | while IFS= read -r apk; do
+          if [[ -n $BUILD_PUBLISH && ! $apk -nt $MARKER ]]; then continue; fi
           if [[ -z $FLAVOR || ''${apk,,} == *"''${FLAVOR,,}"* ]]; then
             printf '%s\t%s\n' "$(stat -c %Y "$apk")" "$apk"
           fi
@@ -1431,7 +1448,7 @@
       if ! variant_matches "$variant" "$type"; then continue; fi
       if [[ $aab -nt $MARKER ]]; then fresh+=("$aab$SEP$SEP$variant"); else older+=("$aab$SEP$SEP$variant"); fi
     done
-    if (( ''${#fresh[@]} )); then older=("''${fresh[@]}"); fi
+    if (( ''${#fresh[@]} )) || [[ -n $BUILD_PUBLISH ]]; then older=("''${fresh[@]}"); fi
     if (( ''${#older[@]} )); then printf '%s\n' "''${older[@]}"; fi
     return 0
   }
@@ -1805,6 +1822,15 @@
       ok "Version $name''${code:+  (code $code)}"
       return 0
     fi
+    if [[ -n $BUILD_PUBLISH ]]; then
+      [[ -n $CUR_NAME ]] || die "Set PMC_ANSWER_VERSION before running build-publish."
+      if [[ -z $CUR_CODE ]] && (( ! by_build )); then
+        die "Set PMC_ANSWER_VERSION and PMC_ANSWER_CODE before running build-publish."
+      fi
+      use_version "$CUR_NAME" "$CUR_CODE"
+      ok "Version $CUR_NAME''${CUR_CODE:+  (code $CUR_CODE)}"
+      return 0
+    fi
     if [[ -n $CUR_NAME ]]; then
       info "Now:     $C_BOLD$CUR_NAME$C_RESET''${CUR_CODE:+  (code $CUR_CODE)}  ''${C_DIM}from $VER_FROM$C_RESET"
       if tag_exists "v$CUR_NAME" || tag_exists "$CUR_NAME"; then
@@ -1977,7 +2003,7 @@
         else
           info "Test app: the build's own switch -P$choice  ''${C_DIM}(as last time; pmc forget asks again)''${C_RESET}"
         fi
-      else
+      elif [[ -z $BUILD_PUBLISH ]]; then
         info "The app's build reads switches that may make its test app: ''${props[*]}"
         for p in "''${props[@]}"; do options+=("-P$p  the build's own switch"); done
         options+=("none of these: pmc puts .test after the app's id itself (name and icon stay)")
@@ -2016,6 +2042,9 @@
       test_switch
       return 0
     fi
+    if [[ -n $BUILD_PUBLISH && -n ''${PMC_ANSWER_VERSION:-} ]]; then
+      die "Set PMC_ANSWER_VERSION to a test version such as 2.4.0-test.1."
+    fi
     last="$(state_get testName)"
     if [[ -n $CUR_NAME ]]; then info "Released:  $CUR_NAME  ''${C_DIM}from $VER_FROM''${C_RESET}"; fi
     if [[ -n $last ]]; then info "Last test: $last"; fi
@@ -2024,8 +2053,9 @@
     # Three parts, as the test's version will have: 2.5 -> 2.5.0
     if [[ $coming =~ ^[0-9]+\.[0-9]+$ ]]; then coming+=".0"; fi
     while true; do
-      coming="$(ask "The coming version it tests" "$coming")"
+      if [[ -z $BUILD_PUBLISH ]]; then coming="$(ask "The coming version it tests" "$coming")"; fi
       if [[ $coming =~ $re ]] && (( 10#''${BASH_REMATCH[2]} <= 99 && 10#''${BASH_REMATCH[4]:-0} <= 99 )); then break; fi
+      [[ -z $BUILD_PUBLISH ]] || die "Cannot infer a test version. Set PMC_ANSWER_VERSION, for example 2.4.0-test.1."
       caution "A version like 2.4.0, its minor and patch below 100."
     done
     coming="$((10#''${BASH_REMATCH[1]})).$((10#''${BASH_REMATCH[2]})).$((10#''${BASH_REMATCH[4]:-0}))"
@@ -2036,8 +2066,11 @@
     if [[ ''${last%-test.*} == "$coming" ]]; then n=$((''${last##*-test.} + 1)); fi
     highest="$(highest_test_code "$coming")"
     while (( n < 99 )) && (( $(test_code "$coming" "$n") <= highest )); do n=$((n + 1)); done
+    if [[ -n $BUILD_PUBLISH ]] && (( n > 99 || $(test_code "$coming" "$n") <= highest )); then
+      die "No free test number for $coming. Set PMC_ANSWER_VERSION for a newer version."
+    fi
     while true; do
-      n="$(ask "Test number" "$n")"
+      if [[ -z $BUILD_PUBLISH ]]; then n="$(ask "Test number" "$n")"; fi
       if [[ $n =~ ^[0-9]{1,2}$ ]] && (( 10#$n >= 1 )); then
         n=$((10#$n))
         if (( $(test_code "$coming" "$n") > highest )); then break; fi
@@ -2311,10 +2344,14 @@
     (( GH_REPO_SEARCHED )) && return 0
     GH_REPO_SEARCHED=1
     local root dir url
-    local -a dirs=("$PWD" "$ORIG_PWD")
-    root="$(projects_root)"
-    if [[ -n $root ]]; then
-      for dir in "$root"/branches*/*/; do dirs+=("$dir"); done
+    local -a dirs=("$PWD")
+    # A sibling branch may have a different origin. Only publish to this one.
+    if [[ -z $BUILD_PUBLISH ]]; then
+      dirs+=("$ORIG_PWD")
+      root="$(projects_root)"
+      if [[ -n $root ]]; then
+        for dir in "$root"/branches*/*/; do dirs+=("$dir"); done
+      fi
     fi
     for dir in "''${dirs[@]}"; do
       url="$(git -C "$dir" remote get-url origin 2>/dev/null)" || continue
@@ -2526,7 +2563,7 @@
 
     if [[ -z $PMC_KEY_PASS ]]; then
       # A keystore password from the environment: the key uses the same one.
-      [[ -n ''${ANDROID_KEYSTORE_PASSWORD:-} ]] \
+      [[ -n $BUILD_PUBLISH || -n ''${ANDROID_KEYSTORE_PASSWORD:-} ]] \
         || PMC_KEY_PASS="$(ask_secret "Key password (empty = same as keystore)")"
       [[ -n $PMC_KEY_PASS ]] || PMC_KEY_PASS="$PMC_KS_PASS"
     fi
@@ -2579,6 +2616,7 @@
     fi
 
     if [[ -z $key ]]; then
+      [[ -z $BUILD_PUBLISH ]] || die "Set --key or put the signing key in secrets/ before running build-publish."
       if [[ $PUB_STATE == found ]]; then
         caution "No key in secrets/, but $PUB_TAG on GitHub was signed with a key."
         caution "You need that same key — put it in secrets/ (key.properties or $app.key)."
@@ -3126,7 +3164,8 @@
     fi
     # The script takes the release from its GitHub tag (the APKs, the store
     # listing at that commit).
-    if [[ -z $(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null) ]]; then
+    # build-publish has just uploaded this exact set of files to GitHub.
+    if [[ -z $BUILD_PUBLISH ]] && [[ -z $(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null) ]]; then
       caution "There is no tag $tag on GitHub, which the repository takes the release from: publish to GitHub too."
       return 0
     fi
@@ -3135,8 +3174,12 @@
       name="$(basename "$conf" .conf)"
       ok "$APP_LABEL is in it: apps/$name.conf"
       own_assets_check "$conf" "$version" "$tag" "''${apks[@]}"
-      if (( ! OWN_OK )); then return 0; fi
+      if (( ! OWN_OK )); then
+        [[ -z $BUILD_PUBLISH ]] || die "The repository settings do not match this build."
+        return 0
+      fi
     else
+      [[ -z $BUILD_PUBLISH ]] || die "Configure the app first with pmc publish repo."
       info "$APP_LABEL ($APP_ID) is not in it yet: it is added."
       own_repo_add "$version" "$tag" "''${apks[@]}"
       if [[ -z $OWN_NAME ]]; then return 0; fi
@@ -3145,9 +3188,11 @@
 
     step "Publishing $version to your F-Droid repository"
     info "''${C_DIM}$OWN_SCRIPT, for $name $version''${C_RESET}"
-    if run_script -q "$OWN_SCRIPT" PMC_ANSWER_APP="$name" PMC_ANSWER_VERSION="$version" PMC_ANSWER_UPLOAD=y; then
+    if run_script -q "$OWN_SCRIPT" PMC_ANSWER_APP="$name" PMC_ANSWER_VERSION="$version" PMC_ANSWER_UPLOAD=y \
+        PMC_ANSWER_TAG="$tag" PMC_ANSWER_FILES="$(printf '%s\n' "''${apks[@]}")"; then
       ok "$APP_LABEL $version is in your F-Droid repository"
     else
+      [[ -z $BUILD_PUBLISH ]] || die "Publishing to your F-Droid repository failed."
       caution "The publish script stopped (see above). To run it again: pmc publish repo (or $OWN_SCRIPT)"
     fi
   }
@@ -3175,11 +3220,7 @@
     TEST_LOOKED=1
     if [[ ! -d $PMC_FDROID_TEST_REPO ]]; then return 0; fi
     script="$(repo_script test)"
-    # The script's APP_ID line names the test app; a test repository with an
-    # app per coming version takes that id with .v<version> too
-    # (com.byarchitect.dejavu.test.v4_1_0).
-    if [[ -n $script ]] && { grep -qxF "APP_ID=$APP_ID" "$script" \
-      || { [[ $APP_ID =~ ^(.+)\.v[0-9]+_[0-9]+_[0-9]+$ ]] && grep -qxF "APP_ID=''${BASH_REMATCH[1]}" "$script"; }; }; then
+    if [[ -n $script ]]; then
       TEST_REPO="''${PMC_FDROID_TEST_REPO%/}"
       TEST_SCRIPT="$script"
     fi
@@ -3213,9 +3254,11 @@
     fi
     step "Publishing $VERSION_NAME to the test repository"
     info "''${C_DIM}$TEST_SCRIPT, for ''${apks[*]}''${C_RESET}"
-    if run_script -q "$TEST_SCRIPT" PMC_ANSWER_FILES="$(printf '%s\n' "''${apks[@]}")" PMC_ANSWER_UPLOAD=y; then
+    if run_script -q "$TEST_SCRIPT" PMC_ANSWER_FILES="$(printf '%s\n' "''${apks[@]}")" PMC_ANSWER_UPLOAD=y \
+        PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_TAG="$RELEASE_TAG"; then
       ok "$APP_LABEL $VERSION_NAME is in the test repository"
     else
+      [[ -z $BUILD_PUBLISH ]] || die "Publishing to the test repository failed."
       caution "The publish script stopped (see above). To run it again: pmc publish testrepo (or $TEST_SCRIPT)"
     fi
   }
@@ -3352,7 +3395,13 @@
   # publish_scripts <kind>  -> the project's publish-<kind>-* scripts
   publish_scripts() {
     local s
-    while IFS= read -r s; do find_script publish "''${s%%-*}" "''${s#*-}"; done < <(script_steps publish "$1")
+    while IFS= read -r s; do
+      case "$BUILD_PUBLISH:''${s#*-}" in
+        test:test*) ;;
+        test:* | release:test* | release:debug*) continue ;;
+      esac
+      find_script publish "''${s%%-*}" "''${s#*-}"
+    done < <(script_steps publish "$1" | awk '!seen[$0]++')
   }
 
   # script_description <script>  -> what it does: the first line of the
@@ -3371,7 +3420,7 @@
   # pmc's options handed over; -q: without a step line of its own
   run_script() {
     local quiet=0 script desc key
-    local -a settings=()
+    local -a settings=() invoke=()
     if [[ $1 == -q ]]; then quiet=1; shift; fi
     script="$1"
     shift
@@ -3393,14 +3442,19 @@
     if [[ -n $FLAVOR_OPT ]]; then settings+=(PMC_FLAVOR="$FLAVOR_OPT"); fi
     if [[ -n $MEMORY_MAX ]]; then settings+=(PMC_MEMORY="$MEMORY_MAX")
     elif [[ -n $MEMORY_OPT ]]; then settings+=(PMC_MEMORY="$MEMORY_OPT"); fi
-    settings+=("$@")
     local rc=0
     case "$script" in
-      *.py) env "''${settings[@]}" python3 "$script" || rc=$? ;;
-      *)
-        if [[ -x $script ]]; then env "''${settings[@]}" "$script" || rc=$?
-        else env "''${settings[@]}" bash "$script" || rc=$?; fi ;;
+      *.py) invoke=(python3) ;;
+      *) if [[ ! -x $script ]]; then invoke=(bash); fi ;;
     esac
+    if [[ -n $BUILD_PUBLISH ]]; then
+      # A project script may open /dev/tty itself, even with stdin closed.
+      settings+=(PMC_BUILD_PUBLISH="$BUILD_PUBLISH")
+      if [[ $(basename "$script") == publish-* ]]; then settings+=(PMC_ANSWER_UPLOAD=y); fi
+      setsid --wait env "''${settings[@]}" "$@" "''${invoke[@]}" "$script" </dev/null || rc=$?
+    else
+      env "''${settings[@]}" "$@" "''${invoke[@]}" "$script" || rc=$?
+    fi
     # A script that stops without a word (a failing command under set -e)
     # would otherwise just drop back to the prompt.
     if (( rc != 0 && rc != 130 )); then caution "$(basename "$script") stopped (exit code $rc)."; fi
@@ -3416,6 +3470,7 @@
   # folder is asked among the project's own.
   SCRIPT_HOME=""
   pmc_script() {
+    BUILD_PUBLISH="''${PMC_BUILD_PUBLISH:-}"
     OUTPUT="''${PMC_OUTPUT:-}"
     if [[ -n $OUTPUT ]]; then OUTPUT="$(full_path "$OUTPUT")"; fi
     KEY="''${PMC_KEY:-}"
@@ -3444,6 +3499,7 @@
       printf '%s\n' "''${!var}"
       return 0
     fi
+    if [[ -n $BUILD_PUBLISH && $# -ge 3 ]]; then printf '%s\n' "$3"; return 0; fi
     prompt_has_tty || die "No terminal to ask on: $2 (give the answer as $var=…)"
     ask "$2" "''${3:-}"
   }
@@ -3456,6 +3512,7 @@
       [yY]*) info "$2 yes"; return 0 ;;
       [nN]*) info "$2 no"; return 1 ;;
     esac
+    if [[ -n $BUILD_PUBLISH && $# -ge 3 ]]; then [[ $3 == y ]]; return; fi
     prompt_has_tty || die "No terminal to ask on: $2 (give the answer as $var=y or n)"
     confirm "$2" "''${3:-y}"
   }
@@ -3526,10 +3583,23 @@
       if [[ -n $name ]]; then settings+=(PMC_ANSWER_VERSION="$name"); fi
       if [[ -n $name && -n $code ]]; then settings+=(PMC_ANSWER_CODE="$code"); fi
     fi
+    if [[ -n $BUILD_PUBLISH ]]; then
+      # The child's BUILT_FILES isn't visible here. Give it an empty output
+      # folder so even simultaneous writes to builds/ cannot enter the list.
+      mkdir "$WORK/built"
+      settings+=(PMC_OUTPUT="$WORK/built")
+    fi
     run_script "$script" "''${settings[@]}" || die "$(basename "$script") stopped (see above)."
-    mapfile -t BUILT_FILES < <(find "$dir" -maxdepth 1 -type f -newer "$MARKER" ! -name '.*' ! -name '*.tsv' \
-                                 -printf '%T@\t%p\n' | sort -n | cut -f2-)
-    printf '%s\n' "''${BUILT_FILES[@]}" | grep -qiE '\.(apk|aab)$' || die "$(basename "$script") saved no APK or AAB in $dir."
+    if [[ -n $BUILD_PUBLISH ]]; then
+      while IFS= read -r -d "" f; do
+        mv -fT "$f" "$dir/''${f##*/}"
+        BUILT_FILES+=("$dir/''${f##*/}")
+      done < <(find "$WORK/built" -maxdepth 1 -type f ! -name '.*' ! -name '*.tsv' -print0 | sort -z)
+    else
+      mapfile -t BUILT_FILES < <(find "$dir" -maxdepth 1 -type f -newer "$MARKER" ! -name '.*' ! -name '*.tsv' \
+                                   -printf '%T@\t%p\n' | sort -n | cut -f2-)
+      printf '%s\n' "''${BUILT_FILES[@]}" | grep -qiE '\.(apk|aab)$' || die "$(basename "$script") saved no APK or AAB in $dir."
+    fi
     step "Built by $(basename "$script")"
     for f in "''${BUILT_FILES[@]}"; do info "$f"; done
   }
@@ -3553,9 +3623,14 @@
   # repo_script <release|test>  -> the one that publishes your F-Droid
   # repository, or the test repository, in one of your projects' scripts/
   repo_script() {
-    local f
+    local f base="$APP_ID"
+    # Version-specific test apps also use the publisher of their base id.
+    if [[ $APP_ID =~ ^(.+)\.v[0-9]+_[0-9]+_[0-9]+$ ]]; then base="''${BASH_REMATCH[1]}"; fi
     for f in "$PMC_PROJECTS_ROOT"/*/scripts/publish-apk-"$1" "$PMC_PROJECTS_ROOT"/*/scripts/publish-apk-"$1".sh; do
-      if [[ -f $f ]] && is_repo_script "$f"; then printf '%s\n' "$f"; return 0; fi
+      if [[ ! -f $f ]] || ! is_repo_script "$f"; then continue; fi
+      if [[ $1 == test ]] && ! grep -qxF -e "APP_ID=$APP_ID" -e "APP_ID=$base" "$f"; then continue; fi
+      printf '%s\n' "$f"
+      return 0
     done
     return 0
   }
@@ -3900,7 +3975,7 @@
   node_install() {
     if [[ -d node_modules ]]; then return 0; fi
     caution "The JavaScript packages are not installed (no node_modules)."
-    confirm "Run $1 install?" y || return 0
+    [[ -n $BUILD_PUBLISH ]] || confirm "Run $1 install?" y || return 0
     limited run_tool "$1" install || die "$1 install failed."
   }
 
@@ -4003,6 +4078,7 @@
     dir="$(output_dir)"
     step "Saving files"
     for f in "''${files[@]}"; do
+      if [[ -n $BUILD_PUBLISH && ! $f -nt $MARKER ]]; then continue; fi
       name="$(basename "$f")"
       if [[ -n $version && $name != *"$version"* ]]; then
         base="$name"
@@ -4255,7 +4331,7 @@
     done
     mapfile -t scripts < <(publish_scripts "$KIND")
     if (( ''${#files[@]} )); then settings+=(PMC_ANSWER_FILES="$(printf '%s\n' "''${files[@]}")"); fi
-    if ! in_list "$KIND" "''${BUILT_IN_KINDS[@]}"; then
+    if [[ -z $BUILD_PUBLISH ]] && ! in_list "$KIND" "''${BUILT_IN_KINDS[@]}"; then
       (( ''${#scripts[@]} )) || die "This project has no scripts/publish-$KIND-<variant>: nothing publishes $KIND."
       for f in "''${scripts[@]}"; do
         labels+=("$(printf '%-28s %s' "$(basename "$f")" "$C_DIM$(script_description "$f")$C_RESET")")
@@ -4265,9 +4341,11 @@
       return
     fi
 
-    need git
-    git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$PWD is not a git repository."
-    kind_enter "$KIND"
+    if [[ -z $BUILD_PUBLISH ]]; then
+      need git
+      git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$PWD is not a git repository."
+      kind_enter "$KIND"
+    fi
     if (( ''${#files[@]} == 0 )); then
       if confirm "Build a new release first?" y; then
         kind_build "$KIND" release
@@ -4282,14 +4360,19 @@
     fi
     version="$(version_prefix "$(basename "''${files[0]}")")"
     version="$(grep -oE '[0-9]+(\.[0-9]+)+([-.+][0-9A-Za-z.]+)?$' <<< "$version" || true)"
+    if [[ -n $BUILD_PUBLISH ]]; then version="''${PMC_ANSWER_VERSION:-$version}"; fi
     if [[ -z $version ]]; then version="$(kind_version "$KIND")"; fi
-    version="$(ask "Version to release" "$version")"
-    [[ -n $version ]] || die "A release needs a version."
+    if [[ -z $BUILD_PUBLISH ]]; then
+      version="$(ask "Version to release" "$version")"
+      [[ -n $version ]] || die "A release needs a version."
+    fi
     VERSION_NAME="$version"
 
     step "Where to publish"
-    find_github_repo
+    if [[ $BUILD_PUBLISH != test ]] && in_list "$KIND" "''${BUILT_IN_KINDS[@]}"; then find_github_repo; fi
     if [[ -n $GH_REPO ]]; then
+      [[ -n $version ]] || die "A GitHub release needs a version. Set PMC_ANSWER_VERSION."
+      if [[ -z $APP_LABEL ]]; then APP_LABEL="$(basename "$PWD")"; fi
       ids+=(github)
       labels=("GitHub                   ''${C_DIM}a release on $GH_REPO''${C_RESET}")
       suggest+=(1)
@@ -4300,7 +4383,9 @@
     done
     (( ''${#ids[@]} )) || die "Nowhere to publish from here: no GitHub remote, nor a scripts/publish-$KIND-<variant>."
     TARGETS=()
-    if [[ $dest == github ]]; then
+    if [[ -n $BUILD_PUBLISH ]]; then
+      TARGETS=("''${ids[@]}")
+    elif [[ $dest == github ]]; then
       in_list github "''${ids[@]}" || die "No GitHub remote here to publish to."
       TARGETS=(github)
     elif (( ''${#ids[@]} == 1 )); then
@@ -4310,12 +4395,21 @@
       choose_many "Publish to" "''${suggest[*]}" "''${labels[@]}"
       for n in "''${CHOSEN[@]}"; do TARGETS+=("''${ids[n - 1]}"); done
     fi
-    RELEASE_TAG="v$version"
+    RELEASE_TAG="''${version:+v$version}"
     if in_list github "''${TARGETS[@]}"; then github_step "$version" "''${files[@]}"; fi
     settings=(PMC_ANSWER_VERSION="$version" PMC_ANSWER_TAG="$RELEASE_TAG" PMC_ANSWER_FILES="$(printf '%s\n' "''${files[@]}")")
     for f in "''${TARGETS[@]}"; do
-      if [[ $f == script:* ]]; then run_script "''${f#script:}" "''${settings[@]}" || caution "$(basename "''${f#script:}") stopped (see above)."; fi
+      if [[ $f == script:* ]]; then publish_script "''${f#script:}" "''${settings[@]}"; fi
     done
+  }
+
+  # Interactive publish can continue after a failed script. Automation
+  # needs a failing exit status so it can tell an upload didn't finish.
+  publish_script() {
+    if ! run_script "$@"; then
+      [[ -z $BUILD_PUBLISH ]] || die "Publishing with $(basename "$1") failed."
+      caution "$(basename "$1") stopped (see above)."
+    fi
   }
 
   # ---------------------------------------------------------------- commands
@@ -4534,7 +4628,7 @@
       if (( ''${#pending[@]} )); then
         caution "The new version is in ''${pending[*]}, not committed yet (pmc publish offers to commit and tag it)."
       fi
-    elif [[ $type == test && -n $APP_ID ]]; then
+    elif [[ $type == test && -n $APP_ID && -z $BUILD_PUBLISH ]]; then
       info "Testers:  pmc publish takes it to your test repository  ''${C_DIM}(a test app beside $APP_LABEL's real one)''${C_RESET}"
     fi
   }
@@ -4584,7 +4678,7 @@
     variant="$(build_variant "''${1:-}")" || exit 1
     script="$(find_script build "$KIND" "$variant")"
     if [[ -n $script ]]; then
-      run_script "$script"
+      if [[ -n $BUILD_PUBLISH ]]; then build_by_script "$script"; else run_script "$script"; fi
       return
     fi
     step "Build $variant"
@@ -4599,6 +4693,25 @@
     if [[ -n $BRANCH_NAME ]]; then info "Branch:   $BRANCH_NAME"; fi
     info "Built in: $PWD"
     for f in "''${BUILT_FILES[@]}"; do info "File:     $f"; done
+  }
+
+  # One build, in this process and memory scope. An empty file list would
+  # let ordinary publish build again or offer older files from builds/.
+  cmd_build_publish() {
+    if [[ $# != 1 || ( $1 != test && $1 != release ) ]] || (( ''${#PASS_ARGS[@]} )); then
+      die "Usage: pmc [<kind>] build-publish <test|release> [build options]"
+    fi
+    BUILD_PUBLISH="$1"
+    export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
+    unset PMC_ANSWER_FILES
+    cmd_build "$BUILD_PUBLISH" </dev/null
+    (( ''${#BUILT_FILES[@]} )) || die "No files saved by this build. Project scripts must use output_dir or PMC_OUTPUT."
+    local f
+    for f in "''${BUILT_FILES[@]}"; do
+      [[ $f != *$'\n'* ]] || die "A path with a newline cannot be passed to a publisher."
+    done
+    if [[ $KIND == apk ]]; then apk_publish "" "''${BUILT_FILES[@]}"
+    else kind_publish "" "''${BUILT_FILES[@]}"; fi
   }
 
   cmd_sign() {
@@ -4650,6 +4763,14 @@
     if [[ -n $tag ]] && tag_exists "$tag"; then upto="refs/tags/$tag"; fi
     since="$(last_release_tag "''${tag:-v$VERSION_NAME}")"
     log_notes="$(commit_notes "$since" "$upto")"
+    if [[ -n $BUILD_PUBLISH ]]; then
+      NOTES="$suggestion"
+      if [[ -z $NOTES ]]; then
+        NOTES="$WORK/release-notes.md"
+        printf '%s\n' "''${log_notes:-$title}" > "$NOTES"
+      fi
+      return 0
+    fi
     if [[ -n $log_notes ]]; then
       count="$(grep -c "" <<< "$log_notes")"
       commits_label="The titles of the $count commit$([[ $count == 1 ]] || echo s)"
@@ -4712,6 +4833,23 @@
     # The tag's name and the title. The tag itself is made once the notes are
     # written, so a changelog written for this version is in it.
     step "GitHub release"
+    if [[ -n $BUILD_PUBLISH ]]; then
+      # Let GitHub tag the pushed commit. Never make a local commit, edit
+      # the working tree or replace existing release assets unattended.
+      tag="v$version"
+      title="$APP_LABEL $tag"
+      RELEASE_TAG="$tag"
+      if gh release view "$tag" -R "$GH_REPO" >/dev/null 2>&1; then
+        gh release upload "$tag" "$@" -R "$GH_REPO"
+      else
+        local commit
+        commit="$(git rev-parse HEAD)"
+        release_notes "$tag" "$title" 0
+        gh release create "$tag" "$@" --target "$commit" --title "$title" --notes-file "$NOTES" -R "$GH_REPO"
+      fi
+      ok "Published $tag on GitHub"
+      return 0
+    fi
     tag="$(ask "Tag name" "''${version:+v$version}")"
     [[ -n $tag ]] || die "A tag name is needed."
     RELEASE_TAG="$tag"
@@ -4835,7 +4973,7 @@
     local -a ids=() labels=() suggest=()
     step "Where to publish"
     find_github_repo
-    if [[ -n $GH_REPO ]]; then
+    if [[ -n $GH_REPO && $BUILD_PUBLISH != test ]]; then
       ids+=(github)
       what="a release on $GH_REPO"
       if (( IS_TEST )); then what="a pre-release on $GH_REPO"; fi
@@ -4846,16 +4984,18 @@
       find_own_repo
       if [[ -n $OWN_REPO ]]; then
         conf="$(own_app_conf)"
-        ids+=(own)
         if [[ -n $conf ]]; then
+          if [[ -n $BUILD_PUBLISH && -z $GH_REPO ]]; then die "Your F-Droid repository needs a GitHub release of this build."; fi
+          ids+=(own)
           labels+=("Your F-Droid repository  $C_DIM$OWN_REPO, as $(basename "$conf" .conf)$C_RESET")
           suggest+=("''${#ids[@]}")
-        else
+        elif [[ -z $BUILD_PUBLISH ]]; then
+          ids+=(own)
           labels+=("Your F-Droid repository  $C_DIM$OWN_REPO — $APP_LABEL is not in it yet$C_RESET")
         fi
       fi
     fi
-    if [[ -n $APP_ID ]]; then
+    if [[ -n $APP_ID && $BUILD_PUBLISH != release ]]; then
       find_test_repo
       if [[ -n $TEST_REPO ]]; then
         ids+=(test)
@@ -4863,7 +5003,7 @@
         if (( IS_TEST )); then suggest+=("''${#ids[@]}"); fi
       fi
     fi
-    if (( ! IS_TEST )) && [[ -n $APP_ID && -n $FDROID_SUBMIT && -x $FDROID_SUBMIT ]]; then
+    if (( ! IS_TEST )) && [[ -z $BUILD_PUBLISH && -n $APP_ID && -n $FDROID_SUBMIT && -x $FDROID_SUBMIT ]]; then
       fdroid_lookup
       ids+=(fdroid)
       if fdroid_built_elsewhere; then
@@ -4890,6 +5030,12 @@
       ids+=("script:$s")
       labels+=("$(printf '%-24s %s' "$(basename "$s")" "$C_DIM$(script_description "$s")$C_RESET")")
     done < <(publish_scripts apk)
+    if [[ -n $BUILD_PUBLISH ]]; then
+      (( ''${#ids[@]} )) || die "No configured destination for this $BUILD_PUBLISH build of $APP_LABEL."
+      TARGETS=("''${ids[@]}")
+      for n in "''${labels[@]}"; do info "To: $n"; done
+      return 0
+    fi
     (( ''${#ids[@]} )) || die "Nowhere to publish from here: no GitHub remote, F-Droid repository or F-Droid wizard."
     TARGETS=()
     if [[ -n $dest ]]; then
@@ -4954,9 +5100,11 @@
       files+=("$f")
     done
 
-    step "Project"
-    open_project
-    git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$PWD is not a git repository."
+    if [[ -z $BUILD_PUBLISH ]]; then
+      step "Project"
+      open_project
+      git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$PWD is not a git repository."
+    fi
 
     # --- No files given: a new version built now, or files from builds/
     if (( ''${#files[@]} == 0 )); then
@@ -5002,6 +5150,7 @@
           caution "$(basename "$f") — NOT signed"
           problem=1 ;;
       esac
+      if (( problem )) && [[ -n $BUILD_PUBLISH ]]; then die "Check the signing key before publishing $f."; fi
       if (( problem )) && confirm "Sign $(basename "$f") with your release key now?" y; then
         select_key
         out="$(signed_path "$f" "")"
@@ -5020,15 +5169,31 @@
     if [[ -n $first_apk ]]; then
       read_apk_info "$first_apk"
       version="$VERSION_NAME"
+      if [[ -n $BUILD_PUBLISH ]]; then
+        [[ -n $APP_ID ]] || die "Cannot read the app id from $first_apk. Check aapt2."
+        # One batch has one destination, so every APK must belong there.
+        local app="$APP_ID"
+        for f in "''${files[@]}"; do
+          if [[ ''${f,,} != *.apk || $f == "$first_apk" ]]; then continue; fi
+          read_apk_info "$f"
+          if [[ $APP_ID != "$app" || $VERSION_NAME != "$version" ]]; then
+            die "The APKs contain different apps or versions. Select a single app and flavor."
+          fi
+        done
+      fi
     else
+      [[ -z $BUILD_PUBLISH ]] || die "No APK saved by this build."
       # An AAB only: the version comes from its name (…-v1.2.3.aab).
       version="$(basename "''${files[0]}" | sed -n 's/.*[-_]v\{0,1\}\([0-9][0-9A-Za-z.]*[0-9A-Za-z]\).*/\1/p')"
       APP_LABEL="$(basename "''${files[0]}" | sed 's/[-_]v\{0,1\}[0-9].*//; s/\.[^.]*$//')"
     fi
     IS_TEST=0
-    if [[ $APP_ID == *.test || $version == *-test.* ]]; then
+    if [[ $APP_ID == *.test || $APP_ID =~ \.test\.v[0-9]+_[0-9]+_[0-9]+$ || $version == *-test.* ]]; then
       IS_TEST=1
       info "A test build: $APP_LABEL $version''${APP_ID:+ ($APP_ID)}"
+    fi
+    if [[ $BUILD_PUBLISH == test && $IS_TEST == 0 || $BUILD_PUBLISH == release && $IS_TEST == 1 ]]; then
+      die "The APK ($APP_ID $version) does not match the requested $BUILD_PUBLISH build."
     fi
 
     # --- Where to, then each place: GitHub first, the others take its tag
@@ -5045,8 +5210,8 @@
     if in_list fdroid "''${TARGETS[@]}"; then fdroid_step "$version"; fi
     for f in "''${TARGETS[@]}"; do
       if [[ $f != script:* ]]; then continue; fi
-      run_script "''${f#script:}" PMC_ANSWER_VERSION="$version" PMC_ANSWER_TAG="$RELEASE_TAG" \
-        PMC_ANSWER_FILES="$(printf '%s\n' "''${files[@]}")" || caution "$(basename "''${f#script:}") stopped (see above)."
+      publish_script "''${f#script:}" PMC_ANSWER_VERSION="$version" PMC_ANSWER_TAG="$RELEASE_TAG" \
+        PMC_ANSWER_FILES="$(printf '%s\n' "''${files[@]}")"
     done
   }
 
@@ -5773,7 +5938,7 @@
   # `pmc build release -h`, `pmc publish fdroid status -h`. A kind named
   # first is not part of it (`pmc cmake build -h` is `pmc build -h`).
   if help_wanted "$@"; then
-    if [[ -n $(kind_name "''${1:-}") ]]; then shift; fi
+    if [[ -n $(kind_name "''${1:-}") || ''${2:-} == build-publish ]]; then shift; fi
     help_output "$@"
     exit 0
   fi
@@ -5874,7 +6039,7 @@
   # before them (`pmc -k key fdroid`); those options are pmc's and do not
   # apply to them.
   case "$command" in
-    run | build | sign | publish | forget | scripts) : ;;
+    run | build | build-publish | sign | publish | forget | scripts) : ;;
     fdroid) cmd_fdroid "$@" ;;
     limited) die "pmc limited takes its options after it: pmc limited --memory 12G <command>" ;;
     version) printf 'pmc %s\n' "$PMC_VERSION"; exit 0 ;;
@@ -5915,6 +6080,7 @@
   case "$command" in
     run) cmd_run "$@" ;;
     build) if [[ -n $MACHINE ]]; then remote_build "''${1:-}"; else cmd_build "''${1:-}"; fi ;;
+    build-publish) cmd_build_publish "$@" ;;
     sign) cmd_sign "$@" ;;
     publish) cmd_publish "$@" ;;
     forget) cmd_forget ;;

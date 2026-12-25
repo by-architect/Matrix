@@ -653,6 +653,17 @@ pm shell
 
 The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. Use `pmc build debug` to build or `pmc run debug` to build, install and start the app. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
 
+**Build and publish in one command** from the project branch. On the host you can add the usual `--memory <size>` option.
+
+```sh
+pmc apk build-publish test
+pmc build-publish release
+```
+
+`test` uses the next available Android test number. It sends APKs to the matching test repository and runs the project's `publish-<kind>-test*` scripts. It skips GitHub. `release` uses the current version and runs the project's publishers except test and debug scripts. For built-in kinds with a GitHub remote it publishes to GitHub first, then to your own F-Droid repository if the app is configured there. Push the commit before a GitHub release. Use `pmc publish fdroid` separately for the interactive F-Droid wizard.
+
+The command runs without questions. Supply any missing choices with build options or `PMC_ANSWER_*` settings. Project build scripts must save their files through `output_dir` or `PMC_OUTPUT`. Publishers receive only this run's files in `PMC_ANSWER_FILES`, one path per line, with `PMC_ANSWER_UPLOAD=y`. A failed build, missing answer, empty output, missing destination or failed upload stops the command.
+
 The host mounts a private socket directory read-only for this project. Its service checks the user and container of the connecting process and its parent, then asks systemd to move the parent into `pmc.slice`. It accepts no command line or process number. Build tools, their output and their children stay inside OpenShell. The host keeps its systemd and Docker sockets private.
 
 With builds on, `pmc` uses the host's memory group when available. Device and system builds require a verified group. If the service is down, local jobs can still run inside the container. The host sets the budget, and sandbox commands cannot change it with `--memory`. The build group has separate CPU and process counts with the same ceilings as the project container.
