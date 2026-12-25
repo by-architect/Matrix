@@ -22,6 +22,8 @@
 # For device or system builds, set services.project-manager.pmc.enable
 # for the host user and run `pm shell config builds on` in the project
 # on the host. Stop and reopen the shell to use the shared build group.
+# With signing and a test publisher configured, `pmc apk build-publish test`
+# sends only the new build to testers without asking questions.
 #
 # A Matrix host with the assistant room, voice service and OpenShell can
 # run them through one private worker. Keep the model key on the host.
