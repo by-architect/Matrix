@@ -36,6 +36,7 @@ import re
 import shutil
 import sqlite3
 import sys
+import tempfile
 import time
 
 import psycopg2
@@ -76,7 +77,7 @@ REMOTE_MEDIA_SQL = """
     FROM remote_media_cache WHERE media_origin = %s AND media_id = %s
 """
 
-MXC = re.compile(r"^mxc://([^/]+)/(.+)$")
+MXC = re.compile(r"^mxc://([^/]+)/([A-Za-z0-9_-]+)$")
 UNSAFE = re.compile(r"[^A-Za-z0-9._-]+")
 
 
@@ -163,25 +164,45 @@ def save_media(cfg, conn, content, record):
     if not cfg.get("mediaPath"):
         return None, url, upload_name, media_type, media_length
 
-    src = media_store_path(cfg["mediaStore"], server, media_id,
-                           cfg["localServers"], filesystem_id)
-    if not src or not os.path.exists(src):
-        return None, url, upload_name, media_type, media_length
-
     # Grouped by bridge and room so the tree is browsable on its own, and
     # named with the date and event id so it stays unique and sorts.
     day = time.strftime("%Y-%m-%d", time.localtime((record["epoch"] and int(record["epoch"])) or 0))
-    name = safe(upload_name or media_id, media_id)
-    if upload_name and "." not in name:
-        name = f"{name}{guess_extension(media_type)}"
-
+    prefix = f"{day}_{safe(record['event_id'][:12])}_"
     directory = os.path.join(cfg["mediaPath"], safe(record["bridge"]),
                              safe(record["room"] or record["room_id"]))
-    os.makedirs(directory, exist_ok=True)
-    dest = os.path.join(directory, f"{day}_{safe(record['event_id'][:12])}_{name}")
+    name = safe(upload_name, media_id)
+    # Older copies of unnamed uploads used just the media id. Preserve them,
+    # but give new copies an extension so Nextcloud can select a viewer.
+    legacy = not upload_name and os.path.isfile(os.path.join(directory, prefix + media_id))
+    if not upload_name and not legacy:
+        filename = content.get("filename")
+        if isinstance(filename, str):
+            name = safe(filename, media_id)
+    if not legacy and "." not in name:
+        name += guess_extension(media_type)
+    dest = os.path.join(directory, prefix + name)
+    root = os.path.realpath(cfg["mediaPath"])
+    if os.path.commonpath([root, os.path.realpath(dest)]) != root:
+        raise ValueError("attachment outside the media folder")
 
-    if not os.path.exists(dest):
-        shutil.copy2(src, dest)
+    if not os.path.isfile(dest):
+        if not row:
+            return None, url, upload_name, media_type, media_length
+        src = media_store_path(cfg["mediaStore"], server, media_id,
+                               cfg["localServers"], filesystem_id)
+        if not src or not os.path.isfile(src):
+            return None, url, upload_name, media_type, media_length
+
+        # The log and Karakeep can reach this event in either order. Publish
+        # only a complete file and never overwrite the other worker's copy.
+        os.makedirs(directory, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=directory, prefix=".media-") as tmp:
+            shutil.copy2(src, tmp.name)
+            try:
+                os.link(tmp.name, dest)
+            except FileExistsError:
+                if not os.path.isfile(dest):
+                    raise
     return dest, url, upload_name, media_type, media_length
 
 
@@ -307,7 +328,7 @@ def build_record(row, sources, cfg, conn):
 # --------------------------------------------------------------------------- loop
 
 
-def room_sources(conn, patterns):
+def room_sources(conn, patterns, room_id=None):
     """Map room id to the source names that have posted in it.
 
     Recomputed each pass rather than cached: a room becomes a WhatsApp room
@@ -317,9 +338,14 @@ def room_sources(conn, patterns):
     mapping = {}
     with conn.cursor() as cur:
         for name, pattern in patterns.items():
-            cur.execute(ROOM_SOURCE_SQL, (pattern,))
-            for (room_id,) in cur.fetchall():
-                mapping.setdefault(room_id, set()).add(name)
+            if room_id is None:
+                cur.execute(ROOM_SOURCE_SQL, (pattern,))
+            else:
+                # A single attachment needs only its room, including messages
+                # sent by the owner instead of the bridge.
+                cur.execute(ROOM_SOURCE_SQL + " AND room_id = %s LIMIT 1", (pattern, room_id))
+            for (matched_room,) in cur.fetchall():
+                mapping.setdefault(matched_room, set()).add(name)
     return mapping
 
 

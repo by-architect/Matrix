@@ -2,7 +2,7 @@
 #
 # How it works:
 #   1. Reads new messages straight from Synapse's database, with its own cursor.
-#   2. Bookmarks each link, image and file in Karakeep.
+#   2. With nextcloudUrl, bookmarks private links to the saved attachments.
 #   3. Tags each bookmark "room: <room name>" (fileInto can pick lists instead).
 #   4. Optional, once: tags what the old per-room lists hold (migrateLists).
 #
@@ -13,6 +13,7 @@
 let
   cfg = config.services.synapse;
   links = cfg.karakeepLinks;
+  useNextcloud = links.nextcloudUrl != null;
   # Its own cursor, apart from message-log's: they read the same table, but
   # one falling behind or being reset should not move the other.
   statePath = "${cfg.dataPath}/karakeep-links";
@@ -26,6 +27,8 @@ let
     mkdir -p $out
     cp ${import ./karakeep-links-script.nix { inherit pkgs; }} $out/collector.py
     cp ${import ../karakeep/karakeep-client-lib.nix { inherit pkgs; }} $out/karakeep_client.py
+    cp ${import ./message-log-script.nix { inherit pkgs; }} $out/message_log.py
+    cp ${./nextcloud_media.py} $out/nextcloud_media.py
   '';
 
   linksConfig = pkgs.writeText "karakeep-links.json" (builtins.toJSON {
@@ -40,13 +43,16 @@ let
     intervalSeconds = links.intervalSeconds;
     batchSize = links.batchSize;
     httpTimeout = links.httpTimeout;
+    nextcloudUrl = links.nextcloudUrl;
+    mediaPath = cfg.logMediaPath;
+    sources = lib.filterAttrs (name: _: builtins.elem name cfg.logSources) cfg.logSourcePatterns;
     mediaStore = "${cfg.dataPath}/media_store";
     # Which mxc origins are this server's own, and so live under
     # local_content rather than remote_content.
     localServers = [ cfg.serverName ];
     # Read from the database rather than by a bot in the rooms: it sees every
     # room without an invite, and nothing is lost while it is off.
-    # The port is opened by message-log.nix, only while logEnabled is on.
+    # The message log publishes this port on loopback.
     database = {
       host = "127.0.0.1";
       port = cfg.logDatabasePort;
@@ -57,9 +63,22 @@ let
   });
 in
 {
-  imports = [ ./. ../karakeep ];   # what it plugs into
+  imports = [ ./message-log.nix ../karakeep ];
 
   options.services.synapse.karakeepLinks = {
+    nextcloudUrl = lib.mkOption {
+      type = lib.types.nullOr (lib.types.strMatching "https?://[^/@?#[:space:]]+/?");
+      default = null;
+      example = "https://cloud.example.invalid";
+      description = ''
+        Save private Nextcloud links to room attachments.
+
+        Set this to the browser address of the local Nextcloud container.
+        Its Files must include logMediaPath, and the Synapse user needs
+        Docker access to index each file. Null keeps direct Karakeep uploads.
+      '';
+    };
+
     karakeepUrl = lib.mkOption {
       type = lib.types.str;
       default = "http://127.0.0.1:${toString config.services.karakeep.port}";
@@ -200,6 +219,10 @@ in
     (lib.mkIf (links.apiKey != "") {
     assertions = [
       {
+        assertion = useNextcloud -> cfg.logMediaPath != null && cfg.logMediaPath != "";
+        message = "Set services.synapse.logMediaPath inside Nextcloud Files to link room attachments.";
+      }
+      {
         assertion = links.migrateLists -> links.listPrefix != "";
         message = ''
           services.synapse.karakeepLinks.migrateLists needs a
@@ -216,9 +239,13 @@ in
     systemd.services."matrix-server-synapse-karakeep-links" = {
       description = "Collect Matrix links and attachments into Karakeep";
       wantedBy = [ "multi-user.target" ];
+      path = lib.optional useNextcloud pkgs.docker;
       after = [
         "docker-matrix-server-synapse-postgres.service"
         "docker-matrix-server-karakeep.service"
+      ] ++ lib.optionals useNextcloud [
+        "matrix-server-synapse-message-log.service"
+        "docker-matrix-server-nextcloud.service"
       ];
 
       serviceConfig = {

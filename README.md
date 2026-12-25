@@ -130,6 +130,12 @@ If `~/Matrix` still contains a previous repository with unrelated history, keep 
 <details>
 <summary><h3>karakeep</h3></summary>
 
+On `mjolnir`, the [room collector](modules/server/synapse/karakeep-links.nix) bookmarks **private Nextcloud links** for new pictures, videos, audio and documents in selected Matrix rooms. Open the bookmark while signed in to Nextcloud with access to the file. Karakeep gets the filename, caption and room tag. Web links in the message still get their own bookmarks.
+
+The collector reuses the copy under `Pictures/Unconfigured/synapse`. For selected rooms outside the logged bridges it saves the file under `matrix/` there. It indexes just that file and retries if the file or Nextcloud is unavailable. It never creates a public share or uploads the attachment to Karakeep. Encrypted attachments and existing bookmarks stay untouched.
+
+Set `services.synapse.karakeepLinks.nextcloudUrl` to the local Nextcloud address to use this on another host. The archive must be visible in one Nextcloud account's Files. With the setting left at `null`, the original Karakeep upload behavior remains available.
+
 </details>
 
 <details>
@@ -681,21 +687,24 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 <details>
 <summary><h3>social</h3></summary>
 
-On `mjolnir`, [the reply tracker](modules/server/social) checks for new activity every five minutes. It creates **social** in Nextcloud Tasks on the first check if needed. It starts with new activity and resumes where it stopped after a restart.
+On `mjolnir`, [Social](modules/server/social) creates the **social** list in Nextcloud Tasks if needed. It keeps a connection open to Synapse and writes a task as soon as Postmoogle delivers new mail to Matrix. The first start after upgrading skips earlier mail. Later restarts catch up from the last saved position.
 
-Each task links to one conversation. Replying marks it done. A later message from someone else reopens the same task and keeps your edits. Your own new posts never start tasks. The tracker never sends replies.
+Social has no timer. The [existing GitHub and GitLab watcher](modules/server/synapse/github.nix) signals each project check over a private local socket. Social also checks private and unlisted projects at startup and when the watcher finishes a round. Project updates depend on when the watcher checks them. Mail and task writes continue independently.
+
+Each conversation gets one linked task. A later message from someone else reopens it and keeps your edits. Your own new posts never start tasks. Social never sends replies.
 
 | Source | What starts or reopens a task | What finishes it |
 | --- | --- | --- |
 | Mail | Incoming mail in a selected Postmoogle room | Postmoogle confirms it sent your Matrix thread reply, including replies through `matrix synapse reply` |
 | GitHub | An issue, pull request, comment or review comment in a repository under `githubOwners` | Your comment or review message on the same issue or pull request |
 | GitLab | An issue, merge request or comment in a personal or group project where you are a member | Your comment on that issue or merge request |
+| Failed builds | A failed GitLab pipeline or GitHub Actions run, including failures on followed merge or pull requests | Mark the task done in Nextcloud after handling the failure |
 
 Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix). Use an exact account alias or the part before `@` if it identifies a single address. The tracker ignores mail from your configured addresses. Queued sends and replies made outside Matrix leave the task open.
 
-The GitHub and GitLab checks use your signed-in account numbers to recognize you. They cover repositories those accounts can read, independently of the Matrix news watch list. An empty `githubOwners` list selects the GitHub account's own repositories.
+The GitHub and GitLab checks use your signed-in account numbers to recognize you. An empty `githubOwners` list selects the GitHub account's own repositories. Social checks builds where the accounts can read them and accepts failures reported directly by the watcher. Repeated reports of the same pipeline or run create just one task. Successful and canceled builds create none.
 
-The [host setup](matrix/system/social) refreshes a private file from the vault and keeps it for restarts. The worker gets that file and the existing Matrix session. It saves progress in `/var/lib/matrix-social`. Check the schedule with `systemctl list-timers matrix-server-social.timer` and errors with `journalctl -u matrix-social-accounts -u matrix-server-social`.
+The [host setup](matrix/system/social) refreshes a private account file from the vault. Social reloads changed accounts and Matrix sessions and saves progress in `/var/lib/matrix-social`. Check the worker with `systemctl status matrix-server-social.service` and errors with `journalctl -u matrix-social-accounts -u matrix-server-social -u matrix-server-synapse-github`.
 
 </details>
 

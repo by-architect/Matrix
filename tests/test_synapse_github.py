@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+import socket
 import subprocess
 import sys
 import tempfile
@@ -114,6 +115,64 @@ class IssueComments(unittest.IsolatedAsyncioTestCase):
         raw = json.dumps([comment(3, pull=True), comment(2), comment(1, bot=True)])
         items = bridge.comment_items(raw, "comments")
         self.assertEqual([item["pull"] for item in items], [True, False])
+
+    async def test_failed_gitlab_pipeline_reaches_social_before_matrix_post(self):
+        link = dict(site="gitlab", host="gitlab.invalid", path="team/app", key="gitlab:team/app",
+                    user=self.link["user"], mergeRequests=False, pipelines=False, issues=False,
+                    comments=False, branchPipelines="main")
+        self.state.save_link(link["key"], primed=1, primed_at=1)
+        pipeline = dict(id=55, status="failed", ref="main", project_id=4,
+                        web_url="https://gitlab.invalid/team/app/-/pipelines/55",
+                        updated_at="2026-01-01T00:00:01Z")
+        self.room.gitlab = SimpleNamespace(get=AsyncMock(side_effect=[
+            [pipeline, dict(pipeline, id=56, status="canceled"), dict(pipeline, id=57, status="success")],
+            [{"name": "build"}],
+        ]))
+        self.post.side_effect = ConnectionError
+        with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            path = str(Path(folder) / "events")
+            sock.bind(path)
+            sock.settimeout(1)
+            with patch.dict(os.environ, SOCIAL_SOCKET=path), self.assertRaises(ConnectionError):
+                await self.room.poll(link)
+            self.assertEqual(json.loads(sock.recv(4096)), dict(site="gitlab", host="gitlab.invalid",
+                project="team/app", pipeline=55, ref="main", url=pipeline["web_url"]))
+            self.assertEqual(json.loads(sock.recv(4096)), dict(site="gitlab", host="gitlab.invalid",
+                project="team/app"))
+
+    async def test_failed_github_jobs_share_one_run_and_cancelled_jobs_are_ignored(self):
+        link = dict(self.links["follow:example/app#42"], thread="pull")
+        self.state.save_link(link["key"], primed=1, primed_at=1)
+        job = dict(status="completed", conclusion="failure", name="tests",
+                   details_url="https://github.com/Example/App/actions/runs/123/job/1")
+        self.room.github_json = AsyncMock(side_effect=[
+            {"pull_request": {"url": "test"}, "state": "open", "title": "My change"},
+            {"head": {"sha": "abc"}, "state": "open"}, [],
+            {"check_runs": [job, dict(job, name="checks"),
+                            dict(job, conclusion="cancelled", details_url="/actions/runs/456")]},
+            {"statuses": []},
+        ])
+        with patch.object(bridge, "notify_social") as notify:
+            await self.room.poll(link)
+        self.assertEqual([call.kwargs.get("run") for call in notify.call_args_list], ["123", None])
+
+    async def test_no_news_still_signals_project_check_and_socket_failure_is_harmless(self):
+        self.github.get.return_value = (304, None, "")
+        with patch.object(bridge, "notify_social") as notify:
+            self.assertEqual(await self.room.poll(self.link), 0)
+        notify.assert_called_once_with(site="github", host="github.com", project="example/app")
+        with patch.dict(os.environ, SOCIAL_SOCKET="/nonexistent/checks.sock"), self.assertLogs("github"):
+            self.assertEqual(await self.room.poll(self.link), 0)
+
+    async def test_one_account_refresh_after_all_watches(self):
+        links = self.cfg["links"]
+        self.room.poll = AsyncMock(return_value=0)
+        with patch.object(bridge, "notify_social") as notify, \
+                patch.object(bridge.asyncio, "sleep", AsyncMock(side_effect=[None] * len(links) + [StopAsyncIteration])):
+            with self.assertRaises(StopAsyncIteration):
+                await self.room.run_forever()
+        notify.assert_called_once_with(site="all")
+        self.assertEqual([call.args[0] for call in self.room.poll.await_args_list], links)
 
     async def test_after_start_only_new_replies_are_posted(self):
         self.state.save_link(self.link["key"], primed=1, primed_at=1)

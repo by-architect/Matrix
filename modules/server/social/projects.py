@@ -1,6 +1,8 @@
-"""Read issue and review conversations, independently of Matrix news filters."""
+"""Read conversations and failed builds, independently of Matrix news filters."""
 
+import asyncio
 from datetime import datetime, timezone
+from functools import partial
 import re
 import time
 
@@ -43,24 +45,68 @@ def record(state, thread, me, author, created, since, comment=0):
     state.record(key, int(when * 1_000_000), comment, mine, title, url)
 
 
-async def scan(state, service, repositories, fetch):
-    failure = None
-    async for project in repositories:
-        # Overlap the previous poll for second-resolution timestamps and
-        # changes during pagination. An inaccessible project keeps its cursor.
-        key = f"{service}/{project['id']}"
+def failed_run(state, name, run, workflow=""):
+    # A failed build is a task to dismiss once, even if the news bridge
+    # and the authenticated API both report it, or several jobs failed.
+    title = f"GitHub · {name} · Failed build #{run}"
+    if workflow:
+        title += f" · {workflow}"
+    state.record(f"github/run/{run}", 1, 0, False, title, f"https://github.com/{name}/actions/runs/{run}")
+
+
+def failed_pipeline(state, host, name, pipeline, ref, url):
+    if not url.startswith(f"https://{host}/"):
+        url = f"https://{host}/{name}/-/pipelines/{pipeline}"
+    title = f"GitLab · {name} · Failed pipeline #{pipeline}"
+    if ref:
+        title += f" · {ref}"
+    state.record(f"gitlab/{host}/pipeline/{pipeline}", 1, 0, False, title, url)
+
+
+async def check_project(state, service, project, conversations, builds):
+    # A long issue history must not delay a failed pipeline or vice versa.
+    async def read(source, fetch, start):
+        key = f"{source}/{project['id']}"
         now = int(time.time())
-        since = max(state.start, int(state.cursor(key) or state.start) - 120)
+        # Overlap for second-resolution timestamps and changes during pagination.
+        since = max(start, int(state.cursor(key) or start) - 120)
         try:
             await fetch(project, since)
         except aiohttp.ClientResponseError as error:
-            headers = error.headers or {}
-            if (error.status in (401, 429) or "Retry-After" in headers
-                    or headers.get("X-RateLimit-Remaining") == "0"):
+            if fetch is builds and error.status in (403, 404) and not limited(error):
+                return  # Builds disabled or the token cannot read them.
+            raise
+        state.save(key, now)
+
+    results = await asyncio.gather(read(service, conversations, state.start),
+                                   read(service + "/builds", builds, state.live_start_ms // 1000),
+                                   return_exceptions=True)
+    for result in results:
+        if isinstance(result, Exception):
+            raise result
+
+
+def limited(error):
+    headers = error.headers or {}
+    return (error.status in (401, 429) or "Retry-After" in headers
+            or headers.get("X-RateLimit-Remaining") == "0")
+
+
+async def scan(state, service, repositories, conversations, builds, checks, checked):
+    failure = None
+    async for project in repositories:
+        check = partial(check_project, state, service, project, conversations, builds)
+        if checks is not None:
+            name = project["full_name" if service == "github" else "path_with_namespace"]
+            checks[name.casefold()] = check
+            if name.casefold() in checked:
+                continue
+        try:
+            await check()
+        except aiohttp.ClientResponseError as error:
+            if limited(error):
                 raise
             failure = error
-        else:
-            state.save(key, now)
     if failure:
         raise failure
 
@@ -118,12 +164,40 @@ async def github_project(api, state, me, repo, since):
                     record(state, thread, me, review.get("user"), review.get("submitted_at"), since, review["id"])
 
 
-async def github(api, state, owners):
+async def github_builds(api, state, repo, since):
+    if repo.get("archived"):
+        return
+    name = repo["full_name"]
+    # GitHub lists runs by creation time, but failures happen at completion.
+    # Keep looking back through the oldest unfinished run, even after a
+    # restart or when newer runs have pushed it off the first page.
+    key = f"github/unfinished/{repo['id']}"
+    cutoff = min(since, int(state.cursor(key) or since))
+    oldest = None
+    page = 1
+    while True:
+        data = await api.get(f"/repos/{name}/actions/runs", page=page, per_page=100)
+        runs = data["workflow_runs"]
+        for run in runs:
+            if run.get("conclusion") is None:
+                created = int(timestamp(run["created_at"]))
+                oldest = created if oldest is None else min(oldest, created)
+            elif (run["conclusion"] in ("failure", "timed_out", "startup_failure")
+                  and timestamp(run["updated_at"]) >= since):
+                failed_run(state, name, run["id"], run.get("name"))
+        if len(runs) < 100 or timestamp(runs[-1]["created_at"]) < cutoff:
+            break
+        page += 1
+    state.save(key, oldest or "")
+
+
+async def github(api, state, owners, checks=None, checked=()):
     user = await api.get("/user")
     if not user.get("id"):
         raise ValueError("No GitHub identity")
     repos = github_repos(api, user["login"], owners)
-    await scan(state, "github", repos, lambda repo, since: github_project(api, state, user["id"], repo, since))
+    await scan(state, "github", repos, partial(github_project, api, state, user["id"]),
+               partial(github_builds, api, state), checks, checked)
 
 
 async def gitlab_project(api, state, host, me, project, since):
@@ -146,10 +220,20 @@ async def gitlab_project(api, state, host, me, project, since):
                     record(state, thread, me, note.get("author"), note["created_at"], since, note["id"])
 
 
-async def gitlab(api, state, host):
+async def gitlab_builds(api, state, host, project, since):
+    if project.get("builds_access_level") == "disabled" or project.get("jobs_enabled") is False:
+        return
+    path = f"/projects/{project['id']}/pipelines"
+    async for pipeline in pages(api, path, status="failed", updated_after=iso(since)):
+        if pipeline.get("status") == "failed" and timestamp(pipeline["updated_at"]) >= since:
+            failed_pipeline(state, host, project["path_with_namespace"], pipeline["id"],
+                            pipeline.get("ref"), pipeline.get("web_url") or "")
+
+
+async def gitlab(api, state, host, checks=None, checked=()):
     me = (await api.get("/user"))["id"]
     if not me:
         raise ValueError("No GitLab identity")
     repos = pages(api, "/projects", membership="true")
-    await scan(state, f"gitlab/{host}", repos,
-               lambda project, since: gitlab_project(api, state, host, me, project, since))
+    await scan(state, f"gitlab/{host}", repos, partial(gitlab_project, api, state, host, me),
+               partial(gitlab_builds, api, state, host), checks, checked)

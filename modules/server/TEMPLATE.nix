@@ -40,14 +40,25 @@
 #   services.planner.projectsFolder = "Projects";
 #   services.planner.linkRooms = config.services.synapse.karakeepLinks.rooms;
 #
-# On a Matrix host with Postmoogle and the chat tools, track new mail,
-# GitHub and GitLab conversations in Nextcloud Tasks. A confirmed reply
-# finishes the task. A follow-up reopens it.
+# With Synapse message logging and Karakeep configured, link attachments
+# in a selected room to the archive in Nextcloud Files. Captions become notes.
+#   imports = [ ../../modules/server/synapse/karakeep-links.nix ];
+#   services.synapse.logMediaPath = "/home/riley/Storage/Pictures/Chat";
+#   services.synapse.karakeepLinks.rooms = [ "!photos:example.invalid" ];
+#   services.synapse.karakeepLinks.nextcloudUrl = "https://cloud.example.invalid";
+#
+# On a Matrix host with Postmoogle and the chat tools, create a task as
+# new mail reaches Matrix. The existing GitHub and GitLab watcher signals
+# project checks and failed builds. Social has no separate schedule.
 #   imports = [ ../../matrix/system/social ];
 #   services.social.mailboxes = [ "work" ];
 # The Matrix import supplies the private accounts file from the vault.
 # For a standalone host, import ../../modules/server/social and set
 # services.social.accountsFile and services.social.matrixSessionFile.
+# Import ../../modules/server/synapse/github.nix for project notifications.
+# Without the watcher, Social checks projects at startup. A local root
+# process can request another check by sending {"site":"all"} as a Unix
+# datagram to /run/matrix-social-checks.sock.
 #
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing server app.
@@ -532,9 +543,8 @@ in
 # services.simplelogin.users = { };                       # The accounts, by address (its mailbox, also its login), each with its…
 #
 # ---- modules/server/social ---------------------------------------------
-# Keep a Nextcloud task for each conversation awaiting a reply
+# Track conversations and failed builds in Nextcloud Tasks
 # services.social.accountsFile = …;                       # Private JSON file with Nextcloud, GitHub, GitLab and Matrix settings
-# services.social.intervalSeconds = 300;                  # Seconds to wait between checks
 # services.social.listName = "social";                    # Nextcloud task list to create or reuse
 # services.social.mailboxes = [ ];                        # Postmoogle mailboxes to follow by alias or unique address local part
 # services.social.matrixSessionFile = "/var/lib/matrix-agent-tools/matrix-session.json";  # Existing Matrix session file for reading the selected rooms
@@ -705,6 +715,7 @@ in
 # services.synapse.karakeepLinks.karakeepUrl = "http://127.0.0.1:${karakeep.port}";  # Base URL of the Karakeep instance to file into
 # services.synapse.karakeepLinks.listPrefix = "room: ";   # Put before the room's name to make its list name
 # services.synapse.karakeepLinks.migrateLists = false;    # Tag the bookmarks in the old per-room lists, once
+# services.synapse.karakeepLinks.nextcloudUrl = null;     # Save private Nextcloud links to room attachments
 # services.synapse.karakeepLinks.rooms = [ ];             # Rooms to collect from; empty means every room
 # services.synapse.karakeepLinks.tagPrefix = "room: ";    # Put before the room's name to make its tag
 #

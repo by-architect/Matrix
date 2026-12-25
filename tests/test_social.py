@@ -1,9 +1,11 @@
 """Offline checks for the reply tracker, using fictional users and real calendar data."""
 
-from contextlib import asynccontextmanager
+import asyncio
+from contextlib import asynccontextmanager, suppress
 import json
 import os
 from pathlib import Path
+import socket
 import sqlite3
 import subprocess
 import sys
@@ -58,6 +60,7 @@ class Cloud:
         self.folder = "/remote.php/dav/calendars/owner/social/"
         self.made = 0
         self.items = {}
+        self.writes = asyncio.Queue()
         self.conflict = False
         self.client = dav.Nextcloud(None, "https://cloud.invalid", "owner", "unused")
         self.client.request = self.request
@@ -81,6 +84,7 @@ class Cloud:
                 self.conflict = False
                 raise dav.NextcloudError("private details", 412)
             self.items[href] = ('"version"', body)
+            self.writes.put_nowait(body)
             return 201, {}, ""
         entry = ""
         if method == "PROPFIND" and self.made:
@@ -118,7 +122,18 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
     async def flush(self):
         self.assertEqual(await social.flush(self.cloud.client, "social", self.state), 0)
 
-    async def test_worker_startup_and_one_source_unavailable(self):
+    @asynccontextmanager
+    async def running(self, job):
+        task = asyncio.create_task(job)
+        try:
+            async with asyncio.timeout(3):
+                yield
+        finally:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+
+    async def test_worker_writes_while_sources_are_waiting_and_on_project_check(self):
         accounts = dict(nextcloud=dict(base_url="https://cloud.invalid", user="owner", password="unused"),
                         github=dict(token="unused-gh", owners=[]),
                         gitlab=dict(host="gitlab.invalid", token="unused-gl"), matrix=MATRIX)
@@ -126,8 +141,16 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         (self.folder / "session").write_text(json.dumps(dict(token="unused-session")))
         self.enterContext(patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(self.folder),
                                      STATE_DIRECTORY=str(self.folder), SOCIAL_LIST="social",
-                                     SOCIAL_MAILBOXES='["desk"]'))
+                                     SOCIAL_MAILBOXES='["desk"]', LISTEN_PID=str(os.getpid()), LISTEN_FDS="1"))
+        reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.enterContext(writer)
+        self.enterContext(patch.object(social, "socket", SimpleNamespace(socket=Mock(return_value=reader))))
         source_calls = []
+        syncs = asyncio.Queue()
+        replies = asyncio.Queue()
+        github_started = asyncio.Event()
+        allow_github = asyncio.Event()
+        issues = []
 
         @asynccontextmanager
         async def get(url, *, headers, allow_redirects, **kwargs):
@@ -138,17 +161,28 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                 if url.endswith("/user"):
                     data = ME
                 elif url.endswith("/user/repos"):
+                    github_started.set()
+                    await allow_github.wait()
                     data = [dict(id=4, full_name="owner/test", owner=ME)]
+                elif url.endswith("/actions/runs"):
+                    data = {"workflow_runs": []}
                 else:
                     self.assertTrue(url.endswith("/repos/owner/test/issues"))
-                    data = [dict(number=1, title="First", user=OTHER, comments=0, created_at=projects.iso(NOW + 1))]
+                    data = list(issues)
             elif url.startswith("https://gitlab.invalid/api/v4/"):
                 self.assertEqual(headers, {"PRIVATE-TOKEN": "unused-gl"})
                 raise ConnectionError("private details")
             else:
                 self.assertTrue(url.startswith("https://matrix.invalid/_matrix/client/v3/"))
                 self.assertEqual(headers, {"Authorization": "Bearer unused-session"})
-                data = {"user_id": MATRIX["me"]} if url.endswith("/whoami") else {"next_batch": "t"}
+                if url.endswith("/whoami"):
+                    data = {"user_id": MATRIX["me"]}
+                elif url.endswith("/state/m.room.name"):
+                    data = {"name": BOX}
+                else:
+                    self.assertTrue(url.endswith("/sync"))
+                    syncs.put_nowait(dict(kwargs["params"]))
+                    data = await replies.get()
             yield SimpleNamespace(status=200, json=AsyncMock(return_value=data))
 
         @asynccontextmanager
@@ -157,13 +191,46 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
 
         self.enterContext(patch.object(social.aiohttp, "ClientSession", connection))
         self.enterContext(patch.object(social, "Nextcloud", return_value=self.cloud.client))
-        with self.assertLogs("social") as logs:
-            self.assertEqual(await social.main(), 1)
-        self.assertEqual(len(source_calls), 6)
+        with self.assertLogs("social", level="WARNING") as logs:
+            async with self.running(social.main()):
+                await github_started.wait()
+                self.assertNotIn("since", await syncs.get())
+                replies.put_nowait({"next_batch": "t", "rooms": {"join": {ROOM: {"timeline": {
+                    "events": [message("$old", -1), message("$new", 1)]}}}}})
+                self.assertIn("$new", await self.cloud.writes.get())
+                self.assertEqual(self.cloud.todo().value("URL"), "https://matrix.to/#/!mail:test/$new")
+                params = await syncs.get()
+                self.assertEqual(params["since"], "t")
+                self.assertGreater(int(params["timeout"]), 0)
+                # An idle /sync response must not start another project scan.
+                replies.put_nowait({"next_batch": "u"})
+                self.assertEqual((await syncs.get())["since"], "u")
+                allow_github.set()
+                while not any(url.endswith("/actions/runs") for url in source_calls):
+                    await asyncio.sleep(0)
+                issues.append(dict(number=1, title="First", user=OTHER, comments=0, created_at=projects.iso(NOW+1)))
+                writer.send(json.dumps(dict(site="github", host="github.com", project="owner/test")).encode())
+                self.assertIn("https://github.com/owner/test/issues/1", await self.cloud.writes.get())
+                self.assertEqual(len(self.cloud.items), 2)
+                self.assertEqual(sum(url.endswith("/user/repos") for url in source_calls), 1)
+                self.assertEqual(sum(url.endswith("/whoami") for url in source_calls), 1)
         self.assertEqual(len(logs.output), 1)
         self.assertIn("GitLab", str(logs.output))
         self.assertNotIn("private details", str(logs.output))
-        self.assertEqual(self.cloud.todo().value("URL"), "https://github.com/owner/test/issues/1")
+
+    async def test_newer_reply_during_write_is_not_lost(self):
+        self.state.record("mail", 1, 0, False, "Question", "https://example.invalid")
+        put = self.cloud.client.put_object
+
+        async def answer(*args, **kwargs):
+            self.state.record("mail", 2, 1, True, "", "")
+            return await put(*args, **kwargs)
+
+        self.cloud.client.put_object = answer
+        async with self.running(social.write_tasks(self.cloud.client, "social", self.state)):
+            self.assertIn("NEEDS-ACTION", await self.cloud.writes.get())
+            self.assertIn("COMPLETED", await self.cloud.writes.get())
+            self.assertFalse(self.state.pending())
 
     async def test_answer_in_same_batch_and_own_only_activity(self):
         self.state.record("reply", 1, 0, False, "Question", "https://example.invalid/1")
@@ -221,11 +288,25 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await social.destination(nc, "social"), "/social-tasks/")
         nc.make_calendar.assert_awaited_once_with("social", ("VTODO",), slug="social-tasks")
 
+    async def read_batch(self, get):
+        received = False
+
+        async def one_batch(path, **params):
+            nonlocal received
+            if path == "/sync":
+                if received:
+                    raise StopAsyncIteration
+                received = True
+            return await get(path, **params)
+
+        with self.assertRaises(StopAsyncIteration):
+            await mail.watch(SimpleNamespace(get=one_batch), self.state, MATRIX, ["desk"])
+
     async def test_postmoogle_delivery_and_follow_up(self):
         incoming = message("$first", 1)
         sent = message("$receipt", 2, root="$first", author=BOX, notice=True)
         follow = message("$next", 3, root="$first")
-        events, room, sender = [incoming], BOX, "@other:test"
+        events, room, sender = [message("$prior", -1)], BOX, "@other:test"
 
         async def get(path, **params):
             if path == "/account/whoami":
@@ -240,12 +321,13 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                         content={"m.relates_to": {"rel_type": "m.thread", "event_id": "$first"}})
 
         async def sync():
-            await mail.sync(SimpleNamespace(get=get), self.state, MATRIX, ["desk"])
+            await self.read_batch(get)
             await self.flush()
 
-        await sync()  # First connection is a baseline.
+        await sync()
         self.assertFalse(self.cloud.items)
         room = "other@example.invalid"
+        events = [incoming]
         await sync()
         self.assertFalse(self.cloud.items)
         room = BOX
@@ -268,6 +350,20 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         await sync()
         self.assertEqual(self.cloud.todo().value("STATUS"), "NEEDS-ACTION")
 
+    async def test_envelope_recipient_identifies_mail_even_if_room_was_renamed(self):
+        delivery = message("$selected", 1)
+        delivery["content"][mail.FIELD + "rcptTo"] = BOX.upper()
+        other = message("$other", 1)
+        other["content"][mail.FIELD + "rcptTo"] = "other@example.invalid"
+        get = AsyncMock(side_effect=[
+            {"user_id": MATRIX["me"]},
+            {"next_batch": "t", "rooms": {"join": {ROOM: {"timeline": {"events": [other, delivery]}}}}},
+        ])
+        await self.read_batch(get)
+        self.assertEqual(get.await_count, 2)
+        await self.flush()
+        self.assertIn("$selected", self.cloud.todo().value("URL"))
+
     async def test_mail_catchup_identity_and_ambiguous_alias(self):
         self.assertEqual(mail.selected(MATRIX["mailboxes"], ["work"]), {BOX})
         with self.assertRaises(ValueError):
@@ -275,15 +371,131 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.state.save("matrix", "old")
         chat = SimpleNamespace(get=AsyncMock(return_value={"user_id": "@other:test"}))
         with self.assertRaises(ValueError):
-            await mail.sync(chat, self.state, MATRIX, ["work"])
+            await mail.watch(chat, self.state, MATRIX, ["work"])
         chat.get.side_effect = [
             {"user_id": MATRIX["me"]},
             {"next_batch": "new", "rooms": {"join": {ROOM: {"timeline": {
                 "limited": True, "prev_batch": "gap", "events": []}}}}},
             {"chunk": [message("$missed", 1)], "end": "old"}, {"name": BOX}]
-        await mail.sync(chat, self.state, MATRIX, ["work"])
+        await self.read_batch(chat.get)
         self.assertEqual(self.state.cursor("matrix"), "new")
         self.assertEqual(len(self.state.pending()), 1)
+
+    async def test_upgrade_skips_old_mail_then_catches_up_after_restart(self):
+        self.state.save("matrix", "old-timer")
+        self.state.save("start", NOW - 3600)
+        self.state.record("mail/room/queued", (NOW-1)*1000, 0, False, "Old", "https://matrix.to/#/!room:test/$old")
+        self.db.execute("DELETE FROM cursors WHERE source='live_start_ms'")
+        self.state = social.State(self.db)
+        await self.flush()
+        self.assertFalse(self.cloud.items)
+        timeline = {"events": [message("$before", -1)]}
+        get = AsyncMock(side_effect=[
+            {"user_id": MATRIX["me"]},
+            {"next_batch": "after-upgrade", "rooms": {"join": {ROOM: {"timeline": timeline}}}},
+        ])
+        await self.read_batch(get)
+        self.assertFalse(self.state.pending())
+        with patch("time.time", return_value=NOW + 100):
+            self.state = social.State(self.db)
+        timeline = {"events": [message("$offline", 2)]}
+        get = AsyncMock(side_effect=[
+            {"user_id": MATRIX["me"]},
+            {"next_batch": "caught-up", "rooms": {"join": {ROOM: {"timeline": timeline}}}},
+            {"name": BOX},
+        ])
+        await self.read_batch(get)
+        self.assertEqual(get.await_args_list[1].kwargs["since"], "after-upgrade")
+        self.assertEqual(self.state.cursor("matrix"), "caught-up")
+        self.assertIn("$offline", self.state.pending()[0]["url"])
+
+    async def test_failed_builds_once_from_bridge_and_account_checks(self):
+        reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
+        self.enterContext(reader)
+        self.enterContext(writer)
+        queues = {"github": asyncio.Queue(), "gitlab": asyncio.Queue()}
+        gl = dict(site="gitlab", host="gitlab.invalid", project="team/app", pipeline=34,
+                  ref="topic", url="https://gitlab.invalid/team/app/-/pipelines/34")
+        gh = dict(site="github", host="github.com", project="owner/app", run=12)
+        other = dict(gl, project="external/app", pipeline=35, url="")
+        async with self.running(social.listen(reader, self.state, queues, gl["host"])):
+            for event in (gl, gh, gl, other, dict(site="all")):
+                writer.send(json.dumps(event).encode())
+            for queue in queues.values():
+                self.assertIsNone(await queue.get())
+        await self.flush()
+        self.assertEqual(len(self.cloud.items), 3)
+        self.assertIn("https://gitlab.invalid/external/app/-/pipelines/35", str(self.cloud.items))
+        when = projects.iso(NOW + 2)
+        run = dict(id=12, name="Tests", conclusion="failure", updated_at=when)
+        pipeline = dict(id=34, ref="topic", status="failed", updated_at=when, web_url=gl["url"])
+        api = SimpleNamespace(get=AsyncMock(side_effect=[
+            {"workflow_runs": [run, dict(run, id=13, conclusion="success"), dict(run, id=14, conclusion="cancelled"),
+                               dict(run, id=15, updated_at=projects.iso(NOW-1)), dict(run, id=16)]},
+            [pipeline, dict(pipeline, id=36, status="canceled"), dict(pipeline, id=37, status="success"),
+             dict(pipeline, id=38, updated_at=projects.iso(NOW-1)), dict(pipeline, id=39, web_url="")],
+        ]))
+        await projects.github_builds(api, self.state, {"full_name": "Owner/App", "id": 42}, NOW)
+        await projects.gitlab_builds(api, self.state, gl["host"], dict(id=8, path_with_namespace="team/app"), NOW)
+        self.assertEqual(api.get.await_args.args, ("/projects/8/pipelines",))
+        self.assertEqual(api.get.await_args.kwargs["status"], "failed")
+        self.assertEqual({row["url"] for row in self.state.pending()}, {
+            "https://github.com/Owner/App/actions/runs/16", "https://gitlab.invalid/team/app/-/pipelines/39"})
+
+    async def test_long_running_workflow_fails_after_leaving_first_page(self):
+        repo = dict(full_name="Owner/app", id=8)
+        running = dict(id=7, conclusion=None, created_at=projects.iso(NOW))
+        newer = dict(conclusion="success", created_at=projects.iso(NOW + 1))
+        later = NOW + 2 * 86400
+        api = SimpleNamespace(get=AsyncMock(side_effect=[
+            {"workflow_runs": [running]},
+            {"workflow_runs": [dict(newer, id=i) for i in range(10, 110)]},
+            {"workflow_runs": [dict(running, conclusion="failure", updated_at=projects.iso(later))]},
+        ]))
+        await projects.github_builds(api, self.state, repo, NOW)
+        self.assertFalse(self.state.pending())
+        await projects.github_builds(api, social.State(self.db), repo, later)
+        self.assertEqual(api.get.await_args.kwargs["page"], 2)
+        self.assertEqual(self.state.pending()[0]["url"], "https://github.com/Owner/app/actions/runs/7")
+
+    async def test_gitlab_check_and_private_project_at_end_of_round(self):
+        listed = dict(id=7, path_with_namespace="team/app", merge_requests_enabled=False)
+        private = dict(listed, id=8, path_with_namespace="team/private")
+        scans = []
+        first_round = asyncio.Event()
+        slow_issues = asyncio.Event()
+        queue = asyncio.Queue()
+
+        async def get(path, **params):
+            if path == "/user":
+                return ME
+            if path == "/projects":
+                return [listed, private]
+            if path.endswith("/issues"):
+                if first_round.is_set() and path == "/projects/7/issues":
+                    await slow_issues.wait()
+                return []
+            scans.append(path)
+            if not first_round.is_set():
+                if path == "/projects/8/pipelines":
+                    first_round.set()
+                return []
+            return [dict(id=len(scans), status="failed", ref="main", updated_at=projects.iso(NOW + 2))]
+
+        async def discover(checks, checked):
+            await projects.gitlab(SimpleNamespace(get=get), self.state, "gitlab.invalid", checks, checked)
+
+        async with self.running(social.watch_projects("GitLab", queue, discover)):
+            await first_round.wait()
+            queue.put_nowait("team/app")
+            await self.state.changed.wait()
+            self.assertIn("team/app/-/pipelines/3", self.state.pending()[0]["url"])
+            self.state.changed.clear()
+            slow_issues.set()
+            queue.put_nowait(None)
+            await self.state.changed.wait()
+            self.assertEqual(scans, ["/projects/7/pipelines", "/projects/8/pipelines"] * 2)
+            self.assertIn("team/private/-/pipelines/4", self.state.pending()[1]["url"])
 
     async def test_github_all_owners_issue_pull_review_and_order(self):
         def repo(ident, owner, name="test"):
@@ -301,6 +513,8 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             "/repos/Team/test/issues/5/comments": [], "/repos/Owner/test/pulls/6/comments": [],
             "/repos/Owner/test/pulls/6/reviews": [],
         }
+        for name in ("Owner/test", "Team/test", "Team/app"):
+            data[f"/repos/{name}/actions/runs"] = {"workflow_runs": []}
         api = SimpleNamespace(get=AsyncMock(side_effect=lambda path, **params: data[path]))
 
         async def sync():
@@ -339,6 +553,8 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             if path == "/projects":
                 self.assertEqual(params["membership"], "true")
                 return [project]
+            if path.endswith("/pipelines"):
+                return []
             if path.endswith("/notes"):
                 return notes if "/merge_requests/" in path else []
             self.assertEqual(params["scope"], "all")
@@ -365,6 +581,7 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                   updated_at=projects.iso(NOW + 1))
         data = {
             "/user": ME, "/user/repos": [repo],
+            "/repos/owner/fork/actions/runs": {"workflow_runs": []},
             "/repos/owner/fork/pulls": [pr, dict(pr, number=3, updated_at=projects.iso(NOW - 3))],
             "/repos/owner/fork/issues/4/comments": [dict(id=1, user=OTHER, created_at=projects.iso(NOW+1))],
             "/repos/owner/fork/pulls/4/comments": [], "/repos/owner/fork/pulls/4/reviews": [],
