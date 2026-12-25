@@ -10,14 +10,9 @@
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ ../../profiles/home/cli-fdroid.nix ];
 { config, options, pkgs, lib, ... }:
 let
-  # sqlalchemy is pinned to 1.4, like nixpkgs' own fdroidserver does: with 2.x
-  # androguard's dependency `dataset` is marked broken and nothing evaluates.
   # The library list follows install_requires in the checkout's setup.py.
-  fdroidPythonEnv = (pkgs.python3.override {
-    packageOverrides = self: super: {
-      sqlalchemy = self.sqlalchemy_1_4;
-    };
-  }).withPackages (ps: with ps; [
+  # Androguard uses dataset 2, which imports Connection from SQLAlchemy 2.
+  fdroidPythonEnv = pkgs.python3.withPackages (ps: with ps; [
     androguard
     asn1crypto
     defusedxml
