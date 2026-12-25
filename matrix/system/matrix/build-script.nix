@@ -25,6 +25,12 @@
     flock 9
     pid="$(build_pid)"
     if [[ -n $pid ]]; then
+      # Following a successful build would make the timer count it as a
+      # cleanup. Let it check the disk again after the job finishes.
+      if [[ $action == clean && $origin == local && ''${MATRIX_AUTO_CLEAN:-} == 1 ]]; then
+        echo "Matrix is busy on $CURRENT_HOST. Deferring automatic cleanup."
+        return 75
+      fi
       read -r log < "$BUILD_DIR/current"
       echo "Matrix is already working on $CURRENT_HOST. Following the running job."
     else

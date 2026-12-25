@@ -170,6 +170,8 @@ in
   # With matrix/system/matrix, running `matrix clean` locally permanently empties
   # your home Trash on the system disk. It also asks Docker, if running, to
   # remove unused build cache and untagged images no container uses.
+  # To check / every minute and clean locally once usage goes above 94%, set
+  # services.matrix.cleanAbovePercent = 94;
 
   # The main user: its name and password from the vault (the item
   # matrix-login-<name>), its full name from its vault note matrix-host-<name>. A plain password
@@ -340,6 +342,7 @@ in
   # matrix.machine.system = "nixos";                      # What the machine runs: NixOS, Android (a phone, configured by Nixup), or…
 
   # ---- matrix/system/matrix --------------------------------------------
+  # services.matrix.cleanAbovePercent = null;             # Run matrix clean when the system disk exceeds this percent used
   # services.matrix.logPaths = <matrix.machine.logs.logPaths in this machine's host file>;  # Named JSON logs matrix log <name> can read
   #   each entry has:
   #     name = …;                                         # What to type: matrix log <name>

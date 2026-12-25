@@ -183,6 +183,14 @@ For Android, `matrix build logos` and `matrix build samsung` run Nixup in the ba
 
 Logos restarts every day at **03:00 local time**, even when asleep. In [the phone settings](hosts/logos/default.nix), change `services.daily-reboot.time` to another 24-hour time or set `services.daily-reboot.enable` to `false`, then run `matrix build logos`. A missed restart waits until the next day. After a restart, unlock the phone once so apps such as Element can receive messages.
 
+#### Automatic cleanup
+
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs `matrix clean` on that host. A full backup drive cannot trigger cleanup. The local command **permanently empties the home Trash** and can remove old Nix versions you could otherwise roll back to.
+
+After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. If Matrix is busy or cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
+
+Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
+
 #### Automatic security updates
 
 All three NixOS hosts (mjolnir, nebuchadnezzar and osiris) enable automatic security updates. The Matrix module also enables them by default on new NixOS hosts. The main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. Each host needs working vault access and permission to push to `main` without a prompt.

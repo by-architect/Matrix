@@ -424,6 +424,7 @@ in
   programs.autologin.user = user;     # logged straight into Hyprland at boot
   programs.docker.users = [ user ];   # docker without sudo
 
+  services.matrix.cleanAbovePercent = 94;
   services.matrix.securityUpdates.enable = true;
   services.matrix.logger.enable = true;         # copy chosen journal logs into files
   # The tailnet only: it listens on this machine's tailnet address, so no

@@ -22,6 +22,8 @@
 #      so each one with it built shows in full.
 #   6. The security update timer runs `matrix security-update` as the main
 #      user. It shares the build worker and its log with manual commands.
+#   7. With cleanAbovePercent set, the main user runs `matrix clean` once
+#      when the system disk goes above that percentage.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/matrix ];
 # Settings:    logs: each machine's named logs and logger targets, matrix.machine.logs in its host file
@@ -33,6 +35,14 @@ let
   net = (import ../../helpers/network-helper.nix { }).forHost config.networking.hostName;
   cfg = config.services.matrix;
   hostName = config.networking.hostName;
+
+  # Make the sudo wrapper and the user's tools available before login.
+  jobPath = [
+    "/run/wrappers"
+    "/etc/profiles/per-user/${net.self.user}"
+    "${net.self.home}/.nix-profile"
+    "/run/current-system/sw"
+  ];
 
   hostsDir = ../../../hosts;
   # Every machine's data, from its vault note matrix-host-<name> (../../helpers/host-data.nix).
@@ -589,7 +599,10 @@ let
         ] ++ lib.optionals (name == "clean") [
           { action = "Trash"; desc = "Only your home Trash on the system disk. Remote runs and Trash on mounted drives are excluded."; }
           { action = "Docker"; desc = "If Docker is running, remove unused build cache and untagged images no container uses. Keep containers, volumes, networks and tagged images."; }
-        ] ++ lib.optional (name == "security-update") {
+        ] ++ lib.optional (name == "clean" && cfg.cleanAbovePercent != null) {
+          action = "automatic";
+          desc = "Run locally once when / exceeds ${toString cfg.cleanAbovePercent}% used. This also permanently empties your home Trash.";
+        } ++ lib.optional (name == "security-update") {
           action = "timer";
           desc = "The main user's matrix-security-update.timer runs this same command. See security-*.log in the builds folder.";
         } ++ lib.optional (name == "build") {
@@ -951,6 +964,19 @@ in
       description = "The built matrix CLI.";
     };
 
+    cleanAbovePercent = lib.mkOption {
+      type = lib.types.nullOr (lib.types.ints.between 1 99);
+      default = null;
+      example = 94;
+      description = ''
+        Run `matrix clean` when the system disk exceeds this percent used.
+
+        Check / every minute as the main user. Clean once until usage falls
+        back to this percentage or lower. This permanently empties the home
+        Trash and can remove rollback options. Leave null to disable it.
+      '';
+    };
+
     securityUpdates.enable = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -1153,19 +1179,56 @@ in
         description = "Check installed Nix packages and apply Matrix security updates";
         unitConfig.ConditionUser = net.self.user;
         restartIfChanged = false;
-        # Include the sudo wrapper and Home Manager's pmc even before login.
-        path = [
-          "/run/wrappers"
-          "/etc/profiles/per-user/${net.self.user}"
-          "${net.self.home}/.nix-profile"
-          "/run/current-system/sw"
-        ];
+        path = jobPath;
         serviceConfig = {
           Type = "oneshot";
           ExecStart = "${lib.getExe matrixApp} security-update";
           TimeoutStartSec = "infinity";
           SyslogIdentifier = "matrix-security-update";
         };
+      };
+    })
+
+    (lib.mkIf (cfg.cleanAbovePercent != null) {
+      systemd.user.timers.matrix-auto-clean = {
+        description = "Check the system disk for automatic Matrix cleanup";
+        wantedBy = [ "timers.target" ];
+        unitConfig.ConditionUser = net.self.user;
+        timerConfig = {
+          OnStartupSec = "1min";
+          OnUnitInactiveSec = "1min";
+          AccuracySec = "1s";
+        };
+      };
+      systemd.user.services.matrix-auto-clean = {
+        description = "Clean this host when its system disk is almost full";
+        unitConfig.ConditionUser = net.self.user;
+        restartIfChanged = false;
+        path = [ pkgs.coreutils ] ++ jobPath;
+        serviceConfig = {
+          Type = "oneshot";
+          TimeoutStartSec = "infinity";
+          SuccessExitStatus = "75"; # Busy with another Matrix job. Try again next minute.
+        };
+        script = ''
+          set -euo pipefail
+          # Read only the system filesystem. A full backup drive or a shortage
+          # of inodes must never empty the user's Trash.
+          usage="$(LC_ALL=C df --output=pcent -- / | tail -n 1)"
+          if [[ ! $usage =~ ^[[:space:]]*([1-9]?[0-9]|100)%$ ]]; then
+            echo "Could not read disk usage for /" >&2
+            exit 1
+          fi
+          used="''${BASH_REMATCH[1]}"
+          cleaned="$XDG_RUNTIME_DIR/matrix-auto-clean"
+          if (( used <= ${toString cfg.cleanAbovePercent} )); then
+            if [[ -e $cleaned ]]; then rm -f -- "$cleaned"; fi
+          elif [[ ! -e $cleaned ]]; then
+            echo "System disk is $used% full. Running matrix clean on ${hostName}."
+            MATRIX_AUTO_CLEAN=1 ${lib.getExe matrixApp} clean
+            touch "$cleaned"
+          fi
+        '';
       };
     })
 

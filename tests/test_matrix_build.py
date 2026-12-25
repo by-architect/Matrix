@@ -41,16 +41,22 @@ let
     settings = (file (builtins.mapAttrs (_: _: null) (builtins.functionArgs file))).services.matrix;
     module = import ./. {
       config.networking.hostName = host;
+      config.services.matrix.cleanAbovePercent = settings.cleanAbovePercent;
+      config.services.matrix.logger.enable = false;
       config.services.matrix.securityUpdates = {
         inherit (settings.securityUpdates) enable;
         calendar = module.options.services.matrix.securityUpdates.calendar.default;
       };
       lib = {
         mkOption = opt: opt;
-        mkMerge = sections: builtins.elemAt sections 1;
+        mkMerge = sections: let
+          units = kind: builtins.foldl' (all: section:
+            all // (section.systemd.user.${kind} or {})) {} sections;
+        in { systemd.user = { services = units "services"; timers = units "timers"; }; };
         mkIf = enabled: body: if enabled then body else {};
         getExe = app: "/bin/" + app.name;
       };
+      pkgs.coreutils = "/coreutils";
       pkgs.writeShellApplication = app: app;
     };
   in module.config.systemd.user;
@@ -97,6 +103,11 @@ case "$tool" in
   findmnt)
     [[ $* == "--json --list --nofsroot --output SOURCE,TARGET" ]]
     cat "$FIXTURE/mounts"
+    ;;
+  df)
+    [[ $* == "--output=pcent -- /" ]] || exit 92
+    printf 'Use%%\n %s%%\n' "$DISK_PERCENT"
+    exit "${DF_RC:-0}"
     ;;
   logger)
     [[ $* == --journald ]]
@@ -268,7 +279,7 @@ class MatrixBuild(unittest.TestCase):
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
         for name in ("ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env "
-                     "curl vulnix logger systemctl findmnt").split():
+                     "curl vulnix logger systemctl findmnt df").split():
             (bin_dir / name).symlink_to("stub")
         self.mounts()
         (self.root / "tmp").mkdir()
@@ -289,6 +300,16 @@ class MatrixBuild(unittest.TestCase):
         mounts = [dict(source="/dev/system", target="/")]
         mounts.extend(dict(source=source, target=str(path)) for source, path in extra)
         (self.root / "mounts").write_text(json.dumps(dict(filesystems=mounts)))
+
+    def auto_clean(self, home, used, code=0, **env):
+        service = self.timers[home.name]["services"]["matrix-auto-clean"]
+        script = service["script"].replace("/bin/matrix", '"$FIXTURE/bin/matrix"')
+        result = sp.run(["bash", "-c", script], cwd=self.root, stdin=sp.DEVNULL,
+                        env=dict(self.env, HOME=str(home), CURRENT_HOST=home.name, XDG_RUNTIME_DIR=str(home),
+                                 DISK_PERCENT=str(used), **env),
+                        stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=6)
+        self.assertEqual(result.returncode, code, result.stdout)
+        return result.stdout
 
     def test_mjolnir_shell_commands_use_the_local_launcher(self):
         launcher = self.root / "bin/shell-launcher"
@@ -344,6 +365,48 @@ class MatrixBuild(unittest.TestCase):
                 self.assertIn(f"/etc/profiles/per-user/{user}", service["path"])
                 self.assertIn("/run/wrappers", service["path"])
                 self.assertFalse(service["restartIfChanged"])
+
+    def test_auto_clean_runs_locally_once_above_94_until_the_disk_recovers(self):
+        for host, user in self.users.items():
+            with self.subTest(host=host):
+                home = self.root / host
+                timer = self.timers[host]["timers"]["matrix-auto-clean"]
+                service = self.timers[host]["services"]["matrix-auto-clean"]
+                for unit in (timer, service):
+                    self.assertEqual(unit["unitConfig"]["ConditionUser"], user)
+                self.assertIn("timers.target", timer["wantedBy"])
+                self.assertEqual(timer["timerConfig"]["OnUnitInactiveSec"], "1min")
+                self.assertIn("/run/wrappers", service["path"])
+                self.assertIn("/run/current-system/sw", service["path"])
+                self.assertEqual(service["serviceConfig"]["SuccessExitStatus"], "75")
+
+                trash = home / ".local/share/Trash/files/example"
+                trash.parent.mkdir(parents=True)
+                trash.touch()
+                calls = home / "calls"
+                self.auto_clean(home, 93)
+                self.auto_clean(home, 94)
+                self.assertNotIn("sudo ", calls.read_text())
+                self.assertTrue(trash.exists())
+                self.auto_clean(home, 95)
+                self.assertFalse(trash.exists())
+                self.auto_clean(home, 100)
+                self.assertEqual(calls.read_text().count(f"sudo -n {home}/system-job clean"), 1)
+                self.auto_clean(home, 94)
+                self.auto_clean(home, 95)
+                self.assertEqual(calls.read_text().count(f"sudo -n {home}/system-job clean"), 2)
+                self.assertNotIn("ssh ", calls.read_text())
+
+    def test_auto_clean_rejects_bad_readings_and_retries_failed_jobs(self):
+        self.auto_clean(self.local, "-", code=1)
+        self.auto_clean(self.local, 999, code=1)
+        self.auto_clean(self.local, 99, DF_RC="1", code=1)
+        calls = self.local / "calls"
+        self.assertNotIn("sudo ", calls.read_text())
+        self.auto_clean(self.local, 99, DENY_SUDO="1", code=1)
+        self.auto_clean(self.local, 99)
+        self.assertEqual(calls.read_text().count("sudo -n "), 2)
+        self.assertEqual(calls.read_text().count("nix-collect-garbage -d"), 2)
 
     def test_security_check_no_matches_or_bad_report_does_not_touch_checkout(self):
         self.security_fixture()
@@ -700,6 +763,8 @@ class MatrixBuild(unittest.TestCase):
         try:
             starts = [p.stdout.readline() for p in viewers]
             self.assertEqual(sum("already working" in line for line in starts), 3, starts)
+            # The timer skips this tick so it can recheck usage after the build.
+            self.assertIn("Deferring", self.auto_clean(self.local, 95, code=75))
             # A clean request also joins instead of deleting a build's inputs.
             clean = self.enterContext(sp.Popen(["matrix", "clean"], cwd=self.root, env=self.env,
                                                stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
@@ -713,6 +778,8 @@ class MatrixBuild(unittest.TestCase):
         calls = (self.local / "calls").read_text()
         self.assertEqual(calls.count("pull --ff-only"), 1)
         self.assertNotIn("nix-collect-garbage", calls)
+        self.auto_clean(self.local, 95)
+        self.assertIn("nix-collect-garbage", (self.local / "calls").read_text())
 
     def test_closing_terminal_does_not_stop_unwatched_build(self):
         hold = self.local / "hold"
