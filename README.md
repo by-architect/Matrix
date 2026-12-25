@@ -531,8 +531,8 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell config network on` | Restore the host's internet proxy and tool sign-ins |
 | `pm shell config adb off` | Disable the direct Android device connection independently of the web proxy |
 | `pm shell config adb on` | Enable the direct connection when networking is on |
-| `pm shell config builds on` | Let this project's sandbox use the host's shared build memory budget |
-| `pm shell config builds off` | Remove that permission when the shell stops and restore the default |
+| `pm shell config builds on` | Enable device and system builds through `pmc` and share the host's build memory budget |
+| `pm shell config builds off` | Keep local builds and checks available and turn off device and system builds through `pmc` (default) |
 | `pm shell package list` | Show required, default, added and removed packages |
 | `pm shell package add nixfmt nixd` | Add the Nix formatter and language server |
 | `pm shell package remove firefox nixd` | Remove a default package and an extra package |
@@ -585,7 +585,9 @@ Use `pm shell env set 'PATH=$HOME/bin:$PATH'` to extend the shell's command sear
 
 **Copy and paste in Codex** on a Wayland desktop works through the host terminal. In `pm shell codex`, press **Ctrl+V** to paste text, attach an image or paste copied files. Press **Alt+V** if you started Codex manually inside `pm shell`. Confirm a file list with **Y**. Files go to unique paths in the selected sandbox's `/tmp`. Codex attaches pasted image paths and receives other files as paths. The launcher reads the clipboard only on the paste shortcut. **Alt+Y** or `/copy` copies the latest response with the default key bindings. To copy just part of the terminal, hold **Shift** while selecting text in Ghostty and press **Ctrl+Shift+C**.
 
-Opening a shell refreshes the Matrix tmux colors, status bar, history, pane and window shortcuts, mouse and editing settings. Host plugins, desktop session restore and host project helpers stay on the host. Codex picks up the selected machine's model, reasoning effort, keyboard shortcuts, Vim mode, fullscreen and notification preferences when it starts. The sandbox keeps its own sign-in setup, permissions and trusted projects. Older images use Neovim if Vim is missing.
+**Codex and Claude default to `max` reasoning effort in PM project shells.** Codex keeps the selected machine's model, keyboard shortcuts, Vim mode, fullscreen and notification preferences. Opening the project refreshes the Codex effort setting even if the desktop uses another level. Use `/model` in Codex or `claude --effort high` in the shell to choose a different level for a session.
+
+Opening a shell refreshes the Matrix tmux colors, status bar, history, pane and window shortcuts, mouse and editing settings. Host plugins, desktop session restore and host project helpers stay on the host. The sandbox keeps its own sign-in setup, permissions and trusted projects. Older images use Neovim if Vim is missing.
 
 **Networking is on by default.** Project shells, the shared T3 server and the default OpenShell image have unrestricted outbound access through the owning machine's proxy. This includes private services and the host's own local services. Tools can send project files and secrets to any destination. The proxy listens only on `127.0.0.1:3129` on each host. Only the connection to this proxy uses OpenShell's uninspected relay. Websites still present their certificates to the client.
 
@@ -615,7 +617,21 @@ Run `adb devices` inside the shell to see the phones attached to the **selected 
 
 `pm shell codex` runs the packaged Codex directly. The shared background server runs a copy from writable storage that OpenShell can block. If an older session keeps reconnecting, exit Codex and run `codex --no-daemon` inside the project shell.
 
-**Builds in project shells** start off on each machine. The host's `pmc` works independently. To enable builds for all branches of Kaizen on mjolnir, finish any running work and use these commands in the **host terminal** on mjolnir, inside the checkout.
+**Local builds and checks work by default.** With `builds off`, `pmc` runs them inside the project container. For example, use the following commands in the relevant checkout.
+
+```sh
+pmc limited nix flake check
+pmc limited nix-instantiate --parse flake.nix
+pmc cargo build debug
+pmc limited npm run build
+pmc limited ./gradlew test
+```
+
+Project test scripts work both directly and through `pmc scripts`. Checks that import `<nixpkgs>` use the public source pinned in the shell image. A flake uses its own inputs. Checks that need a machine's private configuration or hardware file still need to run on that machine.
+
+Nix writes results to a private store in the project's data volume. OpenShell filters system calls and blocks Nix from installing a second filter, so the project image disables Nix's extra filter. The host keeps its own settings. Standard binary caches use `/nix/store`, so the private store may need to compile dependencies from source. Use `pmc limited nix flake check --no-build` to check the configuration without building the test packages.
+
+**Device and system builds** start off for each project on each machine. This includes Android app builds and installs, building a NixOS system and switching a phone or computer through Matrix. To enable them for every branch of a project, finish any running work and use these commands in the project's **host terminal**.
 
 ```sh
 pm shell config builds on
@@ -627,7 +643,9 @@ The launcher checks the connection when opening the project. Inside the shell, `
 
 The host mounts a private socket directory read-only for this project. Its service checks the user and container of the connecting process and its parent, then asks systemd to move the parent into `pmc.slice`. It accepts no command line or process number. Build tools, their output and their children stay inside OpenShell. The host keeps its systemd and Docker sockets private.
 
-The host sets the shared memory budget for all builds. Sandbox `pmc` stops if it cannot verify the group and cannot change the budget with `--memory`. The build group has separate CPU and process counts with the same ceilings as the project container. This setting controls `pmc` and leaves direct use of installed tools unchanged. To turn it off, run `pm shell config builds off` in the host terminal, then stop and reopen the shell. Use the host pane for tasks that need host logins or direct USB access.
+With builds on, `pmc` uses the host's memory group when available. Device and system builds require a verified group. If the service is down, local jobs can still run inside the container. The host sets the budget, and sandbox commands cannot change it with `--memory`. The build group has separate CPU and process counts with the same ceilings as the project container.
+
+The switch controls `pmc`. It checks the build kind, project script name and commands passed to `pmc limited`. Direct use of installed tools and commands hidden inside other programs follow the sandbox's existing permissions. Use `pm shell config adb off` to revoke direct device access. Host logins and system switches still belong in the host terminal. To restore the default, run `pm shell config builds off` there, then stop and reopen the shell.
 
 `pm create`, `pm clone` and `pm new <name>` open a tmux session with the editor and a split main window. `pm new branch <name>` opens a new window. Branch creation keeps the existing push to the project's remote. **Alt+G** creates a branch and **Alt+U** opens an existing one. Claude runs in OpenShell on the left and the host shell is on the right.
 

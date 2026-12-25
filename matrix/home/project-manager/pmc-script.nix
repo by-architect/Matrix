@@ -9,10 +9,9 @@
 # AgentsOfSmith project. What a command needs and was not given — debug or
 # release, which app, which files, a new version — it asks for; what stays
 # the same (the app of a build with several, the flavor) it asks once and
-# keeps in ~/.config/pmc/projects.json. Builds, and Java, Gradle and every
-# build tool they run, share one systemd slice: past their share of RAM they
-# run on swap, so they never take RAM from your apps (see "memory: builds on
-# swap"); `pmc limited <command>` runs any other command the same way.
+# keeps in ~/.config/pmc/projects.json. Host builds share one systemd slice
+# (see "memory: builds on swap"). A project shell runs local jobs in its
+# container and needs the host group for device and system builds.
 # A project's own scripts (scripts/build-apk-release, run-apk-debug, …) do a
 # step in place of pmc, using pmc as a library for their questions (see
 # "project scripts"). `pmc build -m` has pmc on another of your machines
@@ -399,7 +398,7 @@
     info "''${C_DIM}gradle $*''${C_RESET}"
     (
       gradle_sdk_env
-      memory_scope
+      memory_scope gradle "$@"
       if [[ -x ./gradlew ]]; then exec ./gradlew "$@"; fi
       if [[ -f ./gradlew ]]; then exec sh ./gradlew "$@"; fi
       need gradle
@@ -414,15 +413,15 @@
     (
       gradle_sdk_env
       need flutter
-      memory_scope
+      memory_scope flutter "$@"
       exec flutter "$@"
     ) || memory_stopped "$?"
   }
 
   # ---------------------------------------------------------------- memory: builds on swap
   #
-  # A build must not freeze the rest of the machine. Everything pmc builds
-  # runs in one systemd slice that all builds share, pmc.slice: pmc's own work
+  # A build must not freeze the rest of the machine. On the host everything
+  # pmc builds shares one systemd slice, pmc.slice: pmc's own work
   # (pmc build, run, sign, publish and scripts move into it when they start),
   # project scripts (pmc_script moves them in), `pmc limited <command>`, and
   # the Gradle and Kotlin daemons they start. Together they hold at most their
@@ -610,36 +609,112 @@
     return 0
   }
 
-  # The host identifies this helper's parent from the socket. No command,
-  # environment or process number goes to the host. Check the move here too.
+  shell_system_kind() {
+    in_list "$1" apk aab android ios nixos nixup system device
+  }
+
+  # pmc knows the kind for its own builds. For limited and project scripts,
+  # check the program and arguments. OpenShell controls actual device access.
+  shell_system_build() {
+    local program="$1" tool="''${1##*/}" arg
+    shift
+    case "$tool" in
+      env | run_tool | command)
+        while [[ ''${1:-} == *=* || ''${1:-} == -- || ''${1:-} == -i ]]; do shift; done
+        (( $# )) && shell_system_build "$@"
+        return ;;
+      bash | sh | python | python3 | python3.*)
+        # Project scripts can also be started with their interpreter.
+        if (( $# )) && [[ $1 != -* ]]; then shell_system_build "$@"; return; fi ;;
+      sudo | doas | switch-to-configuration | nixos-install | install_apk) return 0 ;;
+      nixos-rebuild | nixos-rebuild-ng | nixup-rebuild | nixup-rebuild.sh)
+        ! in_list "''${1:-}" -h --help --version dry-build
+        return ;;
+      matrix-system-* | *-matrix-system-*) in_list "''${1:-}" switch clean; return ;;
+      matrix) in_list "''${1:-}" build update security-update switch clean --on-host; return ;;
+      home-manager) [[ ''${1:-} == switch ]]; return ;;
+      eval-hosts.sh) [[ ''${1:-} == --build ]]; return ;;
+      install.sh)
+        # The Matrix installer switches the system unless asked for a check.
+        [[ -d $(dirname "$program")/../matrix/system/matrix ]] || return 1
+        if in_list --check "$@" || in_list --help "$@" || in_list -h "$@"; then return 1; fi
+        return 0 ;;
+      nix | nix-build)
+        # Evaluating even a complete system is a local check. Building a
+        # system target or running its switch program requires the grant.
+        if [[ $tool == nix-build || ''${1:-} == build ]] && in_list --dry-run "$@"; then return 1; fi
+        for arg in "$@"; do
+          case "$arg" in
+            eval | flake) return 1 ;;
+            *#nixosConfigurations.* | *#nixupConfigurations.* | *#homeConfigurations.* | \
+              *#nixup-rebuild | *#nixos-rebuild | *system.build.toplevel | '<nixpkgs/nixos>') return 0 ;;
+          esac
+        done ;;
+      adb | bundletool | fastboot)
+        for arg in "$@"; do
+          case "$arg" in install | install-* | uninstall | sideload | flash | flashall | update) return 0 ;; esac
+        done ;;
+      gradle | gradlew | run_gradle | mach)
+        for arg in "$@"; do
+          case "''${arg##*:}" in
+            installDist) ;;
+            install* | uninstall* | connected* | assemble*Debug | assemble*Release | \
+              bundle*Debug | bundle*Release) return 0 ;;
+            build | assemble | bundle) if android_gradle "$PWD"; then return 0; fi ;;
+          esac
+        done ;;
+      flutter | run_flutter)
+        case "''${1:-}:''${2:-}" in run:* | install:* | build:apk | build:appbundle | build:ios) return 0 ;; esac ;;
+      build-* | run-* | publish-*)
+        local step="''${tool#*-}"
+        shell_system_kind "''${step%%[-.]*}"
+        return ;;
+    esac
+    return 1
+  }
+
+  # Calls without a command are managed operations identified by pmc itself.
+  # Local work can stay in the container without a host build service.
+  # When enabled, the host identifies this helper's parent from the socket.
+  # No command, environment or process number goes to the host.
   shell_build_scope() {
+    local error
     if [[ ''${PROJECT_BUILDS:-} != 1 ]]; then
-      die "Builds are off. On the host, run pm shell config builds on, then pm shell stop and reopen."
-    fi
-    if in_builds; then return 0; fi
-    "$PMC_SHELL_PYTHON" -I -c '
+      error="Device and system builds are off. On the host, run pm shell config builds on, then pm shell stop and reopen."
+    elif in_builds; then
+      return 0
+    elif "$PMC_SHELL_PYTHON" -I -c '
   import socket, sys
   with socket.socket(socket.AF_UNIX) as client:
       client.settimeout(8)
       try:
           client.connect("/sandbox/.pmc-builds/scope.sock")
           sys.exit(0 if client.recv(1) == b"1" else 1)
-      except OSError as error:
-          sys.exit(str(error))
-  ' || die "The host could not put pmc in pmc.slice. Stop and reopen the project shell on the host."
-    in_builds || die "Could not verify pmc.slice. The build was stopped."
-    info "Memory:  this build shares pmc.slice on the host."
+      except OSError:
+          sys.exit(1)
+  '; then
+      in_builds || die "Could not verify pmc.slice. The build was stopped."
+      info "Memory:  this build shares pmc.slice on the host."
+      return 0
+    else
+      error="The host could not put pmc in pmc.slice. Stop and reopen the project shell on the host."
+    fi
+    if (( ! $# )) || shell_system_build "$@"; then die "$error"; fi
+    if [[ ''${PROJECT_BUILDS:-} == 1 ]]; then
+      caution "Host build group unavailable. Running locally in the project shell."
+    fi
   }
 
   # memory_scope  -> this shell, and everything it starts from now on, among
   # the builds: in pmc.slice, in a scope of its own (nothing to do when it is
   # there already), with the daemons started outside moved in and the builds'
-  # share set (memory_share). A project shell requires the host helper.
+  # share set (memory_share). Project shells use the helper with builds on.
   # An ordinary host login without systemd warns once and continues.
   memory_scope() {
     local i
     if [[ -n $PMC_SHELL_PYTHON ]]; then
-      shell_build_scope
+      memory_limit
+      shell_build_scope "$@"
       return 0
     fi
     if ! in_builds; then
@@ -679,7 +754,7 @@
   # rest on swap
   limited() {
     memory_limit
-    ( memory_scope; "$@" ) || memory_stopped "$?"
+    ( memory_scope "$@"; "$@" ) || memory_stopped "$?"
   }
 
   # ---------------------------------------------------------------- finding the project
@@ -2684,6 +2759,7 @@
   # different signing key (uninstall first) or an older version (allow it)
   install_apk() {
     local device="$1" apk="$2" out
+    memory_scope
     if out="$(adb -s "$device" install -r "$apk" 2>&1)"; then
       ok "Installed $(basename "$apk")"
       return 0
@@ -3299,6 +3375,7 @@
     if [[ $1 == -q ]]; then quiet=1; shift; fi
     script="$1"
     shift
+    memory_scope "$script"
     if (( ! quiet )); then
       step "$(basename "$script")  ''${C_DIM}the project's own script''${C_RESET}"
       desc="$(script_description "$script")"
@@ -3354,7 +3431,7 @@
     step "$1"
     # All of it among the builds, on swap past their share of RAM: what it
     # runs bare (java, ./gradlew, node, ffmpeg) too.
-    memory_scope
+    memory_scope "$0"
   }
 
   # answer <NAME> "Question" [default]  -> PMC_ANSWER_<NAME> when it is set,
@@ -3755,11 +3832,12 @@
   # settled. A kind of the project's own that it has scripts for needs
   # neither: the script asks what it needs.
   project_kind() {
-    if [[ -n $KIND ]] && ! in_list "$KIND" "''${BUILT_IN_KINDS[@]}" && [[ -n $(script_steps "$1" "$KIND") ]]; then
-      return 0
+    if [[ -z $KIND ]] || in_list "$KIND" "''${BUILT_IN_KINDS[@]}" || [[ -z $(script_steps "$1" "$KIND") ]]; then
+      enter_branch
+      pick_kind "$1"
     fi
-    enter_branch
-    pick_kind "$1"
+    # Decide after auto-detection and before any script, build or device prompt.
+    if [[ -n $PMC_SHELL_PYTHON ]] && shell_system_kind "$KIND"; then memory_scope; fi
   }
 
   # kind_enter <kind>  -> into that kind's project folder: the outermost one
@@ -4988,7 +5066,7 @@
     [[ $# -gt 0 ]] || die "Which command? pmc limited ./gradlew test"
     trap memory_release EXIT
     memory_limit
-    memory_scope
+    memory_scope "$@"
     "$@" || rc=$?
     exit "$rc"
   }
@@ -5826,10 +5904,13 @@
   touch "$MARKER"
   trap 'rm -rf "$WORK"; memory_release' EXIT
 
-  # Everything a command does from here, and what it runs (Gradle, Java's
-  # signing tools, a project's scripts), among the builds: in their share of
-  # RAM, on swap past it (see "memory: builds on swap").
-  if [[ $command != forget ]]; then memory_scope; fi
+  # Build and run check the selected kind in project_kind. For scripts,
+  # run_script checks the full name after interactive or prefix selection.
+  if [[ $command == publish || -n $MACHINE ]]; then
+    memory_scope
+  elif [[ $command != forget && $command != scripts ]]; then
+    memory_scope "$command"
+  fi
 
   case "$command" in
     run) cmd_run "$@" ;;

@@ -28,6 +28,7 @@ ADB_PORT = 5037
 T3_DESCRIPTOR = "/.well-known/t3/environment"
 TMUX_CONFIG = "/sandbox/.config/tmux/tmux.conf"
 AGENTS = ("claude", "codex")
+PROJECT_EFFORT = "max"
 
 
 def editors(home):
@@ -547,6 +548,7 @@ class Session:
         values = dict(item.split("=", 1) for item in self.cfg["agentEnv"]) | self.editors | {
             "PROJECT_WORKDIR": self.workdir, "PROJECT_LABEL": self.title, "PROJECT_ROOT": self.workdir,
             "ADB_SERVER_SOCKET": f"tcp:{ADB_HOST}:{ADB_PORT}",
+            "CLAUDE_CODE_EFFORT_LEVEL": PROJECT_EFFORT,
         }
         if self.builds:
             values["PROJECT_BUILDS"] = "1"
@@ -592,7 +594,8 @@ class Session:
             print("network:", "on (default)" if self.network else "off (Claude and Codex only)")
             adb = "on (default)" if self.access.enabled("adb") else "off"
             print("adb:", adb if self.network else f"off while network is off, configured {adb}")
-            print("builds:", "on (pmc.slice)" if self.builds else "off (default)")
+            print("builds:", "on (pmc.slice)" if self.builds else "off (default)",
+                  "for device and system builds. Local builds and checks are always available.")
             if action != "list":
                 return
             print("\nPackages")
@@ -842,12 +845,12 @@ class Session:
     def prepare_builds(self):
         if not self.builds:
             return
-        # A failed memory check must stop pmc, but the shell can still edit
-        # files, read logs and debug an installed app.
+        # Device and system builds require a verified group. Local jobs can
+        # still run inside the project container.
         try:
             self.ensure_builds()
         except (OSError, ValueError, sp.SubprocessError) as error:
-            print(f"pm shell: builds unavailable on {self.gateway.host}: {error}", file=sys.stderr)
+            print(f"pm shell: device and system builds unavailable on {self.gateway.host}: {error}", file=sys.stderr)
 
     def ensure_builds(self):
         # Only the owning host can identify the running container and start
@@ -998,7 +1001,10 @@ class Session:
         if "vim" in self.editors.values() and self.probe("which", "vim") is None:
             self.editors = {k: ("nvim" if v == "vim" else v) for k, v in self.editors.items()}
         preferences = codex_preferences(Path.home())
-        if preferences and self.cfg.get("codexMerge") and "-python3" not in self.selection:
+        # Keep the host's model, but use the project default even on volumes
+        # that previously copied a lower effort from the desktop.
+        preferences["model_reasoning_effort"] = PROJECT_EFFORT
+        if self.cfg.get("codexMerge") and "-python3" not in self.selection:
             data = self.cfg["dataPath"]
             helper = f"{data}/project-codex-merge.pyz"
             self.sync_file(self.cfg["codexMerge"], helper)
@@ -1126,11 +1132,12 @@ def main(config, argv):
     groups = {"package": "list", "skill": "pick", "path": "list", "env": "list"}
     parser = argparse.ArgumentParser(prog="pm shell", formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""One shell per project. Run inside a project or select one explicitly with --pick.
+Codex and Claude default to max effort. Local builds and checks work with builds off.
 Project settings on the selected host (use --project NAME outside a project)
   pm shell config                            show all defaults and changes
   pm shell config network on|off             off keeps only Claude and Codex model access
   pm shell config adb on|off                 allow the host's Android devices when online
-  pm shell config builds on|off              let pmc use the host's build memory group (default off)
+  pm shell config builds on|off              enable device and system builds through pmc (default off)
   pm shell package add|remove|reset NAME ... pm shell package list
   pm shell skill                             choose editable skills shared on this machine
   pm shell skill list|reset                  show skills or clear the selection

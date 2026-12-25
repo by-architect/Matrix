@@ -13,10 +13,11 @@
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude can edit. Stop and
 # reopen a running project after changing the selection.
-# With the host user's services.project-manager.pmc.enable set to true,
-# run `pm shell config builds on` in the project on the host. Stop and
-# reopen the shell to let pmc use the host's shared build memory budget.
-# The setting starts off for each project on each machine.
+# Codex and Claude default to max effort in project shells. Local builds
+# and checks such as `pmc limited nix flake check` work with builds off.
+# For device or system builds, set services.project-manager.pmc.enable
+# for the host user and run `pm shell config builds on` in the project
+# on the host. Stop and reopen the shell to use the shared build group.
 #
 # A Matrix host with the assistant room, voice service and OpenShell can
 # run them through one private worker. Keep the model key on the host.

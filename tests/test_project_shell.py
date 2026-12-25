@@ -220,7 +220,20 @@ class ProjectShellTest(unittest.TestCase):
             s.prepare_codex()
             self.assertEqual(run.call_count, 1)
 
-    def test_codex_sync_only_sends_portable_settings(self):
+    def test_project_effort_without_desktop_settings(self):
+        self.config["codexMerge"] = "/store/merge.pyz"
+        s = shell.Session(self.gateway, "Sample")
+        s.name = "sample"
+        with patch.object(s, "sync_file"), patch.object(shell, "output", return_value=""), \
+                patch.object(shell.sp, "run") as merge:
+            s.prepare_codex()
+        self.assertEqual(json.loads(merge.call_args.kwargs["input"]), {"model_reasoning_effort": "max"})
+        self.assertIn("CLAUDE_CODE_EFFORT_LEVEL=max", s.env_args(create=True))
+        self.assertIn("CLAUDE_CODE_EFFORT_LEVEL=max", s.execute)
+        s.access.settings["env"]["CLAUDE_CODE_EFFORT_LEVEL"] = "high"
+        self.assertIn("CLAUDE_CODE_EFFORT_LEVEL=high", s.execute)
+
+    def test_codex_sync_uses_project_effort_and_only_portable_settings(self):
         (self.home / ".codex").mkdir()
         (self.home / ".codex/config.toml").write_text("""
 model = "test-model"
@@ -253,7 +266,7 @@ increase_reasoning_effort = ["shift-up"]
         self.assertEqual(upload.call_args.args[-2], str(helper))
         self.assertIn("/sandbox/data/codex/config.toml", merge.call_args.args[0])
         self.assertEqual(json.loads(merge.call_args.kwargs["input"]), {
-            "model": "test-model", "model_reasoning_effort": "xhigh",
+            "model": "test-model", "model_reasoning_effort": "max",
             "project_doc_fallback_filenames": ["CLAUDE.md"],
             "tui": {"vim_mode_default": True, "alternate_screen": "always", "notifications": True,
                     "keymap": {"chat": {"increase_reasoning_effort": ["shift-up"]}}},

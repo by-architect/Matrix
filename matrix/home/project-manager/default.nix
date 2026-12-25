@@ -21,7 +21,7 @@
 #      build -m` builds the branch on another of your machines
 #      (the Matrix's machines, not a phone): its main branch folder there, switched
 #      to the branch, into its builds/.
-#      Every build, and the Java, Gradle and other build tools it runs, is
+#      Each host build, and the Java, Gradle and other build tools it runs, is
 #      in one systemd slice, pmc.slice: past their share of RAM
 #      (`pmc.buildMemory`) builds run on swap, so they never take RAM from
 #      your apps. `pmc limited <command>` runs any other command the same way.
@@ -68,11 +68,11 @@ let
         ] ++ lib.optional (localShells != [ ])
           { action = "shell <name> [command ...]"; desc = "Open a local OpenShell sandbox or run a command in it. Choose one with matrix shell --pick"; }
         ++ lib.optionals projectShell [
-          { action = "shell"; desc = "Open this folder in the project's one OpenShell sandbox and connect T3 at the project root"; }
+          { action = "shell"; desc = "Open this folder in the project's OpenShell sandbox and connect T3 at the project root. Codex and Claude default to max effort"; }
           { action = "shell config [--project <name>]"; desc = "Show network, builds, packages, skills, variables and access"; }
           { action = "shell config network on|off"; desc = "Off keeps Claude and Codex model access and blocks the web, GitHub, GitLab and Android devices"; }
           { action = "shell config adb on|off"; desc = "Allow or disable the direct connection to Android devices when networking is on"; }
-          { action = "shell config builds on|off"; desc = "Let this project's pmc builds share pmc.slice on the host. Off by default. Stop and reopen the shell after changing it"; }
+          { action = "shell config builds on|off"; desc = "Enable device and system builds in pmc. Local builds and checks work with it off (default). Stop and reopen after changing it"; }
           { action = "shell package add|remove|reset <name>…"; desc = "Change project packages, including defaults, on the selected machine"; }
           { action = "shell package list [--project <name>]"; desc = "Show required, default, added and removed packages"; }
           { action = "shell skill [--project <name>]"; desc = "Choose editable skills shared on this machine. Stop and reopen a running project after changing the selection"; }
@@ -338,7 +338,7 @@ let
           { action = "publish [<where>] [<file>...]"; desc = "A release, where you pick: GitHub, your F-Droid repository, a test repository, F-Droid, the project's scripts — pmc publish -h"; }
           { action = "publish fdroid"; desc = "The F-Droid wizard: send the app, or a new version of it, to F-Droid — pmc publish fdroid -h"; }
           { action = "scripts [<name>]"; desc = "The project's own scripts, each with what it does: pick one to run"; }
-          { action = "limited <command>..."; desc = "Any other command run the way builds run, on swap past their share of RAM: pmc limited ./gradlew test — pmc limited -h"; }
+          { action = "limited <command>..."; desc = "Run another command through pmc, including local checks such as pmc limited ./gradlew test — pmc limited -h"; }
           { action = "forget"; desc = "Forget what pmc keeps for this project: the app, flavor, version, kind"; }
           { action = "version"; desc = "Which pmc this is"; }
         ];
@@ -406,12 +406,13 @@ let
     topics = [
       {
         name = "limited";
-        description = "Run any command the way pmc runs builds: on swap past their share of RAM.";
+        description = "Run a command locally, sharing the host build memory group when available.";
         usage = "pmc limited [--memory <size|none>] <command> [<argument>...]";
         help = [
           {
             section = "Examples";
             items = [
+              { action = "pmc limited nix flake check"; desc = "Check a flake in the project shell with builds off"; }
               { action = "pmc limited ./gradlew test"; desc = "Gradle tasks that are not a build: tests, lint, a one-off task"; }
               { action = "pmc limited java -jar x.jar"; desc = "Java, Kotlin, and any other build tool: cargo test, npm run build, make, ffmpeg"; }
               { action = "pmc limited python3 x.py"; desc = "A heavy script that does not load pmc"; }
@@ -420,12 +421,12 @@ let
           {
             section = "How";
             items = [
-              { action = "pmc.slice"; desc = "Every build is in this systemd slice: pmc build, run, scripts, these commands, their Gradle and Kotlin daemons"; }
+              { action = "pmc.slice"; desc = "Host builds and project shells with builds on share this memory group, including their Gradle and Kotlin daemons"; }
               { action = "their share"; desc = "Together they hold ${cfg.pmc.buildMemory} of RAM (services.project-manager.pmc.buildMemory); past it their memory goes to swap"; }
               { action = "swap"; desc = "zram first, then the disk, never limited: builds slow down instead of taking your apps' RAM, and are never stopped for it"; }
               { action = "daemons"; desc = "Host pmc also moves existing Gradle and Kotlin daemons into the group. Shell builds include the daemons they start"; }
               { action = "--memory <size>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
-              { action = "project shell"; desc = "Run pm shell config builds on from the host and reopen the stopped shell. Project builds require pmc.slice and use the host's memory setting"; }
+              { action = "project shell"; desc = "Local checks and builds run by default. For device and system builds, run pm shell config builds on from the host, stop the shell and reopen it"; }
               { action = "no systemd"; desc = "A host login without a systemd user session warns and runs like any program"; }
               { action = "exit status"; desc = "The command's"; }
             ];

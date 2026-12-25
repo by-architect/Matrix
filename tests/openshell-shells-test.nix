@@ -246,7 +246,8 @@ let
   git = files.gitConfig false;
   skillPaths = [ "/sandbox/skills/matrix" ];
   claude = builtins.fromJSON (files.claudeSkills skillPaths);
-  codex = import ../modules/server/openshell/codex-config.nix {
+  codexConfig = project: import ../modules/server/openshell/codex-config.nix {
+    inherit project;
     pkgs = { inherit lib; formats.toml = _: { generate = _: value: value; }; };
     port = 8017;
     model = "test";
@@ -320,7 +321,9 @@ assert lib.elem "matrix-planner.socket" plannerService.requires;
 assert lib.hasInfix "matrix-shell-planner:" plannerService.preStart;
 assert rejected "'bad-skill'";
 assert rejected "'skill-overlap'";
-assert codex.sandbox_workspace_write.writable_roots == skillPaths;
+assert (codexConfig false).sandbox_workspace_write.writable_roots == skillPaths;
+assert !((codexConfig false) ? model_reasoning_effort);
+assert (codexConfig true).model_reasoning_effort == "max";
 assert claude.permissions == {
   additionalDirectories = skillPaths;
   allow = [ "Read(//sandbox/skills/matrix/**)" "Edit(//sandbox/skills/matrix/**)" ];

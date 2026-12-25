@@ -154,6 +154,7 @@ let
   tools = import ../openshell/tool-config.nix { inherit pkgs lib home; };
   skillState = tools.skillState config.users.users.${os.user}.home;
   gitConfig = tools.gitConfig true;
+  projectNix = pkgs.replaceVars ./project-nix.conf { inherit (cfg) dataPath; };
   inherit (tools) tmuxConfig codexMerge;
   # These programs launch T3, initialise its state, and probe its local port.
   requiredPackages = {
@@ -191,6 +192,7 @@ let
     "GIT_CONFIG_SYSTEM=/etc/gitconfig"
     "GH_NO_UPDATE_NOTIFIER=1"
     "NIX_CONFIG=experimental-features = ${lib.concatStringsSep " " config.nix.settings.experimental-features}"
+    "NIX_PATH=nixpkgs=/etc/nixpkgs"
     "JAVA_HOME=${pkgs.openjdk.home}"
     "GRADLE_USER_HOME=${cfg.dataPath}/gradle"
     "ANDROID_HOME=/sandbox/Opt/Android/Sdk"
@@ -263,6 +265,10 @@ let
       chmod 1777 tmp
       ${lib.optionalString project ''
         mkdir -p sandbox/skills
+        # Give checks that import <nixpkgs> the image's pinned public source.
+        # The host's channels, store and daemon stay private.
+        ln -s ${pkgs.path} etc/nixpkgs
+        install -Dm644 ${projectNix} etc/nix/nix.conf
         install -Dm644 ${tools.claudeSkills [ "/sandbox/skills" ]} etc/claude-code/managed-settings.json
         cp ${gitConfig} etc/gitconfig
         ${tools.installLaunchers providerLaunchers}

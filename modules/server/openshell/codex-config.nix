@@ -36,6 +36,10 @@ in
   check_for_update_on_startup = false;
   analytics.enabled = false;
   feedback.enabled = false;
+} // pkgs.lib.optionalAttrs project {
+  # Also applies when a project leaves Python out of its image and the
+  # launcher cannot refresh preferences in the writable Codex home.
+  model_reasoning_effort = "max";
 } // pkgs.lib.optionalAttrs (skillDirs != [ ]) {
   sandbox_workspace_write.writable_roots = skillDirs;
 })
