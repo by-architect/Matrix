@@ -2,6 +2,7 @@
 
 from email.utils import parseaddr
 import json
+import logging
 import re
 from urllib.parse import quote
 
@@ -51,14 +52,17 @@ async def my_reply(chat, path, me, content):
             and root(reply["content"]) == root(content))
 
 
-async def timeline(chat, path, data, since, filters):
+async def timeline(chat, path, data, since, filters, start_ms):
     events = data.get("events", [])
     token = data.get("prev_batch") if data.get("limited") else None
     # /sync can omit the oldest part of a busy room after a long outage.
     while token and token != since:
-        page = await chat.get(path + "/messages", **{
-            "dir": "b", "from": token, "to": since, "limit": "100", "filter": json.dumps(filters),
-        })
+        if events and events[0]["origin_server_ts"] < start_ms:
+            break
+        params = {"dir": "b", "from": token, "limit": "100", "filter": json.dumps(filters)}
+        if since:
+            params["to"] = since
+        page = await chat.get(path + "/messages", **params)
         events = list(reversed(page.get("chunk", []))) + events
         if page.get("end") == token:
             break
@@ -66,47 +70,55 @@ async def timeline(chat, path, data, since, filters):
     return events
 
 
-async def sync(chat, state, config, names):
+async def watch(chat, state, config, names):
     if (await chat.get("/account/whoami"))["user_id"] != config["me"]:
         raise ValueError("Unexpected Matrix session")
     wanted = selected(config["mailboxes"], names)
     mine = {address.casefold() for address in config["mailboxes"].values()}
-    since = state.cursor("matrix")
+    logging.getLogger("social").info("Following %d Postmoogle mailbox(es)", len(wanted))
     messages = {"types": ["m.room.message"], "senders": [config["bot"]]}
     empty = {"types": []}
     filters = {"presence": empty, "account_data": empty, "to_device": empty, "room": {
         "state": empty, "account_data": empty, "ephemeral": empty,
-        "timeline": dict(messages, limit=100 if since else 0),
+        "timeline": dict(messages, limit=100),
     }}
-    params = {"filter": json.dumps(filters), "set_presence": "offline", "timeout": "0"}
-    if since:
-        params["since"] = since
-    data = await chat.get("/sync", **params)
-    if since:
+    # Synapse answers immediately on a matching event. Renew an idle
+    # connection without waking the task writer or project readers.
+    params = {"filter": json.dumps(filters), "set_presence": "offline", "timeout": "30000"}
+    since = state.cursor("matrix")
+    while True:
+        if since:
+            params["since"] = since
+        data = await chat.get("/sync", **params)
         for room, changes in data.get("rooms", {}).get("join", {}).items():
             path = "/rooms/" + quote(room, safe="")
-            events = await timeline(chat, path, changes.get("timeline", {}), since, messages)
-            address = None
+            batch = changes.get("timeline", {})
+            if not since and not batch.get("events"):
+                continue
+            events = await timeline(chat, path, batch, since, messages, state.live_start_ms)
+            room_name = None
             for event in events:
                 if event.get("sender") != config["bot"] or event.get("type") != "m.room.message":
+                    continue
+                if event["origin_server_ts"] < state.live_start_ms:
                     continue
                 content = event.get("content") or {}
                 if FIELD + "from" not in content or FIELD + "subject" not in content:
                     continue  # Room commands, attachment posts and delivery errors.
-                if address is None:
-                    address = (await chat.get(path + "/state/m.room.name")).get("name", "").casefold()
-                    if address not in wanted:
-                        break
                 sender = parseaddr(content[FIELD + "from"])[1].casefold()
                 if content.get("msgtype") == "m.notice":
-                    if sender != address or not await my_reply(chat, path, config["me"], content):
+                    if sender not in wanted or not await my_reply(chat, path, config["me"], content):
                         continue
                     done = True
                 elif content.get("msgtype") == "m.text":
+                    # Postmoogle records the actual envelope recipient even
+                    # for forwarded mail and rooms the owner has renamed.
                     recipient = content.get(FIELD + "rcptTo")
-                    if recipient and recipient.casefold() != address:
-                        continue
                     if sender in mine or (content.get("m.relates_to") or {}).get("rel_type") == "m.replace":
+                        continue
+                    if not recipient and room_name is None:
+                        room_name = (await chat.get(path + "/state/m.room.name")).get("name", "")
+                    if (recipient or room_name).casefold() not in wanted:
                         continue
                     done = False
                 else:
@@ -115,4 +127,6 @@ async def sync(chat, state, config, names):
                 url = "https://matrix.to/#/" + quote(room, safe="!:") + "/" + quote(thread, safe="$:")
                 title = f"Mail · {sender or 'Unknown sender'} · {content[FIELD + 'subject'] or '(no subject)'}"
                 state.record(f"mail/{room}/{thread}", event["origin_server_ts"], int(done), done, title, url)
-    state.save("matrix", data["next_batch"])
+        if data["next_batch"] != since:
+            since = data["next_batch"]
+            state.save("matrix", since)

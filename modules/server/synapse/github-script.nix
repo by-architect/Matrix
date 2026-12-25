@@ -50,6 +50,7 @@ import json
 import logging
 import os
 import re
+import socket
 import sqlite3
 import sys
 import time
@@ -1344,6 +1345,19 @@ def clock(unix_time):
 # ---------------------------------------------------------------------------
 
 
+def notify_social(**event):
+    """A local hint only. A stopped task service must never delay the news room."""
+    path = os.getenv("SOCIAL_SOCKET")
+    if not path:
+        return
+    try:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as sock:
+            sock.setblocking(False)
+            sock.sendto(json.dumps(event).encode(), path)
+    except OSError as error:
+        log.warning("Could not notify Social (%s)", type(error).__name__)
+
+
 class Bridge:
     def __init__(self, cfg, state, github, gitlab=None, matrix=None):
         self.cfg = cfg
@@ -1926,6 +1940,10 @@ class Bridge:
             checks = word
             item = {"id": f"checks:{sha}", "kind": "checks", "state": word, "failed": failed,
                     "title": title, "url": f"{link['url']}/checks", "when": time.time()}
+            item["runs"] = sorted({
+                match[1] for run in runs if run.get("conclusion") in CHECK_FAILED - {"cancelled"}
+                if (match := re.search(r"/actions/runs/(\d+)", run.get("details_url") or ""))
+            })
             known = self.state.known(key, item["id"])
             if word and known != word:
                 if primed and word in ("passed", "failed"):
@@ -2062,6 +2080,20 @@ class Bridge:
     async def poll(self, link):
         """Fetch one link and post what is new. Returns how many posted."""
         found = await self.gather(link)
+        # Use the result before attempting to post to Matrix. In particular
+        # a followed merge request can build in a project we don't belong to.
+        site = link["site"]
+        project = link["path"] if site == "gitlab" else repo_key(link)
+        host = link.get("host", "github.com")
+        if found:
+            for event, item in found["posts"]:
+                if event == "pipeline" and item["state"] == "failed":
+                    notify_social(site=site, host=host, project=project, pipeline=item["pid"],
+                                  url=item["url"], ref=item["ref"])
+                if event == "checks" and item["state"] == "failed":
+                    for run in item["runs"]:
+                        notify_social(site=site, host=host, project=project, run=run)
+        notify_social(site=site, host=host, project=project)
         if found is None:
             return 0
         key = link["key"]
@@ -2228,6 +2260,7 @@ class Bridge:
         # Spread evenly over one interval: each site gets one request (or one
         # GitLab project's few) every `spacing` seconds instead of all at once.
         due = {link["key"]: start + index * spacing for index, link in enumerate(links)}
+        remaining = set(due)
 
         while True:
             link = min(links, key=lambda each: due[each["key"]])
@@ -2247,6 +2280,12 @@ class Bridge:
                 # One broken link must not stop the others; it is tried again
                 # on its next turn.
                 log.error("%s: %s", link["url"], error)
+            # Rate limits can reorder the links. Tell Social to cover the
+            # unlisted projects only after every link has had a turn.
+            remaining.discard(link["key"])
+            if not remaining:
+                notify_social(site="all")
+                remaining = set(due)
 
     async def preview(self, link):
         """Print what poll() would post for one link, changing nothing."""

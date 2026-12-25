@@ -23,6 +23,10 @@ in
   # The vault copy is in memory and goes away at reboot. Refresh only the
   # fields needed here, as the vault owner. Keep the last good copy on disk
   # for starts before the next vault pull. Never pass the vault to the worker.
+  systemd.paths.matrix-social-accounts = {
+    wantedBy = [ "multi-user.target" ];
+    pathConfig.PathChanged = vault;
+  };
   systemd.services.matrix-social-accounts = {
     description = "Prepare private accounts for Nextcloud reply tasks";
     serviceConfig = {
@@ -48,7 +52,11 @@ in
             echo "Check the reply tracker's accounts in the Matrix vault." >&2
             exit 1
           }
-        mv -f "$dest.new" "$dest"
+        if ${pkgs.diffutils}/bin/cmp -s "$dest.new" "$dest"; then
+          rm -f "$dest.new"
+        else
+          mv -f "$dest.new" "$dest"
+        fi
       fi
       test -s "$dest" || { echo "Run matrix vault pull on this host." >&2; exit 1; }
     '';

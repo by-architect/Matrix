@@ -107,7 +107,7 @@ in
     # ../../modules/server/planner                        # Turn Matrix room updates into Nextcloud events and tasks in OpenShell
     # ../../modules/server/rsshub                         # RSS feeds for sites that have none (RSSHub)
     # ../../modules/server/simplelogin                    # Email aliases: a new address for every site, all reaching your mailbox
-    # ../../modules/server/social                         # Keep a Nextcloud task for each conversation awaiting a reply
+    # ../../modules/server/social                         # Track conversations and failed builds in Nextcloud Tasks
     # ../../modules/server/stemdeck                       # Splits songs into vocals, drums, bass and more, in the browser
     # ../../modules/server/superproductivity              # A to-do list and time tracker in the browser
     # ../../modules/server/synapse                        # The Matrix homeserver that every bridge here plugs into
@@ -877,7 +877,6 @@ in
 
   # ---- modules/server/social -------------------------------------------
   # services.social.accountsFile = …;                     # Private JSON file with Nextcloud, GitHub, GitLab and Matrix settings
-  # services.social.intervalSeconds = 300;                # Seconds to wait between checks
   # services.social.listName = "social";                  # Nextcloud task list to create or reuse
   # services.social.mailboxes = [ ];                      # Postmoogle mailboxes to follow by alias or unique address local part
   # services.social.matrixSessionFile = "/var/lib/matrix-agent-tools/matrix-session.json";  # Existing Matrix session file for reading the selected rooms

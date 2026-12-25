@@ -1,4 +1,4 @@
-"""One pass over mail and project activity, followed by a Nextcloud Tasks sync.
+"""Write Nextcloud tasks as mail and project changes arrive.
 
 The private accounts file has nextcloud (base_url, user, password), matrix (url,
 me, bot, mailboxes mapping aliases to addresses), github (token, owners)
@@ -6,11 +6,13 @@ and gitlab (host, token). The Matrix session is a separate JSON credential.
 """
 
 import asyncio
+from functools import partial
 import json
 import logging
 import os
 from pathlib import Path
 import re
+import socket
 import sqlite3
 import time
 import uuid
@@ -30,6 +32,7 @@ class State:
 
     def __init__(self, db):
         self.db = db
+        self.changed = asyncio.Event()
         db.row_factory = sqlite3.Row
         db.executescript("""
             PRAGMA secure_delete = ON;
@@ -42,6 +45,11 @@ class State:
         if self.cursor("start") is None:
             self.save("start", int(time.time()))
         self.start = int(self.cursor("start"))
+        # An old installation can have a stale Matrix cursor and no build
+        # cursors. Start those feeds here, then catch up on later restarts.
+        if self.cursor("live_start_ms") is None:
+            self.save("live_start_ms", int(time.time() * 1000))
+        self.live_start_ms = int(self.cursor("live_start_ms"))
 
     def cursor(self, source):
         row = self.db.execute("SELECT value FROM cursors WHERE source=?", (source,)).fetchone()
@@ -60,7 +68,7 @@ class State:
         if done:
             title, url = None, None
         with self.db:
-            self.db.execute("""
+            result = self.db.execute("""
                 INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT(uid) DO UPDATE SET
                     stamp=excluded.stamp, position=excluded.position,
@@ -68,14 +76,19 @@ class State:
                     url=coalesce(excluded.url, threads.url)
                 WHERE (excluded.stamp, excluded.position) > (threads.stamp, threads.position)
             """, (uid, stamp, position, done, title, url))
+        if result.rowcount:
+            self.changed.set()
 
     def pending(self):
         return self.db.execute("SELECT * FROM threads WHERE done IS NOT NULL").fetchall()
 
-    def applied(self, uid):
-        # Only the ordering information and opaque task ID need to survive.
+    def applied(self, change):
+        # A newer message may have arrived while Nextcloud was writing.
         with self.db:
-            self.db.execute("UPDATE threads SET done=NULL, title=NULL, url=NULL WHERE uid=?", (uid,))
+            self.db.execute("""
+                UPDATE threads SET done=NULL, title=NULL, url=NULL
+                WHERE uid=:uid AND stamp=:stamp AND position=:position
+            """, dict(change))
 
 
 async def destination(cloud, name):
@@ -92,12 +105,16 @@ async def destination(cloud, name):
     return (await cloud.make_calendar(name, ("VTODO",), slug=slug))["href"]
 
 
-async def apply(cloud, folder, change):
+async def apply(cloud, folder, change, live_start_ms):
     uid = change["uid"]
     href = folder.rstrip("/") + "/" + uid + ".ics"
     obj = await cloud.calendar_object(folder, href)
     if obj is None:
         if change["title"] is None:
+            return
+        # An undelivered mail task can also be in the old timer's outbox.
+        # Keep updates to existing tasks, but don't create a historical one.
+        if change["stamp"] < live_start_ms and change["url"].startswith("https://matrix.to/#/"):
             return
         todo = new_todo(uid)
         calendar = new_calendar(todo)
@@ -137,13 +154,34 @@ async def flush(cloud, name, state):
     failed = 0
     for change in state.pending():
         try:
-            await apply(cloud, folder, change)
+            await apply(cloud, folder, change, state.live_start_ms)
         except Exception as error:
             failed += 1
             warning("Task update", error)
         else:
-            state.applied(change["uid"])
+            state.applied(change)
     return failed
+
+
+async def write_tasks(cloud, name, state):
+    # Create the list and drain any durable work left by the previous process.
+    # Only this coroutine writes, including while the readers are catching up.
+    delay = 5
+    while True:
+        state.changed.clear()
+        try:
+            failed = await flush(cloud, name, state)
+        except Exception as error:
+            warning("Nextcloud", error)
+            failed = True
+        if failed:
+            try:
+                await asyncio.wait_for(state.changed.wait(), delay)
+            except TimeoutError:
+                delay = min(300, 2 * delay)
+        else:
+            delay = 5
+            await state.changed.wait()
 
 
 class Reader:
@@ -162,47 +200,96 @@ class Reader:
 
 
 async def read_mail(session, credentials, state, matrix, mailboxes):
-    token = json.loads((credentials / "session").read_text())["token"]
-    chat = Reader(session, matrix["url"] + "/_matrix/client/v3", {"Authorization": "Bearer " + token})
-    await mail.sync(chat, state, matrix, mailboxes)
+    while True:
+        try:
+            token = json.loads((credentials / "session").read_text())["token"]
+            chat = Reader(session, matrix["url"] + "/_matrix/client/v3", {"Authorization": "Bearer " + token})
+            await mail.watch(chat, state, matrix, mailboxes)
+        except Exception as error:
+            warning("Mail", error)
+            await asyncio.sleep(5)
 
 
-async def run(session, accounts, credentials, state, name, mailboxes):
+async def watch_projects(site, queue, discover):
+    # The authenticated listings decide what we can follow. A check hint
+    # can select an existing project but never supply a request URL.
+    checks = {}
+    checked = set()
+    queue.put_nowait(None)
+    while True:
+        project = await queue.get()
+        try:
+            if project is None:
+                checks.clear()
+                await discover(checks, checked)
+            elif project in checks:
+                await checks[project]()
+                checked.add(project)
+        except Exception as error:
+            warning(site, error)
+        finally:
+            if project is None:
+                checked.clear()
+
+
+async def listen(sock, state, queues, gitlab_host):
+    sock.setblocking(False)
+    loop = asyncio.get_running_loop()
+    while True:
+        data = await loop.sock_recv(sock, 16384)
+        try:
+            event = json.loads(data)
+            site = event["site"]
+            if site == "all":
+                for queue in queues.values():
+                    queue.put_nowait(None)
+                continue
+            name = event["project"]
+            host = event["host"]
+            if site == "gitlab" and "pipeline" in event:
+                projects.failed_pipeline(state, host, name, int(event["pipeline"]), event["ref"], event["url"])
+            elif site == "github" and "run" in event:
+                projects.failed_run(state, name, int(event["run"]))
+            elif site == "github" or (site == "gitlab" and host == gitlab_host):
+                queues[site].put_nowait(name.casefold())
+        except (KeyError, ValueError, TypeError, AttributeError):
+            log.warning("Ignored invalid project notification")
+
+
+async def run(session, accounts, credentials, state, name, mailboxes, sock):
     cloud = Nextcloud(session, **accounts["nextcloud"])
     github, gitlab = accounts["github"], accounts["gitlab"]
     gh = Reader(session, "https://api.github.com", {"Authorization": "Bearer " + github["token"]})
     gl = Reader(session, "https://" + gitlab["host"] + "/api/v4", {"PRIVATE-TOKEN": gitlab["token"]})
-    sources = {
-        "GitHub": projects.github(gh, state, github["owners"]),
-        "GitLab": projects.gitlab(gl, state, gitlab["host"]),
-    }
-    if mailboxes:
-        sources["Mail"] = read_mail(session, credentials, state, accounts["matrix"], mailboxes)
-    # Leave time for the Nextcloud writes even if one source is stuck.
-    results = await asyncio.gather(*(asyncio.wait_for(job, 900) for job in sources.values()),
-                                   return_exceptions=True)
-    failed = 0
-    for source, result in zip(sources, results):
-        if isinstance(result, Exception):
-            warning(source, result)
-            failed += 1
-    failed += await flush(cloud, name, state)
-    return int(bool(failed))
+    queues = {"github": asyncio.Queue(), "gitlab": asyncio.Queue()}
+    async with asyncio.TaskGroup() as group:
+        group.create_task(write_tasks(cloud, name, state))
+        group.create_task(listen(sock, state, queues, gitlab["host"]))
+        group.create_task(watch_projects("GitHub", queues["github"],
+                                         partial(projects.github, gh, state, github["owners"])))
+        group.create_task(watch_projects("GitLab", queues["gitlab"],
+                                         partial(projects.gitlab, gl, state, gitlab["host"])))
+        if mailboxes:
+            group.create_task(read_mail(session, credentials, state, accounts["matrix"], mailboxes))
 
 
 async def main():
     credentials = Path(os.environ["CREDENTIALS_DIRECTORY"])
     accounts = json.loads((credentials / "accounts").read_text())
+    if os.getenv("LISTEN_PID") != str(os.getpid()) or os.getenv("LISTEN_FDS") != "1":
+        raise RuntimeError("Expected the project notification socket from systemd")
     db = sqlite3.connect(Path(os.environ["STATE_DIRECTORY"]) / "social.sqlite3")
     try:
-        async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session:
-            return await run(session, accounts, credentials, State(db), os.environ["SOCIAL_LIST"],
-                             json.loads(os.environ["SOCIAL_MAILBOXES"]))
+        with socket.socket(fileno=3) as sock:
+            async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session:
+                await run(session, accounts, credentials, State(db), os.environ["SOCIAL_LIST"],
+                          json.loads(os.environ["SOCIAL_MAILBOXES"]), sock)
     finally:
         db.close()
 
 
 if __name__ == "__main__":
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     try:
         raise SystemExit(asyncio.run(main()))
     except Exception as error:
