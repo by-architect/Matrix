@@ -39,10 +39,12 @@
 #   services.planner.projectsFolder = "Projects";
 #   services.planner.linkRooms = config.services.synapse.karakeepLinks.rooms;
 #
-# With Synapse message logging and Karakeep configured, save pictures from
-# a selected room. Each picture's caption becomes its bookmark note.
+# With Synapse message logging and Karakeep configured, link attachments
+# in a selected room to the archive in Nextcloud Files. Captions become notes.
 #   imports = [ ../../modules/server/synapse/karakeep-links.nix ];
+#   services.synapse.logMediaPath = "/home/riley/Storage/Pictures/Chat";
 #   services.synapse.karakeepLinks.rooms = [ "!photos:example.invalid" ];
+#   services.synapse.karakeepLinks.nextcloudUrl = "https://cloud.example.invalid";
 #
 # On a Matrix host with Postmoogle and the chat tools, track new mail,
 # GitHub and GitLab conversations in Nextcloud Tasks. A confirmed reply
@@ -709,6 +711,7 @@ in
 # services.synapse.karakeepLinks.karakeepUrl = "http://127.0.0.1:${karakeep.port}";  # Base URL of the Karakeep instance to file into
 # services.synapse.karakeepLinks.listPrefix = "room: ";   # Put before the room's name to make its list name
 # services.synapse.karakeepLinks.migrateLists = false;    # Tag the bookmarks in the old per-room lists, once
+# services.synapse.karakeepLinks.nextcloudUrl = null;     # Save private Nextcloud links to room attachments
 # services.synapse.karakeepLinks.rooms = [ ];             # Rooms to collect from; empty means every room
 # services.synapse.karakeepLinks.tagPrefix = "room: ";    # Put before the room's name to make its tag
 #

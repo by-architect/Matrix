@@ -27,6 +27,15 @@ PAGE_SIZE = 100
 MAX_NOTE_LENGTH = 50_000
 
 
+def bookmark_note(note):
+    """Keep a long caption from making Karakeep reject the whole bookmark."""
+    encoded = note.encode("utf-16-le")
+    if len(encoded) <= MAX_NOTE_LENGTH * 2:
+        return note
+    log.warning("shortening a bookmark note to fit Karakeep's limit")
+    return encoded[:MAX_NOTE_LENGTH * 2].decode("utf-16-le", errors="ignore")
+
+
 class Karakeep:
     def __init__(self, base, api_key, timeout):
         self.base = base.rstrip("/")
@@ -86,7 +95,7 @@ class Karakeep:
                 return
             params["cursor"] = page["nextCursor"]
 
-    def add_link(self, url, title=None):
+    def add_link(self, url, title=None, note=None):
         """Bookmark a link and return the bookmark's id.
 
         A link Karakeep already has is not an error: it answers 200 with the
@@ -96,6 +105,8 @@ class Karakeep:
         body = {"type": "link", "url": url}
         if title:
             body["title"] = title
+        if note:
+            body["note"] = bookmark_note(note)
         response = self.session.post(
             self._url("/bookmarks"), json=body, timeout=self.timeout
         )
@@ -143,12 +154,7 @@ class Karakeep:
             "fileName": file_name,
         }
         if note:
-            # An oversized note would cause Karakeep to reject the whole bookmark.
-            encoded = note.encode("utf-16-le")
-            if len(encoded) > MAX_NOTE_LENGTH * 2:
-                log.warning("shortening a bookmark note to fit Karakeep's limit")
-                note = encoded[:MAX_NOTE_LENGTH * 2].decode("utf-16-le", errors="ignore")
-            body["note"] = note
+            body["note"] = bookmark_note(note)
         response = self.session.post(
             self._url("/bookmarks"), json=body, timeout=self.timeout
         )

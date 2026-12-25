@@ -130,9 +130,11 @@ If `~/Matrix` still contains a previous repository with unrelated history, keep 
 <details>
 <summary><h3>karakeep</h3></summary>
 
-On `mjolnir`, the [room collector](modules/server/synapse/karakeep-links.nix) saves each new picture from the selected Matrix rooms with its caption as a note in Karakeep. Links in the caption also get their own bookmarks.
+On `mjolnir`, the [room collector](modules/server/synapse/karakeep-links.nix) bookmarks **private Nextcloud links** for new pictures, videos, audio and documents in selected Matrix rooms. Open the bookmark while signed in to Nextcloud with access to the file. Karakeep gets the filename, caption and room tag. Web links in the message still get their own bookmarks.
 
-Send the caption in the same message as the picture. The collector shortens captions that exceed Karakeep's note limit and leaves previously saved pictures unchanged.
+The collector reuses the copy under `Pictures/Unconfigured/synapse`. For selected rooms outside the logged bridges it saves the file under `matrix/` there. It indexes just that file and retries if the file or Nextcloud is unavailable. It never creates a public share or uploads the attachment to Karakeep. Encrypted attachments and existing bookmarks stay untouched.
+
+Set `services.synapse.karakeepLinks.nextcloudUrl` to the local Nextcloud address to use this on another host. The archive must be visible in one Nextcloud account's Files. With the setting left at `null`, the original Karakeep upload behavior remains available.
 
 </details>
 

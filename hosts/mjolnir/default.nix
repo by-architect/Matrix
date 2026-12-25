@@ -622,7 +622,12 @@ in
   services.serverApps.user = user;   # ~/Storage/Data/AppData/server, where they all keep their data
   services.openshell.user = user;
   # The shell can start before the first project sync. Leave existing permissions alone.
-  systemd.tmpfiles.rules = [ "d ${home}/${projectsSubdir} :0700 :${user} :users -" ];
+  systemd.tmpfiles.rules = [
+    "d ${home}/${projectsSubdir} :0700 :${user} :users -"
+    # The archive can predate Nextcloud's default access rules on Storage.
+    # Let the container's www-data user read it and new files within it.
+    "a+ ${config.services.synapse.logMediaPath} - - - - u:33:r-x,d:u:33:r-x"
+  ];
   services.openshell.shells = [
     (import ../../matrix/helpers/project-manager-shell.nix {
       inherit pkgs;
@@ -940,6 +945,9 @@ in
     karakeepLinks.migrateLists = true;
     # The rooms whose links and files go into Karakeep, by room id.
     karakeepLinks.rooms = map (id: id + ":" + net.self.dns) private.services.roomIds;
+    # Open the archived file through the same address Nextcloud uses for links.
+    karakeepLinks.nextcloudUrl =
+      config.virtualisation.oci-containers.containers.matrix-server-nextcloud.environment.OVERWRITECLIURL;
 
     /*
     roomAnalyzer.model = "matrix";

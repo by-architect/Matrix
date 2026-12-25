@@ -1039,6 +1039,7 @@ in
   # services.synapse.karakeepLinks.karakeepUrl = "http://127.0.0.1:${karakeep.port}";  # Base URL of the Karakeep instance to file into
   # services.synapse.karakeepLinks.listPrefix = "room: ";  # Put before the room's name to make its list name
   # services.synapse.karakeepLinks.migrateLists = false;  # Tag the bookmarks in the old per-room lists, once
+  # services.synapse.karakeepLinks.nextcloudUrl = null;   # Save private Nextcloud links to room attachments
   # services.synapse.karakeepLinks.rooms = [ ];           # Rooms to collect from; empty means every room
   # services.synapse.karakeepLinks.tagPrefix = "room: ";  # Put before the room's name to make its tag
 
