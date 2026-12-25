@@ -647,8 +647,66 @@ class AccessTest(unittest.TestCase):
             self.assertEqual(remote, ["matrix-project-shell", args[0], "--host", "two",
                                       "--project", "Sample", "--", *args[1:]])
 
+    def test_headless_tmux_codex_uses_the_project_clipboard_only_interactively(self):
+        clients = {"laptop": "192.0.2.1"}
+        self.cfg["sshClipboardClients"] = clients
+        session = self.session()
+        with patch.dict(os.environ, {"TMUX": "socket", "TMUX_PANE": "%2"}, clear=True), \
+                patch.object(sys.stdin, "isatty", return_value=True), \
+                patch.object(sys.stdout, "isatty", return_value=True), \
+                patch.object(clip, "terminal", side_effect=SystemExit) as terminal:
+            self.assertFalse(clip.enabled("codex"))
+            self.assertFalse(clip.enabled("claude", clients))
+            self.assertTrue(clip.enabled("open", clients))
+            with self.assertRaises(SystemExit):
+                session.enter("codex")
+            argv, host, sandbox, action, sources = terminal.call_args.args
+            self.assertEqual(argv[-2:], ["codex", "--no-daemon"])
+            self.assertEqual((host, sandbox(), action, sources), ("one", "sample", "codex", clients))
+            sys.stdin.isatty.return_value = False
+            self.assertFalse(clip.enabled("codex", clients))
+
 
 class ClipboardTest(unittest.TestCase):
+    def test_ssh_fetches_only_image_bytes_and_cleans_up_the_upload(self):
+        clients = {"laptop": "192.0.2.1"}
+        for suffix, data in [(".png", b"\x89PNG\r\n\x1a\n"), (".jpeg", b"\xff\xd8\xff"),
+                             (".webp", b"RIFF....WEBP")]:
+            def fetch(argv, **kwargs):
+                self.assertEqual(argv[0], "ssh")
+                self.assertEqual(argv[-2], "laptop")
+                self.assertIn("BatchMode=yes", argv)
+                self.assertIn("StrictHostKeyChecking=yes", argv)
+                self.assertIn("--type image", argv[-1])
+                kwargs["stdout"].write(data)
+
+            def collect(host, name, path):
+                self.assertEqual((host, name), ("server", "selected"))
+                self.assertEqual(path.read_bytes(), data)
+                self.assertEqual(path.suffix, suffix)
+                return "/tmp/test" + suffix
+
+            with self.subTest(suffix=suffix), \
+                    patch.dict(os.environ, {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22"}, clear=True), \
+                    patch.object(clip.sp, "run", side_effect=fetch), \
+                    patch.object(clip, "upload", side_effect=collect) as upload:
+                result = clip.ssh_image("server", lambda: "selected", clients)
+                self.assertEqual(result, clip.bracketed("/tmp/test" + suffix))
+                self.assertFalse(upload.call_args.args[2].exists())
+
+    def test_ssh_rejects_unknown_clients_failed_reads_and_file_uris(self):
+        with patch.dict(os.environ, {"SSH_CONNECTION": "192.0.2.1 1234 192.0.2.2 22"}, clear=True), \
+                patch.object(clip.sp, "run") as fetch, patch.object(clip, "upload") as upload:
+            with self.assertRaises(clip.PasteError):
+                clip.ssh_image("server", None, {"other": "192.0.2.3"})
+            fetch.assert_not_called()
+            for result in [subprocess.TimeoutExpired("ssh", 20),
+                           lambda *a, **kw: kw["stdout"].write(b"file:///etc/hosts")]:
+                fetch.side_effect = result
+                with self.assertRaises(clip.PasteError):
+                    clip.ssh_image("server", None, {"laptop": "192.0.2.1"})
+            upload.assert_not_called()
+
     def test_image_uploaded_only_to_requested_shell(self):
         def collect(host, sandbox, image):
             self.assertEqual((host, sandbox), ("host", "selected"))

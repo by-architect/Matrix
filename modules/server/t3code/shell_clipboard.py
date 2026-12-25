@@ -1,4 +1,4 @@
-"""Desktop side of the interactive OpenShell terminal. No clipboard socket is shared."""
+"""Host side of the interactive OpenShell terminal. No clipboard socket is shared."""
 
 import errno
 import os
@@ -16,14 +16,70 @@ from urllib.parse import unquote, urlsplit
 import uuid
 
 
-def enabled(action):
-    return (action in ("codex", "open") and sys.stdin.isatty() and sys.stdout.isatty()
-            and bool(os.environ.get("WAYLAND_DISPLAY")))
+def enabled(action, clients=None):
+    if action not in ("codex", "open") or not sys.stdin.isatty() or not sys.stdout.isatty():
+        return False
+    remote = clients and (os.environ.get("TMUX") or os.environ.get("SSH_CONNECTION"))
+    return bool(os.environ.get("WAYLAND_DISPLAY") or remote)
 
 
 def clipboard(*args):
     return sp.check_output(["wl-paste", "--no-newline", *args], timeout=8,
                            stdin=sp.DEVNULL, stderr=sp.DEVNULL)
+
+
+class PasteError(Exception):
+    """A paste failure with a safe message for the terminal."""
+
+
+def ssh_desktop(clients):
+    if os.environ.get("TMUX"):
+        # A pane can outlive its SSH login. Even the session environment can
+        # belong to a second client that already detached.
+        rows = sp.check_output(["tmux", "list-clients", "-F", "#{pane_id} #{client_pid}"],
+                               text=True, timeout=3, stdin=sp.DEVNULL, stderr=sp.DEVNULL)
+        pids = [pid for pane, pid in map(str.split, rows.splitlines())
+                if pane == os.environ.get("TMUX_PANE") and pid.isdecimal()]
+        if len(pids) != 1:
+            raise PasteError("Attach one SSH client to this tmux pane to paste an image.")
+        env = Path(f"/proc/{pids[0]}/environ").read_bytes()
+        match = re.search(rb"(?:^|\0)SSH_CONNECTION=([^ \0]+) ", env)
+        peer = os.fsdecode(match[1]) if match else ""
+    else:
+        peer = os.environ.get("SSH_CONNECTION", "").partition(" ")[0]
+    matches = [name for name, address in clients.items() if peer and address == peer]
+    if len(matches) != 1:
+        raise PasteError("This SSH client is not a configured clipboard desktop.")
+    return matches[0]
+
+
+def ssh_image(host, sandbox, clients):
+    desktop = ssh_desktop(clients)
+    # The desktop's user service manager has the current Wayland environment.
+    # Request only image bytes. File URIs on a client must never select host files.
+    command = ('systemd-run --user --quiet --pipe --wait --collect -p RuntimeMaxSec=15s '
+               '-- "$(command -v wl-paste)" --no-newline --type image')
+    with tempfile.TemporaryDirectory() as folder:
+        image = Path(folder) / "clipboard"
+        with image.open("w+b") as stream:
+            try:
+                sp.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+                        "-o", "StrictHostKeyChecking=yes", "--", desktop, command],
+                       timeout=20, stdin=sp.DEVNULL, stdout=stream, stderr=sp.DEVNULL, check=True)
+            except sp.SubprocessError as exc:
+                raise PasteError("Copy an image and check SSH access back to the desktop.") from exc
+            stream.seek(0)
+            header = stream.read(12)
+        if header.startswith(b"\x89PNG\r\n\x1a\n"):
+            suffix = ".png"
+        elif header.startswith(b"\xff\xd8\xff"):
+            suffix = ".jpeg"
+        elif header.startswith(b"RIFF") and header[8:] == b"WEBP":
+            suffix = ".webp"
+        else:
+            raise PasteError("Copy a PNG, JPEG or WebP image on the desktop.")
+        image = image.rename(image.with_suffix(suffix))
+        return bracketed(upload(host, sandbox(), image))
 
 
 def file_list(raw):
@@ -110,7 +166,7 @@ def write_all(fd, data):
         data = data[os.write(fd, data):]
 
 
-def terminal(command, host, sandbox, action):
+def terminal(command, host, sandbox, action, clients=None):
     # Keep the interactive command on a real TTY, including its terminal size.
     pid, master = pty.fork()
     if not pid:
@@ -151,7 +207,13 @@ def terminal(command, host, sandbox, action):
                     break
                 if not in_paste and data in shortcut:
                     try:
-                        data = paste(host, sandbox, confirm_files)
+                        if clients and not os.environ.get("WAYLAND_DISPLAY"):
+                            data = ssh_image(host, sandbox, clients)
+                        else:
+                            data = paste(host, sandbox, confirm_files)
+                    except PasteError as exc:
+                        print(f"\r\npm shell paste failed. {exc}\r", file=sys.stderr)
+                        data = b""
                     except (ValueError, OSError, sp.SubprocessError) as exc:
                         print(f"\r\npm shell paste failed ({type(exc).__name__}). "
                               "Check the clipboard and selected shell.\r", file=sys.stderr)

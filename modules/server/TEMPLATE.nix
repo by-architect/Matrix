@@ -13,6 +13,10 @@
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude can edit. Stop and
 # reopen a running project after changing the selection.
+# To paste images with Ctrl+V in `pm shell codex` inside remote tmux,
+# map a trusted desktop's SSH name to its incoming address on the server.
+# The server needs SSH access back to the desktop user running Wayland.
+#   services.t3code.sshClipboardClients.laptop = "192.0.2.10";
 # Codex and Claude default to max effort in project shells. Local builds
 # and checks such as `pmc limited nix flake check` work with builds off.
 # For device or system builds, set services.project-manager.pmc.enable

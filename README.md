@@ -591,6 +591,12 @@ Use `pm shell env set 'PATH=$HOME/bin:$PATH'` to extend the shell's command sear
 
 **Copy and paste in Codex** on a Wayland desktop works through the host terminal. In `pm shell codex`, press **Ctrl+V** to paste text, attach an image or paste copied files. Press **Alt+V** if you started Codex manually inside `pm shell`. Confirm a file list with **Y**. Files go to unique paths in the selected sandbox's `/tmp`. Codex attaches pasted image paths and receives other files as paths. The launcher reads the clipboard only on the paste shortcut. **Alt+Y** or `/copy` copies the latest response with the default key bindings. To copy just part of the terminal, hold **Shift** while selecting text in Ghostty and press **Ctrl+Shift+C**.
 
+**Pasting images over SSH** works when you connect from nebuchadnezzar to mjolnir, attach to tmux and run `pm shell codex`. Copy a PNG, JPEG or WebP image on the laptop and press **Ctrl+V** in Codex. Use **Alt+V** if you opened Codex from inside `pm shell`. Use **Ctrl+Shift+V** for text in Ghostty.
+
+On each paste, the host checks which SSH client is attached to the pane. If multiple clients share the pane, detach the others first. The host uses SSH back to the desktop to read just the image and uploads it to the selected sandbox. The sandbox never gets access to the desktop clipboard. To configure another server, set `services.t3code.sshClipboardClients.laptop = "192.0.2.10";` with the desktop's SSH name and address. The desktop needs `wl-paste` and a user systemd session with `WAYLAND_DISPLAY`.
+
+If SSH back to the laptop is unavailable, run `pm shell codex --host mjolnir Kaizen/branches/main` directly on the laptop to open a new session with local clipboard access.
+
 **Codex and Claude default to `max` reasoning effort in PM project shells.** Codex keeps the selected machine's model, keyboard shortcuts, Vim mode, fullscreen and notification preferences. Opening the project refreshes the Codex effort setting even if the desktop uses another level. Use `/model` in Codex or `claude --effort high` in the shell to choose a different level for a session.
 
 Opening a shell refreshes the Matrix tmux colors, status bar, history, pane and window shortcuts, mouse and editing settings. Host plugins, desktop session restore and host project helpers stay on the host. The sandbox keeps its own sign-in setup, permissions and trusted projects. Older images use Neovim if Vim is missing.

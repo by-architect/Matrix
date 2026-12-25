@@ -6,6 +6,7 @@ import shutil
 import subprocess as sp
 import sys
 import tempfile
+import termios
 import time
 import unittest
 
@@ -121,6 +122,52 @@ class TmuxActivity(unittest.TestCase):
         self.tmux("send-keys", "-t", "%4", "echo '✻ Thinking… (3s)'", "Enter")
         self.wait_for(lambda: self.status("%4", "#{E:@matrix-agent}") == "claude")
         self.assertRegex(self.status("%4"), AGENT)
+
+    def test_codex_image_paste_follows_the_attached_ssh_client(self):
+        # Start the pane without a login. A subsequent attach supplies the
+        # desktop, even after a second client changes the session environment.
+        def attach(address):
+            master, slave = os.openpty()
+            self.addCleanup(os.close, master)
+            self.addCleanup(os.close, slave)
+            termios.tcsetwinsize(slave, (24, 100))
+            env = dict(self.env, TERM="xterm-256color", SSH_CONNECTION=f"{address} 1234 192.0.2.2 22")
+            client = self.enterContext(sp.Popen(["tmux", "-S", self.socket, "attach", "-t", "test"],
+                                                env=env, stdin=slave, stdout=slave, stderr=slave))
+            self.addCleanup(client.terminate)
+            self.wait_for(lambda: str(client.pid) in self.tmux("list-clients", "-F", "#{client_pid}").split())
+            return master, os.ttyname(slave), client
+
+        for tool, script in {
+            "ssh": r"""printf '%s' "${@: -2:1}" >> desktop
+printf '\211PNG\r\n\032\nimage'""",
+            "openshell": 'cp "${@: -2:1}" uploaded && printf "%s" "${@: -1}" > destination',
+        }.items():
+            path = self.home / tool
+            path.write_text("#!/usr/bin/env bash\n" + script)
+            path.chmod(0o700)
+        receiver = ("import os, tty, pathlib; tty.setraw(0); print('ready', flush=True); "
+                    "pathlib.Path('received').write_bytes(os.read(0, 4096))")
+        self.tmux("new-window", "-c", str(self.home), sys.executable, "-I", "-B", "-c",
+                  f"import os, sys; sys.path.insert(0, {str(ROOT / 'modules/server/t3code')!r}); "
+                  "import shell_clipboard; os.environ['PATH'] = os.getcwd() + ':' + os.environ['PATH']; "
+                  f"shell_clipboard.terminal([sys.executable, '-c', {receiver!r}], 'host', "
+                  "lambda: 'sample', 'codex', {'laptop': '192.0.2.1', 'other': '192.0.2.3'})")
+        self.wait_for(lambda: "ready" in self.tmux("capture-pane", "-p"))
+        keyboard, _, _ = attach("192.0.2.1")
+        _, other_tty, other = attach("192.0.2.3")
+        os.write(keyboard, b"\x16")
+        self.wait_for(lambda: "Attach one SSH client" in self.tmux("capture-pane", "-p"))
+        self.assertFalse((self.home / "desktop").exists())
+        self.tmux("detach-client", "-t", other_tty)
+        other.wait(timeout=3)
+        os.write(keyboard, b"\x16")
+        self.wait_for(lambda: (self.home / "received").exists() and (self.home / "received").stat().st_size)
+        self.assertEqual((self.home / "desktop").read_text(), "laptop")
+        self.assertEqual((self.home / "uploaded").read_bytes(), b"\x89PNG\r\n\x1a\nimage")
+        dest = (self.home / "destination").read_bytes()
+        self.assertRegex(dest, rb"^/tmp/pm-[a-f0-9]{32}-clipboard\.png$")
+        self.assertEqual((self.home / "received").read_bytes(), b"\x1b[200~" + dest + b"\x1b[201~")
 
     def test_split_priority_and_codex_bell(self):
         self.tmux("bind-key", "-n", "M-n", "display-message", "old")

@@ -83,7 +83,8 @@ let
           { action = "shell env list|remove|reset [name]"; desc = "Show, remove or restore project variables"; }
           { action = "shell list [--host <machine>]"; desc = "List one shell per project on the selected machine"; }
           { action = "shell add [--pick]"; desc = "Add a project to the shared T3 page in your browser"; }
-          { action = "shell [open|claude|codex|t3|pair|stop] [--pick]"; desc = "Use this project or pick a machine and project. Pair prints a one-time link"; }
+          { action = "shell [open|claude|t3|pair|stop] [--pick]"; desc = "Use this project or pick a machine and project. Pair prints a one-time link"; }
+          { action = "shell codex [--pick]"; desc = "Start Codex. Paste an image with Ctrl+V on Wayland or from a configured SSH desktop. Use Alt+V inside pm shell"; }
           { action = "shell <action> --host <machine> [<folder>]"; desc = "Run there using a relative path such as MatrixProject/branches/debug"; }
         ] ++ [
           { action = "<name> <shortcut> [<branch>]"; desc = "Run a git shortcut across every branch folder of a project (every branches* group)"; }

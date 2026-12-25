@@ -1111,8 +1111,9 @@ class Session:
                 command = ["tmux", "new-session", "-s", label, "--", *command]
             directory = self.cwd if str(self.project) in self.access.paths else self.workdir
             argv = [*self.command(directory), "--tty", "--", *command]
-            if shell_clipboard.enabled(action):
-                shell_clipboard.terminal(argv, self.gateway.host, lambda: self.name, action)
+            clients = self.cfg.get("sshClipboardClients")
+            if shell_clipboard.enabled(action, clients):
+                shell_clipboard.terminal(argv, self.gateway.host, lambda: self.name, action, clients)
             os.execvp("openshell", argv)
 
 
@@ -1133,6 +1134,8 @@ def main(config, argv):
     parser = argparse.ArgumentParser(prog="pm shell", formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""One shell per project. Run inside a project or select one explicitly with --pick.
 Codex and Claude default to max effort. Local builds and checks work with builds off.
+Paste an image with Ctrl+V in pm shell codex or Alt+V in pm shell.
+Over SSH, the host needs a configured clipboard desktop and a single client on the tmux pane.
 Project settings on the selected host (use --project NAME outside a project)
   pm shell config                            show all defaults and changes
   pm shell config network on|off             off keeps only Claude and Codex model access
