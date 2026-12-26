@@ -37,6 +37,23 @@ let
         else d)
       old.dependencies;
   });
+
+  # legba: nixpkgs still has 0.11.0, whose sqlx 0.7 does not compile with
+  # Rust 1.100 or later (the never type change). Upstream's 1.x releases
+  # use sqlx 0.8; nixpkgs missed them because their tags dropped the "v".
+  # Use nixpkgs' OpenSSL instead of building one from source. Drop this
+  # once nixpkgs has 1.3.0 or later.
+  legba = pkgs-tools.legba.overrideAttrs (finalAttrs: old: {
+    version = "1.3.0";
+    src = pkgs-tools.fetchFromGitHub {
+      owner = "evilsocket";
+      repo = "legba";
+      tag = finalAttrs.version;
+      hash = "sha256-FrmPR9K/Ci+fm0IzmczgfRHVa1tYYNuaNnlfO9bQwDU=";
+    };
+    cargoHash = "sha256-G/O8no8yIYqpAhEA6r7qYckpTQb/PtV0U+Ysl5R/f9k=";
+    env = old.env // { OPENSSL_NO_VENDOR = true; };
+  });
 in
 {
 
