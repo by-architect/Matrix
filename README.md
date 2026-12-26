@@ -605,7 +605,7 @@ On each paste, the host checks which SSH client is attached to the pane. If mult
 
 If SSH back to the laptop is unavailable, run `pm shell codex --host mjolnir Kaizen/branches/main` directly on the laptop to open a new session with local clipboard access.
 
-**Codex and Claude default to `max` reasoning effort in PM project shells.** Codex keeps the selected machine's model, keyboard shortcuts, Vim mode, fullscreen and notification preferences. Opening the project refreshes the Codex effort setting even if the desktop uses another level. Use `/model` in Codex or `claude --effort high` in the shell to choose a different level for a session.
+**Codex and Claude default to `max` reasoning effort in PM project shells.** Codex keeps the selected machine's model, keyboard shortcuts, Vim mode, fullscreen and notification preferences. Opening the project refreshes the Codex effort setting even if the desktop uses another level. Use `/model` in Codex or `claude --effort high` in the shell to choose a different level for a session. Codex's `/model` lists every model CLIProxyAPI serves, including the Claude models, and then the selected model's effort levels.
 
 Opening a shell refreshes the Matrix tmux colors, status bar, history, pane and window shortcuts, mouse and editing settings. Host plugins, desktop session restore and host project helpers stay on the host. The sandbox keeps its own sign-in setup, permissions and trusted projects. Older images use Neovim if Vim is missing.
 

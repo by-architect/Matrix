@@ -324,6 +324,7 @@ assert rejected "'skill-overlap'";
 assert (codexConfig false).sandbox_workspace_write.writable_roots == skillPaths;
 assert !((codexConfig false) ? model_reasoning_effort);
 assert (codexConfig true).model_reasoning_effort == "max";
+assert (codexConfig false).model_providers.cliproxyapi.model_catalog_url == "http://host.openshell.internal:8017/v1/models";
 assert claude.permissions == {
   additionalDirectories = skillPaths;
   allow = [ "Read(//sandbox/skills/matrix/**)" "Edit(//sandbox/skills/matrix/**)" ];
