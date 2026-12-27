@@ -221,7 +221,7 @@ let
   # super+e: the picker as a launcher, opening what you pick.
   pathOpener = pkgs.writeShellApplication {
     name = "matrix-path-opener";
-    runtimeInputs = [ pathPicker pkgs.util-linux pkgs.coreutils ];
+    runtimeInputs = [ pathPicker pkgs.util-linux pkgs.coreutils pkgs.jq ];
     text = import ./path-opener-script.nix {
       inherit lib;
       inherit (cfg) terminal;
@@ -387,16 +387,16 @@ in
       # GTK_USE_PORTAL=1, GTK 4 needs GDK_DEBUG=portals. Set on Hyprland's env
       # list so every app it starts gets them (joined with hyprland/general.nix).
       env = [
-        "GTK_USE_PORTAL,1"
-        "GDK_DEBUG,portals"
+        { _args = [ "GTK_USE_PORTAL" "1" ]; }
+        { _args = [ "GDK_DEBUG" "portals" ]; }
       ];
 
       # Fullscreen on whichever screen it opens on: the layout fits itself
       # to the window (side panels, then shortcuts, then the preview give
       # way on small screens), so a 1920x1080 monitor and the scaled laptop
       # screen both get every panel.
-      windowrule = [
-        "match:class ^(matrix\\.path-picker)$, fullscreen 1"
+      window_rule = [
+        { match.class = "^(matrix\\.path-picker)$"; fullscreen = true; }
       ];
     };
 

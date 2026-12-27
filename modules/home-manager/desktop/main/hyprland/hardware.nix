@@ -1,75 +1,56 @@
-# hyprland/hardware — screens, keyboard layout, touchpad, mouse and laptop keys.
-# The screen list and touchpad name come from programs.desktop.
+# hyprland/hardware — screens, keyboard layout, touchpad and mouse.
 { config, lib, ... }:
 let
   cfg = config.programs.desktop;
-  scriptsDir = "${config.home.homeDirectory}/.config/hypr/scripts";
+
+  # Keep the host's monitor and workspace lines, but pass tables to Hyprland.
+  fields = line: map lib.trim (lib.splitString "," line);
+  monitorRule = line:
+    let parts = fields line; in
+    if builtins.length parts != 4 then
+      throw "programs.desktop.monitors expects name,mode,position,scale in '${line}'"
+    else
+      builtins.listToAttrs (lib.zipListsWith lib.nameValuePair [ "output" "mode" "position" "scale" ] parts);
+
+  workspaceRule = line:
+    let
+      parts = fields line;
+      field = entry:
+        let
+          pair = builtins.match "([^:]+):(.+)" entry;
+          value = lib.trim (builtins.elemAt pair 1);
+        in
+        if pair == null then throw "Expected a workspace option like 'monitor:DP-2' in '${line}'"
+        else lib.nameValuePair (lib.trim (builtins.head pair))
+          (if value == "true" then true else if value == "false" then false else value);
+    in
+    { workspace = builtins.head parts; } // builtins.listToAttrs (map field (builtins.tail parts));
 in
 {
-  config = {
-    wayland.windowManager.hyprland.settings = {
-      # Screens and their sizes: programs.desktop.monitors.
-      monitor = cfg.monitors;
+  config.wayland.windowManager.hyprland.settings = {
+    monitor = map monitorRule cfg.monitors;
+    workspace_rule = map workspaceRule cfg.workspaces;
 
-      # XWayland (X11) apps look soft at scale 1.6, because Hyprland stretches
-      # them. force_zero_scaling stops that but makes every X11 app tiny, so it
-      # stays off. Better fix: make the app run on Wayland (see apps/lmms).
-      # xwayland.force_zero_scaling = true;
-
-      workspace = cfg.workspaces;
-
-      input = {
-        kb_layout = "tr";
-        kb_variant = "";
-        kb_model = "";
-        kb_options = "caps:escape";
-        kb_rules = "";
-
-        follow_mouse = 1;
-
-        # -1.0 - 1.0, 0 means no modification.
-        sensitivity = 0;
-
-        touchpad = {
-          natural_scroll = true;
-        };
-      };
-
-      gesture = [
-        "4, horizontal, workspace"
-        "3, up, scale: 1.5, fullscreen"
-      ];
-
-      device = [
-        {
-          name = "epic-mouse-v1";
-          sensitivity = -0.5;
-        }
-        {
-          name = cfg.touchpadDevice;
-          enabled = true;
-        }
-      ];
-
-      binde = [
-        # decrease/increase keyboard brightness
-        ", xf86KbdBrightnessDown, exec, ${scriptsDir}/brightness-kbd.sh --dec"
-        ", xf86KbdBrightnessUp, exec, ${scriptsDir}/brightness-kbd.sh --inc"
-        # decrease/increase monitor brightness
-        ", xf86MonBrightnessDown, exec, ${scriptsDir}/brightness.sh --dec"
-        ", xf86MonBrightnessUp, exec, ${scriptsDir}/brightness.sh --inc"
-      ];
-
-      bind = [
-        # ASUS Armory crate button
-        ", xf86Launch1, exec, rog-control-center"
-        # FN+F4 Switch keyboard RGB profile
-        ", xf86Launch3, exec, asusctl led-mode -n"
-        # FN+F5 change of fan profiles (Quite, Balance, Performance)
-        ", xf86Launch4, exec, asusctl profile -n"
-        # disable touchpad
-        ", xf86TouchpadToggle, exec, ${scriptsDir}/touchpad.sh"
-      ];
+    # Keep XWayland scaling on. Disabling it makes X11 apps tiny at 1.6.
+    config.input = {
+      kb_layout = "tr";
+      kb_variant = "";
+      kb_model = "";
+      kb_options = "caps:escape";
+      kb_rules = "";
+      follow_mouse = 1;
+      sensitivity = 0;
+      touchpad.natural_scroll = true;
     };
+
+    gesture = [
+      { fingers = 4; direction = "horizontal"; action = "workspace"; }
+      { fingers = 3; direction = "up"; scale = 1.5; action = "fullscreen"; }
+    ];
+
+    device = [
+      { name = "epic-mouse-v1"; sensitivity = -0.5; }
+      { name = cfg.touchpadDevice; enabled = true; }
+    ];
   };
 }

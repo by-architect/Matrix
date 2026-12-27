@@ -179,7 +179,7 @@ in
         lt = "lx tree";
         nx-gen = "sudo nix-env --list-generations --profile /nix/var/nix/profiles/system";
         sl-cp-here-from-trash = "cp -rf $(fd . ~/.local/share/Trash | fzf) ./";
-        nx-lock-screen = "hyprctl --instance 0 \'keyword misc:allow_session_lock_restore 1\' && hyprctl --instance 0 \'dispatch exec hyprlock\'";
+        nx-lock-screen = ''hyprctl --instance 0 eval "hl.config({ misc = { allow_session_lock_restore = true } }) hl.exec_cmd('hyprlock')"'';
       };
 
       oh-my-zsh = {

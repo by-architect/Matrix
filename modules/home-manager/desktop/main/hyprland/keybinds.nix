@@ -1,10 +1,8 @@
-# hyprland/keybinds — Hyprland's key binds (`bind`) and mouse drag binds (`bindm`).
-# Each line: modifiers, key, dispatcher (and its argument); the comment says what it does.
-# SUPER + <number row> uses keycodes (code:10 is 1), because the layout in use does not
-# put plain numbers on that row.
+# hyprland/keybinds — window, app, laptop and mouse shortcuts.
 { lib, config, ... }:
 let
-  phone = config.programs.desktop.phone;
+  inherit (config.programs.desktop) phone touchpadDevice;
+  toLua = lib.generators.toLua { };
 
   # Presses a key on the phone (logos): SSH to it, and there adb sends the
   # key to the phone itself.
@@ -32,129 +30,122 @@ in
     };
   };
 
-  config = {
-    wayland.windowManager.hyprland.settings.bind = [
-      # Windows
-      "SUPER, Q, killactive"  # Close the focused window
-      "SUPER, H, pseudo"  # Toggle pseudo-tiling (dwindle)
-      "SUPER, G, togglegroup"  # Group or ungroup the focused window
-      "SUPER, F, fullscreen"  # Toggle fullscreen
-      "ALT, tab, cyclenext"  # Cycle to the next window and raise it
-      "ALT, tab, bringactivetotop"  # Cycle to the next window and raise it
+  config.wayland.windowManager.hyprland.extraConfig = ''
+    do
+      local function run(keys, command, flags)
+        hl.bind(keys, hl.dsp.exec_cmd(command), flags)
+      end
 
-      # Session
-      "CTRL ALT, delete, exec, hyprctl dispatch exit"  # Exit Hyprland
-      "CTRL ALT SHIFT, delete, exec, poweroff"  # Power off
-      "SUPER, delete, exec, systemctl hibernate"  # Hibernate
+      -- Windows
+      hl.bind("SUPER + Q", hl.dsp.window.close())
+      hl.bind("SUPER + H", hl.dsp.window.pseudo())
+      hl.bind("SUPER + G", hl.dsp.group.toggle())
+      hl.bind("SUPER + F", hl.dsp.window.fullscreen())
+      hl.bind("ALT + tab", hl.dsp.window.cycle_next())
+      hl.bind("ALT + tab", hl.dsp.window.bring_to_top())
+      hl.bind("SUPER + mouse:272", hl.dsp.window.drag(), { mouse = true })
+      hl.bind("SUPER + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
-      # Workspaces
-      "SUPER CTRL, K, workspace, e+1"  # Next non-empty workspace
-      "SUPER CTRL, J, workspace, e-1"  # Previous non-empty workspace
-      "SUPER CTRL SHIFT, J, movetoworkspace, -1"  # Move window one workspace left
-      "SUPER CTRL SHIFT, K, movetoworkspace, +1"  # Move window one workspace right
+      -- Session
+      hl.bind("CTRL + ALT + delete", hl.dsp.exit())
+      run("CTRL + ALT + SHIFT + delete", "poweroff")
+      run("SUPER + delete", "systemctl hibernate")
 
-      # Apps
-      "SUPER, T, exec, ghostty"  # Open a terminal
-      "SUPER, E, exec, matrix-path-opener"  # Find a file and open it (the file picker)
-      "SUPER SHIFT, E, exec, nautilus"  # Open the file manager
-      "SUPER CTRL, 1, exec, obsidian"  # Open Obsidian
-      "SUPER CTRL, 2, exec, virt-manager"  # Open virt-manager
-      "SUPER CTRL, 3, exec, signal-desktop"  # Open Signal
-      "SUPER CTRL, 4, exec, zapzap"  # Open ZapZap
+      -- Workspaces
+      hl.bind("SUPER + CTRL + K", hl.dsp.focus({ workspace = "e+1" }))
+      hl.bind("SUPER + CTRL + J", hl.dsp.focus({ workspace = "e-1" }))
+      hl.bind("SUPER + CTRL + SHIFT + J", hl.dsp.window.move({ workspace = "-1" }))
+      hl.bind("SUPER + CTRL + SHIFT + K", hl.dsp.window.move({ workspace = "+1" }))
 
-      # Shell
-      "SUPER SHIFT, K, exec, dms ipc call notificationLine recall"  # Put the most recent hidden notification back on the stack
-      "SUPER SHIFT, J, exec, dms ipc call notificationLine dismiss"  # Dismiss the newest notification line
-      "SUPER SHIFT, O, exec, dms ipc call notificationLine dismissOldest"  # Dismiss the oldest notification line
-      "SUPER SHIFT, C, exec, dms ipc call notificationLine clear"  # Clear all notification lines (kept in the notification centre)
-      "SUPER SHIFT, P, exec, dms ipc call notificationLine clearAll"  # Clear all notification lines and the notification centre
-      "SUPER, N, exec, dms ipc call notificationPanel toggle"  # Toggle the notification panel
+      -- Use the physical number row on any layout. Code 10 is 1, code 19 is 0.
+      for i = 1, 10 do
+        local key = "code:" .. (i + 9)
+        hl.bind("SUPER + " .. key, hl.dsp.focus({ workspace = i }))
+        hl.bind("SUPER + SHIFT + " .. key, hl.dsp.window.move({ workspace = i }))
+      end
 
-      # Apps
-      "SUPER, B, exec, ghostty -e matrix monitor"  # Open matrix monitor, the live screen of every machine
+      -- Apps
+      run("SUPER + T", "ghostty")  -- Open a terminal
+      run("SUPER + E", "matrix-path-opener")  -- Find a file and open it (the file picker)
+      run("SUPER + SHIFT + E", "nautilus")  -- Open the file manager
+      run("SUPER + CTRL + 1", "obsidian")  -- Open Obsidian
+      run("SUPER + CTRL + 2", "virt-manager")  -- Open virt-manager
+      run("SUPER + CTRL + 3", "signal-desktop")  -- Open Signal
+      run("SUPER + CTRL + 4", "zapzap")  -- Open ZapZap
 
-      # Shell
-      "SUPER, I, exec, dms ipc call mediaPanel toggle"  # Toggle the media panel
-      "SUPER, M, exec, dms ipc call controlPanel toggle"  # Toggle the control panel
-      "SUPER, W, exec, dms ipc call quickNotes toggle"  # Toggle quick notes (the Nextcloud task list)
-      "SUPER, odiaeresis, exec, dms ipc call processPanel toggle"  # Toggle the processPanel centre
-      "SUPER, ccedilla, exec, dms ipc call wallpaperSearch toggle"  # Toggle wallpaper search
-      "SUPER, L, exec, dms ipc call lock lock"  # Lock the screen
-      "SUPER, D, exec, dms ipc call dash toggle"  # Toggle the dashboard
-      "SUPER, O, exec, dms ipc call launcher toggle"  # Toggle the app launcher
-      "SUPER, P, exec, dms ipc call clipboard toggle"  # Toggle the clipboard history
-      "SUPER, S, exec, dms ipc call settings toggle"  # Toggle settings
-      "SUPER, A, exec, dms ipc call translate toggle"  # Toggle the translator
-      "SUPER, tab, exec, dms ipc call chat next"  # Next chat
-      "SUPER SHIFT, tab, exec, dms ipc call chat previous"  # Previous chat
-      "SUPER, Comma, exec, dms ipc call launcher openQuery \"cl \""  # Toggle Action Runner
+      -- Shell
+      run("SUPER + SHIFT + K", "dms ipc call notificationLine recall")  -- Put the most recent hidden notification back on the stack
+      run("SUPER + SHIFT + J", "dms ipc call notificationLine dismiss")  -- Dismiss the newest notification line
+      run("SUPER + SHIFT + O", "dms ipc call notificationLine dismissOldest")  -- Dismiss the oldest notification line
+      run("SUPER + SHIFT + C", "dms ipc call notificationLine clear")  -- Clear all notification lines (kept in the notification centre)
+      run("SUPER + SHIFT + P", "dms ipc call notificationLine clearAll")  -- Clear all notification lines and the notification centre
+      run("SUPER + N", "dms ipc call notificationPanel toggle")  -- Toggle the notification panel
 
-      # Screenshots
-      ", Print, exec, dms ipc call screenCatcher toggle"  # Start or stop screen capture
-      "SUPER, Print, exec, dms ipc call screenCatcher stop"  # Stop screen capture
-      "SUPER SHIFT, Print, exec, dms screenshot"  # Take a screenshot
+      -- Apps
+      run("SUPER + B", "ghostty -e matrix monitor")  -- Open matrix monitor, the live screen of every machine
 
-      # Media
-      "SUPER, U, exec, playerctl play-pause"  # Play or pause
-      "SUPER, idotless, exec, playerctl next"  # Next track
-      "SUPER, Y, exec, playerctl previous"  # Previous track
-      "SUPER SHIFT, U, exec, ghostty -e rmpc"  # Open the music player
-      "SUPER SHIFT, Y, exec, playerctl position 5-"  # Seek back 5 seconds
-      "SUPER SHIFT, idotless, exec, playerctl position 5+"  # Seek forward 5 seconds
-      ", XF86AudioPlay, exec, playerctl play-pause"  # Play or pause
-      ", XF86AudioPause, exec, playerctl play-pause"  # Play or pause
-      ", XF86AudioNext, exec, playerctl next"  # Next track
-      ", XF86AudioPrev, exec, playerctl previous"  # Previous track
-      ", XF86AudioStop, exec, playerctl stop"  # Stop playback
+      -- Shell
+      run("SUPER + I", "dms ipc call mediaPanel toggle")  -- Toggle the media panel
+      run("SUPER + M", "dms ipc call controlPanel toggle")  -- Toggle the control panel
+      run("SUPER + W", "dms ipc call quickNotes toggle")  -- Toggle quick notes (the Nextcloud task list)
+      run("SUPER + odiaeresis", "dms ipc call processPanel toggle")  -- Toggle the processPanel centre
+      run("SUPER + ccedilla", "dms ipc call wallpaperSearch toggle")  -- Toggle wallpaper search
+      run("SUPER + L", "dms ipc call lock lock")  -- Lock the screen
+      run("SUPER + D", "dms ipc call dash toggle")  -- Toggle the dashboard
+      run("SUPER + O", "dms ipc call launcher toggle")  -- Toggle the app launcher
+      run("SUPER + P", "dms ipc call clipboard toggle")  -- Toggle the clipboard history
+      run("SUPER + S", "dms ipc call settings toggle")  -- Toggle settings
+      run("SUPER + A", "dms ipc call translate toggle")  -- Toggle the translator
+      run("SUPER + tab", "dms ipc call chat next")  -- Next chat
+      run("SUPER + SHIFT + tab", "dms ipc call chat previous")  -- Previous chat
+      run("SUPER + Comma", "dms ipc call launcher openQuery \"cl \"")  -- Toggle Action Runner
 
-      # Audio
-      ", XF86AudioRaiseVolume, exec, wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+"  # Volume up
-      ", XF86AudioLowerVolume, exec, wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-"  # Volume down
-      ", XF86AudioMute, exec, wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"  # Mute output
-      ", XF86AudioMicMute, exec, wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle"  # Mute microphone
-      "SHIFT, XF86AudioRaiseVolume, exec, ${logosKey "24"}"  # Volume up on logos (the phone)
-      "SHIFT, XF86AudioLowerVolume, exec, ${logosKey "25"}"  # Volume down on logos (the phone)
-      "SHIFT, XF86AudioMute, exec, ${logosKey "164"}"  # Mute logos (the phone)
+      -- Screenshots
+      run("Print", "dms ipc call screenCatcher toggle")  -- Start or stop screen capture
+      run("SUPER + Print", "dms ipc call screenCatcher stop")  -- Stop screen capture
+      run("SUPER + SHIFT + Print", "dms screenshot")  -- Take a screenshot
 
-      # Hardware
-      ", XF86MonBrightnessUp, exec, brightnessctl set 5%+"  # Screen brightness up
-      ", XF86MonBrightnessDown, exec, brightnessctl set 5%-"  # Screen brightness down
-      ", XF86KbdBrightnessUp, exec, brightnessctl --device='*kbd_backlight' set 33%+"  # Keyboard backlight up
-      ", XF86KbdBrightnessDown, exec, brightnessctl --device='*kbd_backlight' set 33%-"  # Keyboard backlight down
-      ", XF86Display, exec, wdisplays"  # Open display settings
-      ", XF86WLAN, exec, nmcli radio wifi toggle"  # Toggle Wi-Fi
-      ", XF86Bluetooth, exec, rfkill toggle bluetooth"  # Toggle Bluetooth
-      ", XF86PowerOff, exec, systemctl poweroff"  # Power off
-      ", XF86Sleep, exec, systemctl hibernate"  # Hibernate
-      ", XF86TouchpadToggle, exec, hyprctl keyword \"device:touchpad:enabled\" \"$(hyprctl devices -j | jq '.touchpads[0].enabled' | grep -q 'true' && echo 'false' || echo 'true')\""  # Toggle the touchpad
+      -- Media
+      run("SUPER + U", "playerctl play-pause")  -- Play or pause
+      run("SUPER + idotless", "playerctl next")  -- Next track
+      run("SUPER + Y", "playerctl previous")  -- Previous track
+      run("SUPER + SHIFT + U", "ghostty -e rmpc")  -- Open the music player
+      run("SUPER + SHIFT + Y", "playerctl position 5-")  -- Seek back 5 seconds
+      run("SUPER + SHIFT + idotless", "playerctl position 5+")  -- Seek forward 5 seconds
+      run("XF86AudioPlay", "playerctl play-pause")  -- Play or pause
+      run("XF86AudioPause", "playerctl play-pause")  -- Play or pause
+      run("XF86AudioNext", "playerctl next")  -- Next track
+      run("XF86AudioPrev", "playerctl previous")  -- Previous track
+      run("XF86AudioStop", "playerctl stop")  -- Stop playback
 
-      # Workspaces
-      "SUPER, code:10, workspace, 1"  # Switch to workspace 1
-      "SUPER, code:11, workspace, 2"  # Switch to workspace 2
-      "SUPER, code:12, workspace, 3"  # Switch to workspace 3
-      "SUPER, code:13, workspace, 4"  # Switch to workspace 4
-      "SUPER, code:14, workspace, 5"  # Switch to workspace 5
-      "SUPER, code:15, workspace, 6"  # Switch to workspace 6
-      "SUPER, code:16, workspace, 7"  # Switch to workspace 7
-      "SUPER, code:17, workspace, 8"  # Switch to workspace 8
-      "SUPER, code:18, workspace, 9"  # Switch to workspace 9
-      "SUPER, code:19, workspace, 10"  # Switch to workspace 10
-      "SUPER SHIFT, code:10, movetoworkspace, 1"  # Move window to workspace 1
-      "SUPER SHIFT, code:11, movetoworkspace, 2"  # Move window to workspace 2
-      "SUPER SHIFT, code:12, movetoworkspace, 3"  # Move window to workspace 3
-      "SUPER SHIFT, code:13, movetoworkspace, 4"  # Move window to workspace 4
-      "SUPER SHIFT, code:14, movetoworkspace, 5"  # Move window to workspace 5
-      "SUPER SHIFT, code:15, movetoworkspace, 6"  # Move window to workspace 6
-      "SUPER SHIFT, code:16, movetoworkspace, 7"  # Move window to workspace 7
-      "SUPER SHIFT, code:17, movetoworkspace, 8"  # Move window to workspace 8
-      "SUPER SHIFT, code:18, movetoworkspace, 9"  # Move window to workspace 9
-      "SUPER SHIFT, code:19, movetoworkspace, 10"  # Move window to workspace 10
-    ];
+      -- Audio
+      run("XF86AudioRaiseVolume", "wpctl set-volume -l 1.5 @DEFAULT_AUDIO_SINK@ 5%+")  -- Volume up
+      run("XF86AudioLowerVolume", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-")  -- Volume down
+      run("XF86AudioMute", "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")  -- Mute output
+      run("XF86AudioMicMute", "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle")  -- Mute microphone
+      run("SHIFT + XF86AudioRaiseVolume", ${toLua (logosKey "24")})  -- Volume up on logos (the phone)
+      run("SHIFT + XF86AudioLowerVolume", ${toLua (logosKey "25")})  -- Volume down on logos (the phone)
+      run("SHIFT + XF86AudioMute", ${toLua (logosKey "164")})  -- Mute logos (the phone)
 
-    wayland.windowManager.hyprland.settings.bindm = [
-      # Mouse
-      "SUPER, mouse:272, movewindow"  # Drag with left click to move a window
-      "SUPER, mouse:273, resizewindow"  # Drag with right click to resize a window
-    ];
-  };
+      -- Hardware
+      run("XF86MonBrightnessUp", "brightnessctl set 5%+", { repeating = true })
+      run("XF86MonBrightnessDown", "brightnessctl set 5%-", { repeating = true })
+      run("XF86KbdBrightnessUp", "brightnessctl --device='*kbd_backlight' set 33%+", { repeating = true })
+      run("XF86KbdBrightnessDown", "brightnessctl --device='*kbd_backlight' set 33%-", { repeating = true })
+      run("XF86Launch1", "rog-control-center")
+      run("XF86Launch3", "asusctl led-mode -n")
+      run("XF86Launch4", "asusctl profile -n")
+      run("XF86Display", "wdisplays")  -- Open display settings
+      run("XF86WLAN", "nmcli radio wifi toggle")  -- Toggle Wi-Fi
+      run("XF86Bluetooth", "rfkill toggle bluetooth")  -- Toggle Bluetooth
+      run("XF86PowerOff", "systemctl poweroff")  -- Power off
+      run("XF86Sleep", "systemctl hibernate")  -- Hibernate
+
+      local touchpadEnabled = true
+      hl.bind("XF86TouchpadToggle", function()
+        touchpadEnabled = not touchpadEnabled
+        hl.device({ name = ${toLua touchpadDevice}, enabled = touchpadEnabled })
+      end)
+    end
+  '';
 }
