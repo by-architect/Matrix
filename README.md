@@ -171,9 +171,24 @@ Run these commands from any folder. Leave off the host name to work on the curre
 
 On the selected host, Matrix asks a running Docker service to remove unused build cache and untagged images that no container uses. It keeps tagged images, running and stopped containers, volumes and networks. Docker errors appear in the cleanup log and the rest of the cleanup continues.
 
-For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of these commands while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued.
+For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of these commands while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
-These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
+To end a job, add `--stop` to the command that started it:
+
+| Command | What it stops |
+| --- | --- |
+| `matrix build --stop` | The build running on this machine, including a phone build |
+| `matrix update mjolnir --stop` | The update running on mjolnir |
+| `matrix security-update --stop` | A manual or automatic security update |
+| `matrix clean --stop` | A manual or automatic cleanup. Files already deleted stay deleted. |
+
+The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. If another kind of job is running, the command leaves it alone and shows how to stop it.
+
+**A job that is already installing has to finish.** Stopping then could leave the system half changed, so `--stop` refuses. For a phone, this starts when the files are sent. Stopping an update restores `flake.lock` unless the change is already committed. In that case the commit stays and the next `matrix update` pushes it.
+
+After `matrix clean --stop`, automatic cleanup waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
+
+These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to build and switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
 Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. A failed pull, update, commit or push stops the build.
 
@@ -789,6 +804,14 @@ The bridge checks storage on each trusted computer and phone at startup and ever
 Healthy disks stay quiet. If usage stays high, the room repeats the alert every six hours by default. Freeing space resets the alert for the next increase. A device going offline does not reset its alerts or delay checks on other devices. The room uses its own limits, so desktop warnings stay unchanged.
 
 Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
+
+#### Email replies
+
+In a mailbox room you can reply to any message of an email conversation. That includes your own earlier replies and the bot's "Email has been sent" notices. The confirmation appears in the thread of the conversation's first message. [Postmoogle](modules/server/synapse/postmoogle.nix) runs with a [patch](modules/server/synapse/postmoogle-replies.patch) for this. Once an upstream image includes the fix, set that image and turn the patch off.
+
+```nix
+services.synapse.bridges.postmoogle.package = null;
+```
 
 #### Security
 

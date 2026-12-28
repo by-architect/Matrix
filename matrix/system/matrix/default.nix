@@ -112,7 +112,7 @@ let
       adbPort = device.adb.port or null;
     }) (lib.filterAttrs (name: _: net.canReach hostName name) hostData)));
 
-  # Only the system switch and system cleanup run as root. Pin the checkout,
+  # Only the system build, switch and cleanup run as root. Pin the checkout,
   # host and commands in the Nix store so the caller cannot supply arguments.
   matrixCheckout = "${net.self.home}/Matrix";
   systemJob = pkgs.writeShellScript "matrix-system-${hostName}" ''
@@ -120,9 +120,25 @@ let
     export PATH=/run/current-system/sw/bin
     cd /
     [[ $# == 1 ]] || exit 2
+    # Without this, a stopped Docker cleanup would go on to the next command.
+    trap 'exit 130' INT
+    # Only root can write here. The link also keeps the result from cleanup.
+    built=/run/matrix-build
     case "$1" in
+      # Separate steps, so matrix build --stop can end a build and still
+      # leave a system that has started changing alone.
+      build)
+        mkdir -p -m 0700 "$built"
+        cd "$built"
+        rm -f result
+        exec nixos-rebuild build --flake ${lib.escapeShellArg "${matrixCheckout}#${hostName}"} --impure
+        ;;
       switch)
-        exec nixos-rebuild switch --flake ${lib.escapeShellArg "${matrixCheckout}#${hostName}"} --impure
+        if ! system="$(readlink -e "$built/result")"; then
+          echo "No finished build to switch to." >&2
+          exit 1
+        fi
+        exec nixos-rebuild switch --store-path "$system"
         ;;
       clean)
         nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system
@@ -529,6 +545,7 @@ let
           { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
           { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
           { action = "clean [host]"; desc = "Clean up Nix and Docker. Local runs also permanently empty your home Trash."; }
+          { action = "<any of these> --stop"; desc = "Safely stop that job, like matrix build --stop or matrix update mjolnir --stop"; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
           { action = "devices"; desc = "Which devices answer over SSH, NixOS or not"; }
@@ -582,7 +599,7 @@ let
     # own; the rest get one made from their line (see printer-helper-lib).
     topics = map (name: {
       inherit name;
-      usage = "matrix ${name} [host]";
+      usage = "matrix ${name} [host] [--stop]";
       description = {
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
         update = "Pull main in ~/Matrix, update the flake, commit only flake.lock, push and rebuild.";
@@ -596,6 +613,8 @@ let
           { action = "permissions"; desc = "The main user on each NixOS host can run this job without a sudo password."; }
           { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
           { action = "already busy"; desc = "Follow the running job, including automatic security updates, without starting another."; }
+          { action = "--stop"; desc = "Safely end the running ${name} and release its locks.${
+            lib.optionalString (name != "clean") " Once the new system is being installed, it has to finish."}"; }
         ] ++ lib.optionals (name == "clean") [
           { action = "Trash"; desc = "Only your home Trash on the system disk. Remote runs and Trash on mounted drives are excluded."; }
           { action = "Docker"; desc = "If Docker is running, remove unused build cache and untagged images no container uses. Keep containers, volumes, networks and tagged images."; }
@@ -855,7 +874,7 @@ let
     # how check-version --online asks GitHub.
     # pipewire, playerctl and mpc are for `matrix voice`: the default output,
     # the media players, the phone's MPD.
-    runtimeInputs = with pkgs; [ openssh jq coreutils util-linux systemd gnugrep findutils iproute2 less curl pipewire playerctl mpc tmux ];
+    runtimeInputs = with pkgs; [ openssh jq coreutils util-linux systemd gnugrep gnused findutils iproute2 less curl pipewire playerctl mpc tmux ];
 
     # SC2016: the readers pass literal, unexpanded scripts into `bash -c
     # '...'` (both a local setsid wrapper and the remote ssh command) — the
@@ -1130,7 +1149,7 @@ in
         commands = map (action: {
           command = "${systemJob} ${action}";
           options = [ "NOSETENV" "NOPASSWD" ];
-        }) [ "switch" "clean" ];
+        }) [ "build" "switch" "clean" ];
       }];
 
       # inotify needs one watch per folder, counted per user. The kernel's
@@ -1184,6 +1203,7 @@ in
           Type = "oneshot";
           ExecStart = "${lib.getExe matrixApp} security-update";
           TimeoutStartSec = "infinity";
+          SuccessExitStatus = "130"; # Stopped with matrix security-update --stop.
           SyslogIdentifier = "matrix-security-update";
         };
       };
@@ -1225,7 +1245,11 @@ in
             if [[ -e $cleaned ]]; then rm -f -- "$cleaned"; fi
           elif [[ ! -e $cleaned ]]; then
             echo "System disk is $used% full. Running matrix clean on ${hostName}."
-            MATRIX_AUTO_CLEAN=1 ${lib.getExe matrixApp} clean
+            MATRIX_AUTO_CLEAN=1 ${lib.getExe matrixApp} clean || {
+              rc=$?
+              if (( rc != 130 )); then exit "$rc"; fi
+              echo "Stopped by hand. Waiting until usage drops before cleaning again."
+            }
             touch "$cleaned"
           fi
         '';

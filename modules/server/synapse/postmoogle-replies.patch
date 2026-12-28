@@ -1,0 +1,396 @@
+diff --git a/internal/bot/email.go b/internal/bot/email.go
+index d4f6763..ac1fedb 100644
+--- a/internal/bot/email.go
++++ b/internal/bot/email.go
+@@ -35,6 +35,9 @@ const (
+ 	eventCcKey         = "cc.etke.postmoogle.cc"
+ )
+ 
++// maxReplyDepth is how many replies to replies are followed to find the email they answer
++const maxReplyDepth = 100
++
+ var ErrNoRoom = errors.New("room not found")
+ 
+ // SetSendmail sets mail sending func to the bot
+@@ -347,6 +350,7 @@ func (b *Bot) SendEmailReply(ctx context.Context) {
+ 	defer b.unlock(ctx, evt.RoomID, evt.ID)
+ 
+ 	meta := b.getParentEmail(ctx, evt, mailbox)
++	ctx = threadIDToContext(ctx, meta.ThreadID)
+ 
+ 	if meta.To == "" {
+ 		b.Error(ctx, "cannot find parent email and continue the thread. Please, start a new email thread")
+@@ -487,37 +491,77 @@ func (e *parentEmail) calculateRecipients(from string, forwardedFrom []string) {
+ 	e.Recipients = rcpts
+ }
+ 
++// getEvent returns a decrypted event of the room, or nil
++func (b *Bot) getEvent(ctx context.Context, roomID id.RoomID, eventID id.EventID) *event.Event {
++	evt, err := b.lp.GetClient().GetEvent(ctx, roomID, eventID)
++	if err != nil {
++		b.log.Error().Err(err).Str("eventID", eventID.String()).Msg("cannot get parent event")
++		return nil
++	}
++	linkpearl.ParseContent(evt, b.log)
++	if evt.Type != event.EventEncrypted {
++		return evt
++	}
++
++	decrypted, err := b.lp.GetClient().Crypto.Decrypt(ctx, evt)
++	if err != nil {
++		b.log.Error().Err(err).Str("eventID", eventID.String()).Msg("cannot decrypt parent event")
++		return nil
++	}
++	return decrypted
++}
++
++// isEmail tells whether the event has the email metadata needed to answer it
++func isEmail(evt *event.Event) bool {
++	return evt != nil && linkpearl.EventField[string](&evt.Content, eventMessageIDkey) != ""
++}
++
++// findThread follows replies and threads up to the event that started the conversation, the only one that can have a thread
++func (b *Bot) findThread(ctx context.Context, roomID id.RoomID, eventID id.EventID) (threadID id.EventID, target *event.Event) {
++	threadID = eventID
++	for range maxReplyDepth {
++		evt := b.getEvent(ctx, roomID, threadID)
++		if evt == nil {
++			break
++		}
++		if target == nil {
++			target = evt
++		}
++		parentID := linkpearl.GetParent(evt)
++		if parentID == "" || parentID == threadID {
++			break
++		}
++		threadID = parentID
++	}
++	return threadID, target
++}
++
+ func (b *Bot) getParentEvent(ctx context.Context, evt *event.Event) (id.EventID, *event.Event) {
+ 	content := evt.Content.AsMessage()
+-	threadID := linkpearl.EventParent(evt.ID, content)
+-	b.log.Debug().Str("eventID", evt.ID.String()).Str("threadID", threadID.String()).Msg("looking up for the parent event within thread")
+-	if threadID == evt.ID {
++	parentID := linkpearl.EventParent(evt.ID, content)
++	b.log.Debug().Str("eventID", evt.ID.String()).Str("parentID", parentID.String()).Msg("looking up for the parent event within thread")
++	if parentID == evt.ID {
+ 		b.log.Debug().Str("eventID", evt.ID.String()).Msg("event is the thread itself")
+-		return threadID, evt
++		return parentID, evt
++	}
++
++	threadID, target := b.findThread(ctx, evt.RoomID, parentID)
++	// a reply to one email of the thread answers that email, any other reply answers the last one
++	if content.RelatesTo.GetThreadParent() == "" && parentID != threadID && isEmail(target) {
++		return threadID, target
+ 	}
++
+ 	lastEventID := b.getLastEventID(ctx, evt.RoomID, threadID)
+ 	b.log.Debug().Str("eventID", evt.ID.String()).Str("threadID", threadID.String()).Str("lastEventID", lastEventID.String()).Msg("the last event of the thread (and parent of the event) has been found")
+ 	if lastEventID == evt.ID {
+ 		return threadID, evt
+ 	}
+-	parentEvt, err := b.lp.GetClient().GetEvent(ctx, evt.RoomID, lastEventID)
+-	if err != nil {
+-		b.log.Error().Err(err).Msg("cannot get parent event")
+-		return threadID, nil
+-	}
+-	linkpearl.ParseContent(parentEvt, b.log)
+-
+-	if ok, _ := b.lp.GetMachine().StateStore.IsEncrypted(ctx, evt.RoomID); !ok { //nolint:errcheck // that's fine
+-		return threadID, parentEvt
++	parentEvt := b.getEvent(ctx, evt.RoomID, lastEventID)
++	// the last event may be deleted, the email that started the thread can still be answered
++	if !isEmail(parentEvt) && lastEventID != threadID {
++		parentEvt = b.getEvent(ctx, evt.RoomID, threadID)
+ 	}
+-
+-	decrypted, err := b.lp.GetClient().Crypto.Decrypt(ctx, parentEvt)
+-	if err != nil {
+-		b.log.Error().Err(err).Msg("cannot decrypt parent event")
+-		return threadID, nil
+-	}
+-
+-	return threadID, decrypted
++	return threadID, parentEvt
+ }
+ 
+ func (b *Bot) getParentEmail(ctx context.Context, evt *event.Event, newFromMailbox string) *parentEmail {
+diff --git a/internal/bot/reply_test.go b/internal/bot/reply_test.go
+new file mode 100644
+index 0000000..4446ec7
+--- /dev/null
++++ b/internal/bot/reply_test.go
+@@ -0,0 +1,269 @@
++package bot
++
++import (
++	"context"
++	"encoding/json"
++	"fmt"
++	"net/http"
++	"net/http/httptest"
++	"net/url"
++	"regexp"
++	"slices"
++	"strings"
++	"sync"
++	"testing"
++
++	"maunium.net/go/mautrix/event"
++	"maunium.net/go/mautrix/id"
++
++	"github.com/etkecc/postmoogle/internal/bot/config"
++	"github.com/etkecc/postmoogle/internal/utils"
++)
++
++const (
++	replyOwner = "@owner:example.org"
++	replyBot   = "@bot:example.org"
++)
++
++// replyRoom keeps the events of one mailbox room and refuses the threads that Synapse refuses
++type replyRoom struct {
++	mu     sync.Mutex
++	order  []string
++	events map[string]map[string]any
++	next   http.Handler
++}
++
++func (r *replyRoom) add(eventID, sender string, content map[string]any) {
++	r.order = append(r.order, eventID)
++	r.events[eventID] = map[string]any{
++		"event_id": eventID, "room_id": testRoomID, "sender": sender, "type": "m.room.message",
++		"origin_server_ts": 1, "content": content,
++	}
++}
++
++func relationOf(evt map[string]any) (relType, eventID string) {
++	content, _ := evt["content"].(map[string]any)          //nolint:errcheck // zero value is fine
++	relates, _ := content["m.relates_to"].(map[string]any) //nolint:errcheck // zero value is fine
++	relType, _ = relates["rel_type"].(string)              //nolint:errcheck // zero value is fine
++	eventID, _ = relates["event_id"].(string)              //nolint:errcheck // zero value is fine
++	return relType, eventID
++}
++
++func (r *replyRoom) ServeHTTP(w http.ResponseWriter, req *http.Request) {
++	r.mu.Lock()
++	defer r.mu.Unlock()
++	w.Header().Set("Content-Type", "application/json")
++	switch {
++	case strings.Contains(req.URL.Path, "/send/m.room.message/"):
++		var content map[string]any
++		if err := json.NewDecoder(req.Body).Decode(&content); err != nil {
++			w.WriteHeader(http.StatusBadRequest)
++			return
++		}
++		relType, parentID := relationOf(map[string]any{"content": content})
++		if parentType, _ := relationOf(r.events[parentID]); relType == "m.thread" && parentType != "" {
++			w.WriteHeader(http.StatusBadRequest)
++			fmt.Fprint(w, `{"errcode": "M_UNKNOWN", "error": "Cannot start threads from an event with a relation"}`)
++			return
++		}
++		eventID := fmt.Sprintf("$sent%d", len(r.order))
++		r.add(eventID, replyBot, content)
++		fmt.Fprintf(w, `{"event_id": %q}`, eventID)
++	case strings.Contains(req.URL.Path, "/event/"):
++		evt, ok := r.events[req.URL.Path[strings.LastIndex(req.URL.Path, "/")+1:]]
++		if !ok {
++			w.WriteHeader(http.StatusNotFound)
++			fmt.Fprint(w, `{"errcode": "M_NOT_FOUND", "error": "no event"}`)
++			return
++		}
++		if err := json.NewEncoder(w).Encode(evt); err != nil {
++			w.WriteHeader(http.StatusInternalServerError)
++		}
++	default:
++		r.next.ServeHTTP(w, req)
++	}
++}
++
++type sentEmail struct{ from, to, data string }
++
++type replyTest struct {
++	t    *testing.T
++	bot  *Bot
++	room *replyRoom
++	sent []sentEmail
++}
++
++func newReplyTest(t *testing.T, noThreads bool) *replyTest {
++	t.Helper()
++	hs := newFakeHomeserver(t)
++	room := &replyRoom{events: map[string]map[string]any{}, next: hs.server.Config.Handler}
++	hs.server.Close()
++	hs.server = httptest.NewServer(room)
++	t.Cleanup(hs.server.Close)
++
++	rt := &replyTest{t: t, bot: newTestBot(t, hs), room: room}
++	utils.SetDomains(rt.bot.domains)
++	rt.bot.allowedUsers = []*regexp.Regexp{regexp.MustCompile(".*")}
++	rt.bot.sendmail = func(from, to, data string, _ *url.URL) error {
++		rt.sent = append(rt.sent, sentEmail{from, to, data})
++		return nil
++	}
++	cfg := config.Room{}
++	cfg.Set(config.RoomMailbox, "me")
++	cfg.Set(config.RoomDomain, "example.org")
++	cfg.Set(config.RoomOwner, replyOwner)
++	cfg.Set(config.RoomActive, "true")
++	if noThreads {
++		cfg.Set(config.RoomNoThreads, "true")
++	}
++	if err := rt.bot.cfg.SetRoom(context.Background(), testRoomID, cfg); err != nil {
++		t.Fatal(err)
++	}
++	return rt
++}
++
++// incoming posts an email from the other person, the way IncomingEmail does
++func (rt *replyTest) incoming(eventID, threadID string, noThreads bool) {
++	content := map[string]any{
++		"msgtype": "m.text", "body": "email " + eventID,
++		eventMessageIDkey: "<" + eventID[1:] + "@example.net>", eventReferencesKey: "",
++		eventSubjectKey: "Hello", eventFromKey: "friend@example.net",
++		eventToKey: "me@example.org", eventRcptToKey: "me@example.org", eventCcKey: "",
++	}
++	root := eventID
++	if threadID != "" {
++		root = threadID
++		content["m.relates_to"] = threadRelation(threadID)
++		if noThreads {
++			content["m.relates_to"] = plainRelation(threadID)
++		}
++	}
++	rt.room.mu.Lock()
++	rt.room.add(eventID, replyBot, content)
++	rt.room.mu.Unlock()
++	rt.bot.setLastEventID(context.Background(), testRoomID, id.EventID(root), id.EventID(eventID))
++}
++
++func plainRelation(eventID string) map[string]any {
++	return map[string]any{"m.in_reply_to": map[string]any{"event_id": eventID}}
++}
++
++func threadRelation(eventID string) map[string]any {
++	return map[string]any{
++		"rel_type": "m.thread", "event_id": eventID, "is_falling_back": true,
++		"m.in_reply_to": map[string]any{"event_id": eventID},
++	}
++}
++
++// reply sends a message of the owner and checks that one email to the friend and one confirmation follow
++func (rt *replyTest) reply(eventID string, relation map[string]any, wantInReplyTo, wantRoot string) {
++	rt.t.Helper()
++	content := map[string]any{"msgtype": "m.text", "body": "answer " + eventID, "m.relates_to": relation}
++	rt.room.mu.Lock()
++	rt.room.add(eventID, replyOwner, content)
++	raw, err := json.Marshal(rt.room.events[eventID])
++	before := len(rt.room.order)
++	rt.room.mu.Unlock()
++	if err != nil {
++		rt.t.Fatal(err)
++	}
++	var evt event.Event
++	if err := json.Unmarshal(raw, &evt); err != nil {
++		rt.t.Fatal(err)
++	}
++	if err := evt.Content.ParseRaw(event.EventMessage); err != nil {
++		rt.t.Fatal(err)
++	}
++	emails := len(rt.sent)
++	rt.bot.handle(newContext(context.Background(), &evt))
++
++	rt.room.mu.Lock()
++	defer rt.room.mu.Unlock()
++	for _, posted := range rt.room.order[before:] {
++		body := fmt.Sprint(rt.room.events[posted]["content"].(map[string]any)["body"]) //nolint:forcetypeassert,errcheck // test
++		if strings.HasPrefix(body, "ERROR") {
++			rt.t.Errorf("reply %s: the bot says %q", eventID, body)
++		}
++		if _, root := relationOf(rt.room.events[posted]); wantRoot != "" && root != wantRoot {
++			rt.t.Errorf("reply %s: the confirmation is in thread %q, want %q", eventID, root, wantRoot)
++		}
++	}
++	if got := len(rt.room.order) - before; got != 1 {
++		rt.t.Errorf("reply %s: %d messages from the bot, want 1", eventID, got)
++	}
++	if len(rt.sent) != emails+1 {
++		rt.t.Errorf("reply %s: %d emails sent, want 1", eventID, len(rt.sent)-emails)
++		return
++	}
++	mail := rt.sent[emails]
++	if mail.from != "me@example.org" || mail.to != "friend@example.net" {
++		rt.t.Errorf("reply %s went from %q to %q", eventID, mail.from, mail.to)
++	}
++	header, _, _ := strings.Cut(mail.data, "\r\n\r\n")
++	header = strings.ReplaceAll(strings.ReplaceAll(header, "\r\n ", " "), "\r\n\t", " ")
++	idx := slices.IndexFunc(strings.Split(header, "\r\n"), func(line string) bool {
++		return strings.HasPrefix(strings.ToLower(line), "in-reply-to:") && strings.Contains(line, wantInReplyTo)
++	})
++	if idx == -1 {
++		rt.t.Errorf("reply %s does not answer %s:\n%s", eventID, wantInReplyTo, header)
++	}
++}
++
++func TestReplyInThread(t *testing.T) {
++	rt := newReplyTest(t, false)
++	rt.incoming("$first", "", false)
++	rt.reply("$answer1", threadRelation("$first"), "first@example.net", "$first")
++	rt.reply("$answer2", threadRelation("$first"), "answer1", "$first")
++	rt.incoming("$second", "$first", false)
++	rt.reply("$answer3", threadRelation("$first"), "second@example.net", "$first")
++}
++
++func TestReplyToOwnReply(t *testing.T) {
++	rt := newReplyTest(t, false)
++	rt.incoming("$first", "", false)
++	rt.reply("$answer1", plainRelation("$first"), "first@example.net", "$first")
++	rt.reply("$answer2", plainRelation("$answer1"), "answer1", "$first")
++	rt.reply("$answer3", plainRelation("$answer2"), "answer2", "$first")
++}
++
++func TestThreadOnOwnReply(t *testing.T) {
++	rt := newReplyTest(t, false)
++	rt.incoming("$first", "", false)
++	rt.reply("$answer1", plainRelation("$first"), "first@example.net", "$first")
++	rt.reply("$answer2", threadRelation("$answer1"), "answer1", "$first")
++}
++
++func TestReplyToEmailInThread(t *testing.T) {
++	rt := newReplyTest(t, false)
++	rt.incoming("$first", "", false)
++	rt.reply("$answer1", threadRelation("$first"), "first@example.net", "$first")
++	rt.incoming("$second", "$first", false)
++	rt.incoming("$third", "$first", false)
++	rt.reply("$answer2", plainRelation("$second"), "second@example.net", "$first")
++	rt.reply("$answer3", threadRelation("$first"), "answer2", "$first")
++}
++
++func TestReplyToConfirmation(t *testing.T) {
++	rt := newReplyTest(t, false)
++	rt.incoming("$first", "", false)
++	rt.reply("$answer1", threadRelation("$first"), "first@example.net", "$first")
++	confirmation := rt.room.order[len(rt.room.order)-1]
++	rt.reply("$answer2", plainRelation(confirmation), "answer1", "$first")
++}
++
++func TestReplyWithoutThreads(t *testing.T) {
++	rt := newReplyTest(t, true)
++	rt.incoming("$first", "", true)
++	rt.reply("$answer1", plainRelation("$first"), "first@example.net", "")
++	rt.incoming("$second", "$first", true)
++	rt.reply("$answer2", plainRelation("$second"), "second@example.net", "")
++	rt.reply("$answer3", plainRelation("$answer2"), "answer2", "")
++}
++
++func TestReplyAfterDeletedConfirmation(t *testing.T) {
++	rt := newReplyTest(t, false)
++	rt.incoming("$first", "", false)
++	rt.reply("$answer1", threadRelation("$first"), "first@example.net", "$first")
++	rt.room.events[rt.room.order[len(rt.room.order)-1]]["content"] = map[string]any{}
++	rt.reply("$answer2", threadRelation("$first"), "first@example.net", "$first")
++}
