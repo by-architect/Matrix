@@ -117,11 +117,14 @@ let
   matrixCheckout = "${net.self.home}/Matrix";
   # Read pm shell's saved package selections as their owner. The installed
   # system supplies the current image references, even for idle services.
+  # A running build can load newer images than those, so leave them alone then.
   cleanMatrixImages = if config ? lib.matrixImages.sandbox then ''
-    runuser -u ${lib.escapeShellArg config.services.openshell.user} -- \
-      ${pkgs.python3}/bin/python3 -I ${../../../modules/server/openshell/docker_images.py} \
-      --apply ${lib.escapeShellArg (builtins.toJSON config.lib.matrixImages)} ||
-      echo "Could not finish removing old Matrix images. Continuing." >&2
+    if [[ $1 == clean ]]; then
+      runuser -u ${lib.escapeShellArg config.services.openshell.user} -- \
+        ${pkgs.python3}/bin/python3 -I ${../../../modules/server/openshell/docker_images.py} \
+        --apply ${lib.escapeShellArg (builtins.toJSON config.lib.matrixImages)} ||
+        echo "Could not finish removing old Matrix images. Continuing." >&2
+    fi
   '' else "";
   systemJob = pkgs.writeShellScript "matrix-system-${hostName}" ''
     set -euo pipefail
@@ -148,8 +151,11 @@ let
         fi
         exec nixos-rebuild switch --store-path "$system"
         ;;
-      clean)
-        nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system
+      # clean-docker is the part that is safe while a build is running.
+      clean | clean-docker)
+        if [[ $1 == clean ]]; then
+          nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system
+        fi
         # Don't start an idle daemon through its socket or follow a remote context.
         if command -v docker >/dev/null && systemctl is-active --quiet docker.service; then
           unset DOCKER_CONTEXT DOCKER_CONFIG BUILDKIT_HOST
@@ -159,7 +165,7 @@ let
           docker image prune --force || echo "Docker image cleanup failed. Continuing." >&2
           docker builder prune --force || echo "Docker build cache cleanup failed. Continuing." >&2
         fi
-        exec nix-collect-garbage -d
+        if [[ $1 == clean ]]; then exec nix-collect-garbage -d; fi
         ;;
       *) exit 2 ;;
     esac
@@ -623,7 +629,9 @@ let
           { action = "host"; desc = "This machine by default. A remote NixOS host runs its own command over SSH."; }
           { action = "permissions"; desc = "The main user on each NixOS host can run this job without a sudo password."; }
           { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
-          { action = "already busy"; desc = "Follow the running job, including automatic security updates, without starting another."; }
+          { action = "already busy"; desc = if name == "clean"
+            then "During a build, update or security update, skip old builds, unused Nix files and old Matrix images. Clean the rest and show only the cleanup log. Follow a cleanup that is already running."
+            else "Follow the running job, including automatic security updates, without starting another."; }
           { action = "--log"; desc = "Show the last saved ${name} log, finished or still running, without starting a job."; }
           { action = "--stop"; desc = "Safely end the running ${name} and release its locks.${
             lib.optionalString (name != "clean") " Once the new system is being installed, it has to finish."}"; }
@@ -1003,7 +1011,8 @@ in
         Run `matrix clean` when the system disk exceeds this percent used.
 
         Check / every minute as the main user. Clean once until usage falls
-        back to this percentage or lower. This permanently empties the home
+        back to this percentage or lower. During a build, leave old builds
+        for a second cleanup afterwards. This permanently empties the home
         Trash and can remove rollback options. Leave null to disable it.
       '';
     };
@@ -1161,7 +1170,7 @@ in
         commands = map (action: {
           command = "${systemJob} ${action}";
           options = [ "NOSETENV" "NOPASSWD" ];
-        }) [ "build" "switch" "clean" ];
+        }) [ "build" "switch" "clean" "clean-docker" ];
       }];
 
       # inotify needs one watch per folder, counted per user. The kernel's

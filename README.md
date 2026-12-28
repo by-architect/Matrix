@@ -173,7 +173,9 @@ If Docker is running on the selected host, Matrix removes unused build cache and
 
 Cleanup leaves running and stopped containers, their images, other tagged images, volumes and networks alone. Docker errors appear in the cleanup log and the rest of the cleanup continues.
 
-For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of these commands while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
+**You can run `matrix clean` during a build, update or security update.** It skips old generations, unused Nix files and old Matrix images because the build may need them. It still cleans unused Docker build cache, untagged images and, for local runs, your home Trash. You see only the cleanup log, and the build continues. Run `matrix clean` again after the build to remove the old builds.
+
+For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running `build`, `update` or `security-update` while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
 To end a job, add `--stop` to the command that started it:
 
@@ -204,7 +206,7 @@ Logos restarts every day at **03:00 local time**, even when asleep. In [the phon
 
 On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs `matrix clean` on that host. A full backup drive cannot trigger cleanup. The local command **permanently empties the home Trash** and can remove old Nix versions you could otherwise roll back to.
 
-After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. If Matrix is busy or cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
+After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. If a build is running, the timer cleans everything except old builds once, then runs a full cleanup after the build if the disk is still too full. If cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 

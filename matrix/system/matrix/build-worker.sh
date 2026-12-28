@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 set -euo pipefail
 umask 077
-action=$1 host=$2 phone=$3 log=$4 origin=$5
+action=$1 host=$2 phone=$3 log=$4 origin=$5 scope=$6
 repo="$HOME/Matrix"
 tool="" trial="" updating_lock=""
 # Keep the worker's terminal open for the lifetime of the job. Closing all
@@ -111,9 +111,16 @@ empty_home_trash() {
 }
 
 if [[ $action == clean ]]; then
-  sudo -n "$MATRIX_SYSTEM_JOB" clean
-  stop_if_asked
-  nix-collect-garbage -d
+  if [[ $scope == partial ]]; then
+    # The running build may still need anything from an older one.
+    echo "Skipping old generations, unused Nix files and old Matrix images during the build."
+    echo "Run matrix clean again after the build to remove them."
+    sudo -n "$MATRIX_SYSTEM_JOB" clean-docker
+  else
+    sudo -n "$MATRIX_SYSTEM_JOB" clean
+    stop_if_asked
+    nix-collect-garbage -d
+  fi
   stop_if_asked
   if [[ $origin == local ]]; then empty_home_trash; fi
   exit 0

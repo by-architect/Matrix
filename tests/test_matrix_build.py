@@ -105,7 +105,7 @@ case "$tool" in
     ;;
   sudo)
     [[ $# == 3 && $1 == -n && $2 == "$HOME/system-job" && ! -t 0 ]]
-    [[ $3 == build || $3 == switch || $3 == clean ]]
+    [[ $3 == build || $3 == switch || $3 == clean || $3 == clean-docker ]]
     if [[ -n ${DENY_SUDO:-} ]]; then echo "permission denied" >&2; exit 1; fi
     shift
     exec "$@"
@@ -696,7 +696,7 @@ class MatrixBuild(unittest.TestCase):
                 script, _ = rule["commands"][0]["command"].rsplit(" ", 1)
                 self.assertEqual(rule["commands"], [
                     dict(command=f"{script} {action}", options=["NOSETENV", "NOPASSWD"])
-                    for action in ("build", "switch", "clean")])
+                    for action in ("build", "switch", "clean", "clean-docker")])
                 home = self.root / host
                 for args in [[], ["unknown"], ["switch", "--flake", "/tmp/other"], ["clean", "-v"]]:
                     result = sp.run([home / "system-job", *args], env=dict(self.env, HOME=str(home)))
@@ -901,23 +901,81 @@ class MatrixBuild(unittest.TestCase):
         try:
             starts = [p.stdout.readline() for p in viewers]
             self.assertEqual(sum("already working" in line for line in starts), 3, starts)
-            # The timer skips this tick so it can recheck usage after the build.
-            self.assertIn("Deferring", self.auto_clean(self.local, 95, code=75))
-            # A clean request also joins instead of deleting a build's inputs.
-            clean = self.enterContext(sp.Popen(["matrix", "clean"], cwd=self.root, env=self.env,
-                                               stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
-            self.assertIn("already working", clean.stdout.readline())
         finally:
             hold.unlink()
-        for viewer in [*viewers, clean]:
+        for viewer in viewers:
             output = viewer.communicate(timeout=5)[0]
             self.assertIn("switch complete", output)
             self.assertEqual(viewer.returncode, 0, output)
         calls = (self.local / "calls").read_text()
         self.assertEqual(calls.count("merge --ff-only"), 1)
-        self.assertNotIn("nix-collect-garbage", calls)
+
+    def test_clean_during_a_build_skips_old_builds_and_hides_the_build_log(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        old = "old localhost/matrix-t3code:" + "1" * 32
+        for home, args, action in [(self.local, [], "build"), (self.remote, ["mjolnir"], "update")]:
+            with self.subTest(host=home.name):
+                keep = home / ".local/share/Trash/files/example"
+                keep.parent.mkdir(parents=True)
+                keep.touch()
+                hold = self.hold(home, "hold-build")
+                job = self.start(home, f"building {home.name}", action)
+                output = self.call("clean", *args, DOCKER_IMAGES=old)
+                self.assertIn("Leaving old builds alone", output)
+                self.assertIn("reclaimed image space", output)
+                self.assertIn("reclaimed builder space", output)
+                self.assertIn(f"matrix clean {home.name} finished (exit 0)", output)
+                self.assertNotIn(f"building {home.name}", output)
+                # Only a local cleanup touches the Trash.
+                self.assertEqual(keep.exists(), home == self.remote)
+                calls = (home / "calls").read_text()
+                for unwanted in ["nix-env", "nix-collect-garbage", "docker image rm", "system-job clean\n"]:
+                    self.assertNotIn(unwanted, calls)
+                self.assertIsNone(job.poll())
+                hold.unlink()
+                output = job.communicate(timeout=5)[0]
+                self.assertEqual(job.returncode, 0, output)
+                self.assertNotIn("reclaimed", output)
+                self.call("clean", *args)
+                self.assertEqual((home / "calls").read_text().count("nix-collect-garbage -d"), 2)
+
+    def test_clean_during_an_installation_can_be_joined_and_stopped(self):
+        docker = self.root / "bin/docker"
+        docker.write_text('#!/usr/bin/env bash\necho "docker $*" >> "$HOME/calls"\n'
+                          'while [[ -e $HOME/hold-docker ]]; do sleep 0.05; done\n')
+        docker.chmod(0o700)
+        hold = self.hold(self.local, "hold")
+        self.hold(self.local, "hold-docker")
+        job = self.start(self.local, "nixos-rebuild switch", "build")
+        clean = self.start(self.local, "docker image prune", "clean")
+        self.assertIn("still running", self.call("clean", "--log"))
+        self.assertIn("still running", self.call("build", "--log"))
+        second = self.enterContext(sp.Popen(["matrix", "clean"], cwd=self.root, env=self.env,
+                                            stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
+        self.assertIn("already working", second.stdout.readline())
+        self.assertIn("already installing", self.call("build", "--stop", code=1))
+        self.assertIn("Stopped.", self.call("clean", "--stop"))
+        for viewer in (clean, second):
+            self.assertIn("Stopped by matrix clean --stop.", viewer.communicate(timeout=5)[0])
+            self.assertEqual(viewer.returncode, 130)
+        self.assertNotIn("docker builder prune", (self.local / "calls").read_text())
+        self.assertIsNone(job.poll())
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
+
+    def test_auto_clean_runs_once_during_a_build_and_fully_after_it(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        hold = self.hold(self.local, "hold-build")
+        job = self.start(self.local, "building nebuchadnezzar", "build")
+        self.assertIn("reclaimed builder space", self.auto_clean(self.local, 95, code=75))
+        self.assertIn("Deferring", self.auto_clean(self.local, 95, code=75))
+        calls = self.local / "calls"
+        self.assertEqual(calls.read_text().count("docker builder prune"), 1)
+        self.assertNotIn("nix-collect-garbage", calls.read_text())
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
         self.auto_clean(self.local, 95)
-        self.assertIn("nix-collect-garbage", (self.local / "calls").read_text())
+        self.assertEqual(calls.read_text().count("nix-collect-garbage -d"), 2)
 
     def test_closing_terminal_does_not_stop_unwatched_build(self):
         hold = self.local / "hold"
