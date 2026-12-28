@@ -122,6 +122,7 @@ impl TailscaleRates {
                     rx_bps,
                     tx_bps,
                     path: if !cur.is_empty() { format!("direct {cur}") } else if !relay.is_empty() { format!("relay {relay}") } else { String::new() },
+                    exit: p.get("ExitNode").and_then(|x| x.as_bool()).unwrap_or(false),
                     last_seen: util::field(p, "LastSeen"),
                 });
             }

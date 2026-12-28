@@ -29,7 +29,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
 
     let k = |key: &str, what: &str| Line::from(vec![sb(format!("{key:<11}"), th.accent2), s(what.to_string(), th.fg)]);
     let head = |text: &str| Line::from(sb(text.to_string(), th.ok));
-    let keys = vec![
+    let mut keys = vec![
         head("Keys"),
         k("Alt+h  l", "focus the panel before / after"),
         k("Alt+j  k", "the tab on the left / right"),
@@ -38,8 +38,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         k("i", "everything the selected row says"),
         k("1 … 9", "go to a tab (Tab, Shift+Tab too)"),
         k("← →", "pick a machine (or a panel)"),
-        k("↑ ↓", "move / scroll (PgUp PgDn)"),
-        k("g  G", "to the top / bottom"),
+        k("↑ ↓", "move / scroll (PgUp PgDn, g G: ends)"),
         k("H", "one machine only, or all"),
         k("r", "ask again now (health…)"),
         k("R", "connect to every machine again"),
@@ -70,7 +69,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         k("Overview: o", "open the machine in Machines"),
     ];
 
-    let sym = |g: &str, c, what: &str| Line::from(vec![s(format!(" {g:<3}"), c), s(what.to_string(), th.fg)]);
+    let sym = |g: &str, c, what: &str| Line::from(vec![s(format!(" {g:<5}"), c), s(what.to_string(), th.fg)]);
     let symbols = vec![
         head("Symbols"),
         sym("●", pulse(app.frame, th.ok), "connected, full view (it breathes)"),
@@ -81,7 +80,8 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         sym("✗", th.fail, "failed"),
         sym(spinner(app.frame), th.accent2, "running right now"),
         sym("↻", th.warn, "failed, will try again"),
-        sym("→ ←", th.dim, "connection out / in"),
+        sym("→", th.dim, "goes that way, through what is between"),
+        sym("← →", th.dim, "two machines, linked both ways"),
         sym("●─•▶", th.accent2, "something moving that way"),
         sym("▮", th.ok, "a run that hour (Sync)"),
         sym("─▶", th.ok, "Sync: a pair (rsync)"),
@@ -99,11 +99,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
     ];
 
     let tab = |n: &str, what: &str| Line::from(vec![sb(format!("{n:<10}"), th.accent2), s(what.to_string(), th.fg)]);
-    let tabs = vec![
+    let mut tabs = vec![
         head("Tabs"),
         tab("Overview", "every machine at a glance, what needs you, the last hour, what moves now"),
         Line::from(""),
-        tab("Network", "traffic between machines and the internet, with Tor, the VPN and Tailscale on each way; connections from which machine to which address or website; ports and the network cards they answer on; the devices on each local network"),
+        tab("Network", "traffic between machines and the internet; how each one gets out (Tor, VPN, DNS), red on a Wi-Fi you do not trust with no VPN or Tor; ports and the cards they answer on; the devices on each local network, on which Wi-Fi and who saw them"),
         Line::from(""),
         tab("Machines", "one machine in depth: graphs, cores, disks, every process (sort, search), timers, containers, services (full screen says what each does)"),
         Line::from(""),
@@ -120,6 +120,11 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         tab("Commands", "every command each machine can run — restart, sleep, Wi-Fi, Bluetooth, hotspot, location, dark mode, caffeine, do not disturb, screen recording… — found by typing, run with Enter"),
     ];
 
+    // A short window has no room for the blank lines: all of it, closer together.
+    if r.height < 48 {
+        keys.retain(|l| l.width() > 0);
+        tabs.retain(|l| l.width() > 0);
+    }
     f.render_widget(Paragraph::new(keys), left);
     f.render_widget(Paragraph::new(symbols).wrap(Wrap { trim: true }), mid);
     f.render_widget(Paragraph::new(tabs).wrap(Wrap { trim: true }), right);

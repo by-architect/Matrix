@@ -25,8 +25,8 @@
 #   slow   every 6s, as root: every process, sockets, Nixup's services,
 #          disks, the download folders, the network's neighbours, what
 #          Nixup's logs, the wrong-PIN log and Magisk's added; Tailscale every other
-#          time, the processes' command lines every fifth, the disks' top
-#          folders every tenth
+#          time, the processes' command lines, the Wi-Fi and the DNS servers
+#          every fifth, the disks' top folders every tenth
 #   facts  at the start, every 5 minutes, and when the screen asks ("facts"
 #          on stdin): Android's version and security state, root grants, the
 #          app list, the SSH server's settings and keys, Syncthing's folders,
@@ -110,6 +110,11 @@ case $part in
     if [ "$every" != 0 ]; then
       echo @@args
       ps -A -o PID,ARGS
+      echo @@wifi
+      cmd wifi status 2> /dev/null | head -n 12
+      # Its networks, each with its DNS servers, and which one it uses.
+      echo @@networks
+      dumpsys connectivity 2> /dev/null | grep -E '^ *(Active default network:|NetworkAgentInfo[{])'
     fi
     echo @@ss-est
     ss -H -tinpe state established
@@ -314,7 +319,8 @@ n=0
 while :; do
   fast
   # Slow every third round (6s): Tailscale every other slow one, command
-  # lines every fifth, the disks' top folders every tenth.
+  # lines and the network's names every fifth, the disks' top folders every
+  # tenth.
   if [ $((n % 3)) -eq 0 ]; then
     s=$((n / 3))
     slow $((s % 2 == 0 ? 1 : 0)) $((s % 10 == 0 ? 2 : s % 5 == 0 ? 1 : 0))

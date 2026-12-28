@@ -287,7 +287,7 @@ fn footer(f: &mut Frame, area: Rect, app: &App, st: &State) {
         keys.push(if app.zoom { ("esc", "back") } else { ("enter", "full screen") });
         let more: Vec<(&str, &str)> = match app.tab {
             Tab::Overview => vec![("←→", "machine"), ("o", "open it")],
-            Tab::Network => vec![("↑↓", "scroll"), ("H", "one machine"), ("a", "local too")],
+            Tab::Network => vec![("↑↓", "scroll"), ("H", "one machine"), ("a", "local ports")],
             Tab::Machines => vec![("←→", "machine"), ("c/m", "sort"), ("/", "search"), ("i", "details"), ("x", "kill")],
             Tab::Health => vec![("←→", "machine"), ("f", "problems only"), ("r", "check again")],
             Tab::Security => vec![("←→", "machine"), ("↑↓", "scroll"), ("r", "check again")],

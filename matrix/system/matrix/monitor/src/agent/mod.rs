@@ -14,8 +14,8 @@
 //           (every one of them while the screen shows them), fct's live
 //           operations                                          every 1-2s
 //   net     ss, the neighbour table and tailscale               every 2s
-//   slow    systemd units and timers, sessions, disks, docker,
-//           download folders, the disks' top folders            every 3s-1m
+//   slow    systemd units and timers, sessions, disks, the Wi-Fi it is on,
+//           docker, download folders, the disks' top folders    every 3s-1m
 //   sync    Syncthing's REST API, and its events                every 2-4s
 //   logs    every log file this host keeps, followed            every 0.7s
 //
@@ -34,6 +34,7 @@ pub mod shell;
 pub mod sys;
 pub mod units;
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -104,17 +105,24 @@ impl Ctx {
     }
 }
 
+/// What the slow thread reads and the fast one sends with the rest: a sick
+/// USB disk can block statvfs, and the Wi-Fi's name takes a command.
+#[derive(Default, Clone)]
+struct Slow {
+    disks: Vec<proto::Disk>,
+    /// The Wi-Fi each card is on.
+    wifi: HashMap<String, String>,
+}
+
 /// Every collector, started. Returns where to send commands.
 pub fn start(ctx: Arc<Ctx>, emit: Emit) -> Sender<Cmd> {
     emit(Msg::Hello(ctx.hello()));
 
-    // Disks are read on the slow thread (statvfs on a sick USB disk can
-    // block) and handed to the fast one, which sends them with the rest.
-    let disks: Arc<Mutex<Vec<proto::Disk>>> = Arc::new(Mutex::new(Vec::new()));
+    let slow: Arc<Mutex<Slow>> = Arc::default();
 
     {
-        let (ctx, emit, disks) = (ctx.clone(), emit.clone(), disks.clone());
-        spawn("fast", move || fast_loop(ctx, emit, disks));
+        let (ctx, emit, slow) = (ctx.clone(), emit.clone(), slow.clone());
+        spawn("fast", move || fast_loop(ctx, emit, slow));
     }
     {
         let emit = emit.clone();
@@ -122,7 +130,7 @@ pub fn start(ctx: Arc<Ctx>, emit: Emit) -> Sender<Cmd> {
     }
     {
         let (ctx, emit) = (ctx.clone(), emit.clone());
-        spawn("slow", move || slow_loop(ctx, emit, disks));
+        spawn("slow", move || slow_loop(ctx, emit, slow));
     }
     {
         let (ctx, emit) = (ctx.clone(), emit.clone());
@@ -142,14 +150,18 @@ fn spawn<F: FnOnce() + Send + 'static>(name: &str, f: F) {
     let _ = std::thread::Builder::new().name(format!("agent-{name}")).spawn(f);
 }
 
-fn fast_loop(ctx: Arc<Ctx>, emit: Emit, disks: Arc<Mutex<Vec<proto::Disk>>>) {
+fn fast_loop(ctx: Arc<Ctx>, emit: Emit, slow: Arc<Mutex<Slow>>) {
     let mut sys = sys::SysCollector::new();
     let mut procs = procs::ProcCollector::new();
     let mut tick: u64 = 0;
     loop {
         let start = Instant::now();
         let mut s = sys.sample();
-        s.disks = disks.lock().map(|d| d.clone()).unwrap_or_default();
+        let mut read = slow.lock().map(|r| r.clone()).unwrap_or_default();
+        s.disks = read.disks;
+        for n in s.nets.iter_mut() {
+            n.ssid = read.wifi.remove(&n.name).unwrap_or_default();
+        }
         let uptime = s.uptime;
         emit(Msg::Sys(s));
         emit(Msg::Ops(extras::fct_ops(&ctx)));
@@ -177,7 +189,7 @@ fn net_loop(emit: Emit) {
     }
 }
 
-fn slow_loop(ctx: Arc<Ctx>, emit: Emit, disks: Arc<Mutex<Vec<proto::Disk>>>) {
+fn slow_loop(ctx: Arc<Ctx>, emit: Emit, slow: Arc<Mutex<Slow>>) {
     let mut units = units::UnitCollector::new();
     let mut docker = extras::DockerCollector::new();
     let mut tick: u64 = 0;
@@ -188,9 +200,9 @@ fn slow_loop(ctx: Arc<Ctx>, emit: Emit, disks: Arc<Mutex<Vec<proto::Disk>>>) {
             emit(Msg::Sessions(extras::sessions(&ctx)));
         }
         if tick % 4 == 0 {
-            let d = sys::disks();
-            if let Ok(mut lock) = disks.lock() {
-                *lock = d;
+            let read = Slow { disks: sys::disks(), wifi: net::wifi() };
+            if let Ok(mut lock) = slow.lock() {
+                *lock = read;
             }
         }
         if tick % 4 == 1 {

@@ -565,7 +565,7 @@ impl App {
             KeyCode::Char('f') if self.tab == Tab::Health => self.problems_only = !self.problems_only,
             KeyCode::Char('a') if self.tab == Tab::Network => {
                 self.show_local = !self.show_local;
-                let msg = if self.show_local { "showing this-machine-only ports and connections too" } else { "hiding this-machine-only ports and connections" };
+                let msg = if self.show_local { "showing this-machine-only ports too" } else { "hiding this-machine-only ports" };
                 self.say(msg);
             }
             _ => {}
@@ -1064,6 +1064,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn connections_go_on_past_the_screen_with_many_machines() {
+        let mut st = crowd(30);
+        st.apply(Event::Link(29, LinkState::Lost("asleep".into())));
+        let mut show = |app: &mut App| print_frame(app, &mut st, 195, 43);
+        let mut app = App::new(Tab::Network, 30);
+        app.focus = 1;
+        let text = show(&mut app);
+        assert!(text.contains("29 to the internet · 406 between machines"), "{text}");
+        app.sel.insert((Tab::Network, 1), usize::MAX / 2);
+        let text = show(&mut app);
+        assert!(text.contains("machine-29   not connected: asleep"), "the last line is reached\n{text}");
+        app.only = Some(7);
+        assert!(show(&mut app).contains("1 to the internet · 28 between machines"));
+    }
+
+    #[test]
     fn a_phone_that_is_away_shows_what_the_others_know() {
         let mut st = filled();
         st.apply(Event::Link(2, LinkState::Lost("not answering (asleep, offline or off the tailnet)".into())));
@@ -1268,6 +1284,20 @@ pub(crate) mod tests {
         app.handle_key(press(KeyCode::Char('i')), &mut st, &hub);
         assert!(app.detail.as_ref().is_some_and(|d| d.title == "Wi-Fi off on nebuchadnezzar"));
         hub.shutdown();
+    }
+
+    #[test]
+    fn help_is_whole_on_a_laptops_screen() {
+        let mut st = filled();
+        let mut app = App::new(Tab::Network, st.hosts.len());
+        app.help = true;
+        for (w, h) in [(195, 43), (240, 70)] {
+            let text = print_frame(&mut app, &mut st, w, h);
+            // The last line of each column.
+            for last in ["open the machine in Machines", "disks, network, battery", "run with Enter"] {
+                assert!(text.contains(last), "no {last:?} at {w}x{h}\n{text}");
+            }
+        }
     }
 
     #[test]

@@ -11,7 +11,8 @@
 //
 // The devices on the local network are the neighbour table, the kernel's
 // list of every address it has talked to there (/proc/net/arp), which any
-// user may read: no scan, nothing sent.
+// user may read: no scan, nothing sent. Which Wi-Fi that is, NetworkManager
+// says.
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
@@ -52,6 +53,22 @@ impl NetCollector {
         let neigh = parse_arp(&std::fs::read_to_string("/proc/net/arp").unwrap_or_default(), &routers);
         Some(Net { conns, listen, neigh })
     }
+}
+
+/// The Wi-Fi each card is on, by card: what NetworkManager knows, no scan.
+pub fn wifi() -> HashMap<String, String> {
+    // LC_ALL: other languages have another word for "yes".
+    let args = ["-t", "-f", "ACTIVE,DEVICE,SSID", "device", "wifi", "list", "--rescan", "no"];
+    util::run_env("nmcli", &args, &[("LC_ALL", "C")], Duration::from_secs(4)).map(|(out, _)| parse_wifi(&out)).unwrap_or_default()
+}
+
+/// "yes:wlp0s20f3:Home": a : or \ of the name comes as \: or \\.
+fn parse_wifi(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .filter_map(|l| l.strip_prefix("yes:")?.split_once(':'))
+        .filter(|(_, ssid)| !ssid.is_empty())
+        .map(|(card, ssid)| (card.to_string(), ssid.replace("\\:", ":").replace("\\\\", "\\")))
+        .collect()
 }
 
 /// An interface a person's devices are on: Wi-Fi or cable, not a bridge,
@@ -363,6 +380,12 @@ mod tests {
         assert_eq!(ui.scope, "local");
         assert_eq!(ui.process, "syncthing");
         assert_eq!(l.iter().find(|x| x.port == 21027).unwrap().scope, "all");
+    }
+
+    #[test]
+    fn the_wifi_in_use_is_told_from_the_ones_nearby() {
+        let on = parse_wifi("no:wlp0s20f3:Neighbour\nyes:wlp0s20f3:Home\\: 5G\\\\\nno:wlp0s20f3:\nyes:wlan1:\n");
+        assert_eq!(on, HashMap::from([("wlp0s20f3".to_string(), "Home: 5G\\".to_string())]));
     }
 
     #[test]

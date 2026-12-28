@@ -36,6 +36,17 @@ pub fn fleet() -> Fleet {
     }
 }
 
+/// The laptop's and the server's address at home.
+fn home_ip(server: bool) -> &'static str {
+    if server { "192.168.1.150" } else { "192.168.1.149" }
+}
+
+/// How Tailscale links two of the made-up machines: the laptop reaches the
+/// phone through a relay, the others go straight.
+fn demo_path(a: usize, b: usize) -> String {
+    if a + b == 2 { "relay fra".into() } else { "direct 203.0.113.109:41641".into() }
+}
+
 struct Rng(u64);
 
 impl Rng {
@@ -217,9 +228,11 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
             vec![Disk { mount: "/".into(), fs: "ext4".into(), total: 988_368_269_312, used: 856_591_355_904 }, Disk { mount: "/boot".into(), fs: "vfat".into(), total: 1_071_628_288, used: 77_754_368 }]
         };
         let tsr = if syncing { 2_500_000.0 } else { 20_000.0 };
+        // The laptop is on the home's Wi-Fi, the server on its cable.
+        let (card, kind, ssid) = if phone { ("wlan0", "wifi", "") } else if server { ("enp3s0", "ethernet", "") } else { ("wlp0s20f3", "wifi", "Home") };
         let nets = vec![
-            Iface { name: if phone { "wlan0".into() } else { "wlp0s20f3".into() }, kind: "wifi".into(), rx: 0, tx: 0, rx_bps: rx + tsr, tx_bps: tx_ + tsr * 0.2, addrs: Vec::new() },
-            Iface { name: "tailscale0".into(), kind: "tailnet".into(), rx: 0, tx: 0, rx_bps: tsr, tx_bps: tsr * 0.2, addrs: Vec::new() },
+            Iface { name: card.into(), kind: kind.into(), rx_bps: rx + tsr, tx_bps: tx_ + tsr * 0.2, addrs: vec![home_ip(server).into()], ssid: ssid.into(), ..Default::default() },
+            Iface { name: "tailscale0".into(), kind: "tailnet".into(), rx_bps: tsr, tx_bps: tsr * 0.2, ..Default::default() },
         ];
         if phone {
             bat = (bat - 0.01).max(5.0);
@@ -244,6 +257,7 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
             battery: if server { None } else { Some(Battery { pct: bat as f32, status: if phone { "discharging".into() } else { "charging".into() }, ac: !phone }) },
             procs: 412,
             privacy: if i == 0 { Some(Privacy { tor: "on".into(), tor_order: "first".into(), vpn: "work".into(), vpn_iface: "tunvpn0".into(), vpn_via: "tor".into() }) } else { None },
+            dns: vec!["100.100.100.100".into()],
         }));
 
         if !phone {
@@ -330,7 +344,7 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
                     };
                     conn_bytes[k].1 += (busy * 2.0) as u64;
                     conn_bytes[k].0 += (busy * 0.1) as u64;
-                    conns.push(Conn { lip: "192.168.1.149".into(), lport: 40000 + k as u16, rip: ip.to_string(), rport: *port, rname: name.to_string(), process: p.to_string(), pid: 100 + k as u32, sent: conn_bytes[k].0, recv: conn_bytes[k].1, dir: "out".into(), uid: 0 });
+                    conns.push(Conn { lip: home_ip(server).into(), lport: 40000 + k as u16, rip: ip.to_string(), rport: *port, rname: name.to_string(), process: p.to_string(), pid: 100 + k as u32, sent: conn_bytes[k].0, recv: conn_bytes[k].1, dir: "out".into(), uid: 0 });
                 }
                 if server {
                     conns.push(Conn { lip: "100.64.0.12".into(), lport: 2422, rip: "100.64.0.11".into(), rport: 51234, rname: String::new(), process: String::new(), pid: 0, sent: 1000 + tick * 300, recv: 900 + tick * 100, dir: "in".into(), uid: 0 });
@@ -354,8 +368,9 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
                     extra_port = false;
                 }
                 // The home network's devices, as each machine's neighbour table has them.
-                let n = |ip: &str, mac: &str, router: bool| Neigh { ip: ip.into(), mac: mac.into(), dev: "wlp0s20f3".into(), state: "reachable".into(), router };
-                let mut neigh = vec![n("192.168.1.1", "6c:11:ba:a1:1e:e7", true), n("192.168.1.89", "4a:5f:f4:32:6b:10", false), n("192.168.1.20", "a2:41:c4:a8:62:d8", false)];
+                let n = |ip: &str, mac: &str, router: bool| Neigh { ip: ip.into(), mac: mac.into(), dev: card.into(), state: "reachable".into(), router };
+                let mut neigh = vec![n("192.168.1.1", "6c:11:ba:a1:1e:e7", true), n("192.168.1.89", "4a:5f:f4:32:6b:10", false)];
+                neigh.push(n(home_ip(!server), if server { "a4:c3:f0:00:33:44" } else { "3c:a9:f4:00:11:22" }, false));
                 if server || (tick / 40) % 2 == 0 {
                     neigh.push(n("192.168.1.148", "fa:81:2d:e8:f8:c4", false));
                 }
@@ -373,7 +388,7 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
                     let busy = if syncing && (k == 2 || i == 2) { 2_400_000.0 } else if (k == 1 || i == 1) && (tick / 40) % 3 == 0 { 900_000.0 } else { 2_000.0 * r.next() };
                     counters[k].0 += (busy * 2.0) as u64;
                     counters[k].1 += (busy * 0.15 * 2.0) as u64;
-                    peers.push(Peer { name: d.name.clone(), ip: d.ip.clone(), ips: vec![d.ip.clone()], os: "linux".into(), online: true, active: busy > 5000.0, rx: counters[k].0, tx: counters[k].1, rx_bps: busy, tx_bps: busy * 0.15, path: "direct 94.55.133.109:41641".into(), last_seen: String::new() });
+                    peers.push(Peer { name: d.name.clone(), ip: d.ip.clone(), ips: vec![d.ip.clone()], os: "linux".into(), online: true, active: busy > 5000.0 || i == 0 || k == 0, rx: counters[k].0, tx: counters[k].1, rx_bps: busy, tx_bps: busy * 0.15, path: demo_path(i, k), last_seen: String::new(), exit: false });
                 }
                 send(Msg::Tailscale(Tailscale { state: "Running".into(), ip: dev.ip.clone(), ips: vec![dev.ip.clone()], peers }));
             }
@@ -607,9 +622,23 @@ fn answer(cmd: &str, host: &str, fleet: &Fleet, server: bool) -> Value {
                 {"t": now() - 3600.0, "user": "sam", "as": "root", "command": "/run/current-system/sw/bin/nixos-rebuild switch --flake .#nebuchadnezzar --impure", "ok": true, "problem": ""},
                 {"t": now() - 86400.0, "user": "sam", "as": "root", "command": "", "ok": false, "problem": "wrong password"}
             ]});
+            // Each device, first seen that long ago, and which machine saw it when.
+            // The phone left home 40 minutes ago; a new device came and went.
+            let (laptop, srv) = (fleet.devices[0].name.as_str(), fleet.devices.get(1).map(|d| d.name.as_str()).unwrap_or(host));
+            let device = |mac: &str, name: &str, ip: &str, first: i64, seen: &[(&str, i64)]| {
+                let seen_by: Vec<Value> = seen.iter().map(|(h, ago)| json!({"host": h, "last_seen": time_ago(*ago), "wifi": if *h == laptop { "Home" } else { "unknown" }})).collect();
+                json!({"mac": mac, "name": name, "ip": ip, "first_seen": time_ago(first), "last_seen": time_ago(seen[0].1), "last_host": seen[0].0, "wifi": seen_by[0]["wifi"], "seen_by": seen_by})
+            };
             let devices = json!([
-                {"mac": "fa:81:2d:e8:f8:c4", "name": "", "ip": "192.168.1.148", "first_seen": "2026-11-02T17:05:58+03:00", "last_seen": chrono_now(), "last_host": host, "wifi": "Cafe-5G"},
-                {"mac": "4a:5f:f4:32:6b:10", "name": "printer", "ip": "192.168.1.89", "first_seen": "2026-10-01T10:00:00+03:00", "last_seen": chrono_now(), "last_host": host, "wifi": "Cafe-5G"}
+                device("6c:11:ba:a1:1e:e7", "", "192.168.1.1", 90_000 * 90, &[(srv, 1), (laptop, 4)]),
+                device("fa:81:2d:e8:f8:c4", "", "192.168.1.148", 90_000 * 9, &[(srv, 1), (laptop, 4)]),
+                device("4a:5f:f4:32:6b:10", "printer", "192.168.1.89", 90_000 * 40, &[(laptop, 2), (srv, 3)]),
+                device("d8:3a:dd:55:66:77", "", "192.168.1.61", 1_500, &[(srv, 1_500)]),
+                device("a2:41:c4:a8:62:d8", "logos", "192.168.1.20", 90_000 * 60, &[(laptop, 2_400), (srv, 2_600)]),
+            ]);
+            let wifi = json!([
+                {"wifi": "Home", "trusted": true, "devices": 9, "hosts": [laptop], "last_seen": time_ago(2)},
+                {"wifi": "Cafe-5G", "trusted": false, "devices": 3, "hosts": [laptop], "last_seen": time_ago(400_000)}
             ]);
             let system = json!({
                 "diskEncrypted": !server, "secureBoot": "off", "rebootNeeded": server, "version": "26.05.20261115.94c3211",
@@ -629,7 +658,7 @@ fn answer(cmd: &str, host: &str, fleet: &Fleet, server: bool) -> Value {
                     {"name": "jq", "version": "1.8.1", "score": 0, "held": false, "since": now() - 2.0 * day, "problems": [{"cve": "CVE-2026-40404", "score": null, "text": ""}]},
                     {"name": "curl", "version": "8.17.0", "score": 6.1, "held": true, "since": now() - 3.0 * day, "problems": [{"cve": "CVE-2026-30303", "score": 6.1, "text": "A made-up redirect sends a password to another host."}]}
                 ]});
-            json!({"general": general, "ports": ports, "logins": logins, "knocks": knocks, "sudo": sudo, "devices": devices, "system": system, "packages": packages,
+            json!({"general": general, "ports": ports, "logins": logins, "knocks": knocks, "sudo": sudo, "devices": devices, "wifi": wifi, "system": system, "packages": packages,
                 "version": {"releases": {"25.11": "unmaintained", "26.05": "deprecated", "26.11": "stable", "unstable": "rolling"}}, "errors": {}})
         }
         "sync" => {
@@ -715,8 +744,8 @@ pub fn sync_answer(fleet: &Fleet) -> Value {
     answer("sync", "", fleet, false)
 }
 
-fn chrono_now() -> String {
-    chrono::Local::now().to_rfc3339()
+fn time_ago(secs: i64) -> String {
+    (chrono::Local::now() - chrono::Duration::seconds(secs)).to_rfc3339()
 }
 
 /// A made-up phone, through the real Android path: the output Android's
@@ -812,13 +841,14 @@ adb_tcp_port=5555\nhotspot=0\ndata_saver=Restrict background status: disabled\ns
                 "@@ps\n  PID  PPID   UID    RSS     TIME+     ELAPSED NAME\n 1667  1000  1000 600000 {} 05:01:00 system_server\n 1080   900     0   3000 0:00.20 04:30:00 sh\n 1087  1080     0  40000 {} 04:30:00 tailscaled\n 3330   900     0   2000 0:00.10 04:10:30 sh\n 3333  3330     0  14688 {} 04:10:29 mpd\n 7000  1000 10170 300000 {} 01:00:00 org.mozilla.fennec_fdroid\n 7100  1000 10201 120000 0:12.00 03:00:00 org.thoughtcrime.securesms\n 7200  1000 10355  30000 0:02.00 02:00:00 com.termux\n 3946  3944 10355   3000 0:00.10 10:00 sshd-session: casey@notty\n 8024     1  2000   9000 0:01.00 05:01:00 /apex/com.android.adbd/bin/adbd\n 21818    1     0   5000 0:00.30 05:00:00 sshd\n 21810    1     0   1000 0:00.01 05:00:00 sh\n 4694  4684     0   2000 0:00.40 04:00:00 tun2socks\n 4684     1     0   1000 0:00.01 04:00:00 sh\n\
 @@args\n  PID ARGS\n 1080 sh /data/adb/nixup/units/tailscaled/supervisor.sh\n 1087 tailscaled --tun=userspace-networking --statedir=/var/lib/tailscale\n 3330 sh /data/adb/nixup/units/mpd/supervisor.sh\n 3333 mpd --no-daemon /var/lib/mpd/mpd.conf\n 8024 adbd --root_seclabel=u:r:su:s0\n 4694 tun2socks -device tun://tailnet0 -proxy socks5://127.0.0.1:1055\n\
 @@ss-listen\ntcp LISTEN 0 128 127.0.0.1:2422 0.0.0.0:* users:((\"sshd\",pid=21818,fd=6)) ino:1\ntcp LISTEN 0 4 *:5555 *:* users:((\"adbd\",pid=8024,fd=15)) uid:2000 ino:2\ntcp LISTEN 0 5 0.0.0.0:6600 0.0.0.0:* users:((\"mpd\",pid=3333,fd=9)) uid:10355 ino:3\ntcp LISTEN 0 50 *:1716 *:* users:((\"com.zorinos.zor\",pid=5571,fd=80)) uid:10399 ino:4\n\
-@@ss-est\n0 0 192.168.1.20:40000 142.250.184.142:443 users:((\"fennec_fdroid\",pid=7000,fd=9)) uid:10170 ino:5\n\t bytes_acked:{} bytes_received:{}\n0 0 127.0.0.1:2422 127.0.0.1:48828 users:((\"sshd-session\",pid=3946,fd=7)) ino:6\n\t bytes_acked:100 bytes_received:200\n\
+@@ss-est\n0 0 10.20.0.5:40000 142.250.184.142:443 users:((\"fennec_fdroid\",pid=7000,fd=9)) uid:10170 ino:5\n\t bytes_acked:{} bytes_received:{}\n0 0 127.0.0.1:2422 127.0.0.1:48828 users:((\"sshd-session\",pid=3946,fd=7)) ino:6\n\t bytes_acked:100 bytes_received:200\n\
 @@units\n/data/adb/nixup/units/sshd/spec.json:\"type\":\"simple\"\n/data/adb/nixup/units/sshd/spec.json:\"wanted\":true\n/data/adb/nixup/units/sshd/spec.json:\"description\":\"SSH daemon\"\n/data/adb/nixup/units/sshd/main.pid:21818\n/data/adb/nixup/units/sshd/main.pid|1793600000\n/data/adb/nixup/units/sshd/supervisor.pid:21810\n/data/adb/nixup/units/tailscaled/spec.json:\"type\":\"simple\"\n/data/adb/nixup/units/tailscaled/spec.json:\"wanted\":true\n/data/adb/nixup/units/tailscaled/spec.json:\"description\":\"Tailscale\"\n/data/adb/nixup/units/tailscaled/main.pid:1087\n/data/adb/nixup/units/tailscaled/main.pid|1793601000\n/data/adb/nixup/units/tailscaled/supervisor.pid:1080\n\
 /data/adb/nixup/units/tailscaled-up/spec.json:\"type\":\"oneshot\"\n/data/adb/nixup/units/tailscaled-up/spec.json:\"wanted\":true\n/data/adb/nixup/units/tailscaled-up/spec.json:\"description\":\"Logs in\"\n/data/adb/nixup/units/tailscaled-up/status:ok\n/data/adb/nixup/units/tailnet-routes/spec.json:\"type\":\"simple\"\n/data/adb/nixup/units/tailnet-routes/spec.json:\"wanted\":true\n/data/adb/nixup/units/tailnet-routes/spec.json:\"description\":\"tailnet routes\"\n/data/adb/nixup/units/tailnet-routes/main.pid:4694\n/data/adb/nixup/units/tailnet-routes/main.pid|1793620000\n/data/adb/nixup/units/tailnet-routes/supervisor.pid:4684\n\
 /data/adb/nixup/units/mpd/spec.json:\"type\":\"simple\"\n/data/adb/nixup/units/mpd/spec.json:\"wanted\":true\n/data/adb/nixup/units/mpd/spec.json:\"description\":\"Music Player Daemon\"\n/data/adb/nixup/units/mpd/main.pid:3333\n/data/adb/nixup/units/mpd/main.pid|1793605000\n/data/adb/nixup/units/mpd/supervisor.pid:3330\n\
 @@disks\n/data|f2fs|4096|27479011|16303971\n/mnt/media_rw/ABCD-1234|exfat|131072|1955759|124575\n\
 @@downloads\n{}|307618|regular file|/data/media/0/Download/File.pdf\n{}|148799488|regular file|/data/media/0/Download/dejavu-3.1.1-debug-arm64-v8a.apk\n{}|5120000|regular file|/mnt/media_rw/ABCD-1234/Download/book.epub\n\
-@@neigh\n192.168.1.1 dev wlan0 lladdr 6c:11:ba:a1:1e:e7 REACHABLE\n192.168.1.149 dev wlan0 lladdr 3c:a9:f4:00:11:22 STALE\n@@route\ndefault via 192.168.1.1 dev wlan0 table wlan0 proto static\n",
+@@neigh\n10.20.0.1 dev wlan0 lladdr 02:11:32:aa:bb:cc REACHABLE\n10.20.0.37 dev wlan0 lladdr 9e:21:55:01:02:03 STALE\n@@route\ndefault via 10.20.0.1 dev wlan0 table wlan0 proto static\n\
+@@networks\nActive default network: 103\n  NetworkAgentInfo{{network{{103}}  ni{{WIFI CONNECTED extra: }}  lp{{{{InterfaceName: wlan0 DnsAddresses: [ /10.20.0.1 ] }}}}}}\n",
                 clock(60.0 + cpu_time[0]),
                 clock(30.0 + cpu_time[1]),
                 clock(6.0 + cpu_time[2]),
@@ -840,8 +870,9 @@ adb_tcp_port=5555\nhotspot=0\ndata_saver=Restrict background status: disabled\ns
                 slow.push_str(&format!("@@log sshd 0\nAccepted publickey for casey from 127.0.0.1 port {} ssh2\n", 40000 + sshd_lines));
             }
             if tick % 6 == 0 {
-                let peers: Vec<Value> = fleet.devices.iter().filter(|d| d.name != dev.name).map(|d| json!({
-                    "HostName": d.name, "TailscaleIPs": [d.ip], "Online": true, "RxBytes": tick * 20_000, "TxBytes": tick * 4_000, "CurAddr": "192.168.1.149:41641"
+                let peers: Vec<Value> = fleet.devices.iter().enumerate().filter(|(_, d)| d.name != dev.name).map(|(k, d)| json!({
+                    "HostName": d.name, "TailscaleIPs": [d.ip], "Online": true, "Active": k == 0, "RxBytes": tick * 20_000, "TxBytes": tick * 4_000,
+                    "CurAddr": demo_path(i, k).strip_prefix("direct ").unwrap_or(""), "Relay": "fra"
                 })).collect();
                 let ts = json!({ "BackendState": "Running", "Self": { "TailscaleIPs": [dev.ip] }, "Peer": peers.into_iter().enumerate().map(|(k, p)| (format!("k{k}"), p)).collect::<serde_json::Map<String, Value>>() });
                 slow.push_str(&format!("@@tailscale\n{}\n", ts));

@@ -92,7 +92,6 @@ pub struct ConnView {
     pub c: Conn,
     pub rx_bps: f64,
     pub tx_bps: f64,
-    pub first: f64,
 }
 
 #[derive(Clone)]
@@ -147,7 +146,6 @@ pub struct HostState {
     pub procs: Procs,
     pub conns: Vec<ConnView>,
     conn_prev: HashMap<String, (u64, u64, f64)>,
-    conn_first: HashMap<String, f64>,
     pub ports: Vec<PortView>,
     port_first: HashMap<String, f64>,
     ports_seen: bool,
@@ -200,7 +198,6 @@ impl HostState {
             procs: Procs::default(),
             conns: Vec::new(),
             conn_prev: HashMap::new(),
-            conn_first: HashMap::new(),
             ports: Vec::new(),
             port_first: HashMap::new(),
             ports_seen: false,
@@ -705,11 +702,9 @@ impl State {
             let h = &mut self.hosts[i];
             h.neigh = n.neigh;
             let mut prev = HashMap::new();
-            let mut first = HashMap::new();
             let mut views = Vec::new();
             for c in n.conns {
                 let key = format!("{}:{}-{}:{}", c.lip, c.lport, c.rip, c.rport);
-                let f = h.conn_first.get(&key).copied().unwrap_or(t);
                 let (mut rx_bps, mut tx_bps) = (0.0, 0.0);
                 if let Some((psent, precv, pt)) = h.conn_prev.get(&key) {
                     let dt = t - pt;
@@ -718,12 +713,10 @@ impl State {
                         tx_bps = c.sent.saturating_sub(*psent) as f64 / dt;
                     }
                 }
-                prev.insert(key.clone(), (c.sent, c.recv, t));
-                first.insert(key, f);
-                views.push(ConnView { c, rx_bps, tx_bps, first: f });
+                prev.insert(key, (c.sent, c.recv, t));
+                views.push(ConnView { c, rx_bps, tx_bps });
             }
             h.conn_prev = prev;
-            h.conn_first = first;
             views.sort_by(|a, b| (b.rx_bps + b.tx_bps).partial_cmp(&(a.rx_bps + a.tx_bps)).unwrap_or(std::cmp::Ordering::Equal));
             h.conns = views;
 
@@ -962,6 +955,18 @@ impl State {
             (_, Some(new)) => (Role::Warn, new),
             _ => (Role::Ok, String::new()),
         })
+    }
+
+    /// Do you trust this Wi-Fi: is it marked with `matrix security network
+    /// trust`, or a machine's own hotspot, named after it? None until a
+    /// machine has said which ones are marked.
+    pub fn trusts(&self, wifi: &str) -> Option<bool> {
+        let name = wifi.to_lowercase();
+        if self.fleet.by_name(name.strip_suffix("-hotspot").unwrap_or(&name)).is_some() {
+            return Some(true);
+        }
+        let known = self.hosts.iter().find_map(|h| h.shield.data.as_ref()?.get("wifi")?.as_array())?;
+        Some(known.iter().any(|w| field(w, "wifi") == wifi && field(w, "trusted") == "true"))
     }
 
     /// Every host's sync pairs and backups, from whichever machine answered

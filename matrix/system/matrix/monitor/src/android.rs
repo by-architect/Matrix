@@ -56,7 +56,6 @@ struct Facts {
     /// The manager's module (Nixup, or Seraph before it): name, version,
     /// generation, its data folder.
     manager: HashMap<String, String>,
-    wifi: String,
     battery: HashMap<String, String>,
     settings: HashMap<String, String>,
     /// su refused root (what it said): nothing root reads came back.
@@ -94,6 +93,10 @@ pub struct Android {
     login_uids: HashMap<u32, String>,
     listen: Vec<Listen>,
     links: Vec<(String, bool)>,
+    /// The Wi-Fi it is on, by name.
+    wifi: String,
+    /// The DNS servers its apps ask.
+    dns: Vec<String>,
     /// (address, mac, interface, state)
     neigh: Vec<(String, String, String, String)>,
     /// (router address, interface)
@@ -233,6 +236,8 @@ impl Android {
             login_uids: HashMap::new(),
             listen: Vec::new(),
             links: Vec::new(),
+            wifi: String::new(),
+            dns: Vec::new(),
             neigh: Vec::new(),
             routers: Vec::new(),
             folders: HashMap::new(),
@@ -318,7 +323,18 @@ impl Android {
         s.disks = self.disks.clone();
         s.temp = thermal(&get("thermal"));
         s.battery = power(&get("power"));
+        // wlan0 is the one that joins networks; the others are its hotspot's.
+        if let Some(n) = s.nets.iter_mut().find(|n| n.name == "wlan0") {
+            n.ssid = self.wifi.clone();
+        }
+        s.dns = self.dns.clone();
+        s.privacy = self.vpn().map(|card| Privacy { vpn: card.to_string(), vpn_iface: card.to_string(), vpn_via: "direct".into(), ..Default::default() });
         s
+    }
+
+    /// The network card of the VPN an app has up.
+    fn vpn(&self) -> Option<&str> {
+        self.links.iter().find(|(n, up)| *up && ["tun", "ppp", "wg", "ipsec"].iter().any(|p| n.starts_with(p))).map(|(n, _)| n.as_str())
     }
 
     // --- slow: processes, sockets, services, logs --------------------------------------
@@ -361,6 +377,8 @@ impl Android {
                 }
                 "disks" => self.disks = stat_disks(body),
                 "links" => self.links = links(body),
+                "wifi" => self.wifi = wifi(body),
+                "networks" => self.dns = dns_servers(body),
                 "neigh" => self.neigh = neigh(body),
                 "route" => self.routers = routes(body),
                 "downloads" => out.push(Msg::Downloads(downloads(body))),
@@ -854,12 +872,7 @@ impl Android {
                         out.push(Msg::Syncthing(s));
                     }
                 }
-                "wifi" => {
-                    f.wifi = body
-                        .lines()
-                        .find_map(|l| l.split("connected to \"").nth(1).map(|r| r.trim_end_matches('"').to_string()))
-                        .unwrap_or_default()
-                }
+                "wifi" => self.wifi = wifi(body),
                 "battery" => f.battery = kv(body, ':'),
                 "settings" => f.settings = kv(body, '='),
                 _ => {}
@@ -964,7 +977,6 @@ impl Android {
             .collect();
         let sshd = self.units.iter().find(|u| u.unit == "sshd");
         let ssh_port: Vec<u16> = self.facts.sshd.get("port").and_then(|p| p.parse().ok()).into_iter().collect();
-        let vpn = self.links.iter().find(|(n, up)| *up && ["tun", "ppp", "wg", "ipsec"].iter().any(|p| n.starts_with(p)));
         let ts = self.tailscale.as_ref();
         let general = json!({
             "host": self.host,
@@ -985,7 +997,7 @@ impl Android {
                 "failed": self.logins.failed + self.logins.invalid,
                 "accepted": self.logins.accepted,
             },
-            "vpn": match vpn { Some((n, _)) => json!({ "mode": "app", "interface": n }), None => json!({ "mode": "none" }) },
+            "vpn": match self.vpn() { Some(card) => json!({ "mode": "app", "interface": card }), None => json!({ "mode": "none" }) },
             "tailscale": match ts {
                 Some(t) => json!({ "state": t.state, "ip": t.ip, "exitNode": "" }),
                 None => json!({ "state": "not answering" }),
@@ -1006,7 +1018,7 @@ impl Android {
                 "magisk": self.facts.magisk,
                 "rootApps": self.root_apps().iter().filter(|(_, a)| *a).map(|(n, _)| n.clone()).collect::<Vec<_>>(),
                 "adb": self.listen.iter().find(|l| l.port == 5555 && l.proto == "tcp").map(|l| l.scope.clone()),
-                "wifi": self.facts.wifi,
+                "wifi": self.wifi,
             },
         });
         let logins = json!({ "sources": if self.logins.accepted + self.logins.failed + self.logins.invalid + self.logins.probes == 0 { json!([]) } else {
@@ -1028,12 +1040,11 @@ impl Android {
             .iter()
             .map(|(ip, (last, ports))| json!({ "ip": ip, "last": last, "ports": ports.iter().map(|(p, n)| json!({ "port": p, "count": n })).collect::<Vec<_>>() }))
             .collect();
-        let wifi = self.facts.wifi.clone();
         let devices: Vec<Value> = self
             .neigh
             .iter()
             .filter(|(_, mac, dev, _)| !mac.is_empty() && net::lan_iface(dev))
-            .map(|(ip, mac, _, _)| json!({ "mac": mac, "name": "", "ip": ip, "wifi": wifi, "first_seen": "", "last_seen": chrono::Local::now().to_rfc3339(), "last_host": self.host }))
+            .map(|(ip, mac, _, _)| json!({ "mac": mac, "name": "", "ip": ip, "wifi": self.wifi, "first_seen": "", "last_seen": chrono::Local::now().to_rfc3339(), "last_host": self.host }))
             .collect();
         let root: Vec<Value> = self.root_apps().iter().map(|(n, a)| json!({ "app": n, "allowed": a })).collect();
         json!({ "general": general, "ports": ports, "logins": logins, "knocks": { "logged": true, "sources": knocks }, "sudo": { "uses": [] }, "devices": devices, "root": root, "errors": {} })
@@ -1443,6 +1454,25 @@ fn syncthing_config(body: &str) -> Option<Syncthing> {
     Some(Syncthing { ok: true, err: String::new(), devices, folders, config_only: true })
 }
 
+/// `cmd wifi status`: the Wi-Fi the phone is on, by name.
+fn wifi(body: &str) -> String {
+    body.lines().find_map(|l| l.split_once("connected to \"")?.1.trim_end().strip_suffix('"')).unwrap_or("").to_string()
+}
+
+/// `dumpsys connectivity`'s networks: the DNS servers apps ask. A VPN's while
+/// one is up, else the network in use's; a private DNS server goes by its name.
+fn dns_servers(body: &str) -> Vec<String> {
+    let network = |what: String| body.lines().find(|l| l.contains(&what));
+    let used = body.lines().find_map(|l| l.trim().strip_prefix("Active default network:")).unwrap_or("").trim();
+    let Some(net) = network("ni{VPN CONNECTED".into()).or_else(|| network(format!("network{{{used}}}"))) else { return Vec::new() };
+    let after = |key: &str| net.split(key).nth(1).unwrap_or("");
+    match after("PrivateDnsServerName: ").split_whitespace().next() {
+        Some(name) => vec![name.to_string()],
+        // Java writes an address without a name as "/192.168.1.1".
+        None => after("DnsAddresses: [").split(']').next().unwrap_or("").split(',').map(|a| a.trim().trim_start_matches('/').to_string()).filter(|a| !a.is_empty()).collect(),
+    }
+}
+
 /// `ip -o link`: each interface and whether it is up.
 fn links(body: &str) -> Vec<(String, bool)> {
     body.lines()
@@ -1485,6 +1515,34 @@ mod tests {
         assert_eq!(app_name("org.thoughtcrime.securesms"), "signal");
         assert_eq!(app_name("software.indi.android.mpd"), "mpd");
         assert_eq!(app_name("com.example.app"), "example");
+    }
+
+    #[test]
+    fn a_phone_says_which_network_it_is_on() {
+        let net = |id: u32, kind: &str, lp: &str| format!("  NetworkAgentInfo{{network{{{id}}}  handle{{4{id}}}  ni{{{kind} CONNECTED extra: }}  lp{{{{InterfaceName: x0 LinkAddresses: [ 10.0.0.2/24 ] {lp} Domains: null MTU: 0 }}}}  nc{{[ Transports: {kind} ]}}}}\n");
+        let wifi = net(103, "WIFI", "DnsAddresses: [ /192.168.1.1,/fe80::1 ]");
+        let mobile = net(100, "MOBILE[LTE]", "DnsAddresses: [ /203.0.113.53 ]");
+        let dump = |used: &str, nets: &[&String]| format!("Active default network: {used}\n{}", nets.iter().map(|n| n.as_str()).collect::<String>());
+        assert_eq!(dns_servers(&dump("103", &[&mobile, &wifi])), ["192.168.1.1", "fe80::1"]);
+        assert_eq!(dns_servers(&dump("100", &[&mobile, &wifi])), ["203.0.113.53"]);
+        let private = net(103, "WIFI", "DnsAddresses: [ /192.168.1.1 ] UsePrivateDns: true PrivateDnsServerName: dns.example");
+        assert_eq!(dns_servers(&dump("103", &[&private])), ["dns.example"]);
+        let vpn = net(110, "VPN", "DnsAddresses: [ /10.2.0.1 ]");
+        assert_eq!(dns_servers(&dump("103", &[&wifi, &vpn])), ["10.2.0.1"], "apps ask the VPN's");
+        assert!(dns_servers(&dump("none", &[])).is_empty());
+
+        // It all goes along with the counters.
+        let mut a = Android::new("logos");
+        let fast = "@@netdev\nInter-|\n face |\n wlan1: 0 0 0 0 0 0 0 0 0 0\n wlan0: 5 0 0 0 0 0 0 0 5 0\n";
+        let round = |a: &mut Android, link: &str| {
+            a.feed("slow", &format!("@@links\n9: tailnet0: <POINTOPOINT,UP> mtu 1500\n10: tun0: <POINTOPOINT{link}> mtu 1500\n@@wifi\nWifi is enabled\nWifi is connected to \"Cafe \"5G\"\"\n@@networks\n{}", dump("103", &[&wifi])));
+            let Some(Msg::Sys(s)) = a.feed("fast", fast).pop() else { panic!("no counters") };
+            s
+        };
+        let s = round(&mut a, "");
+        assert_eq!(s.nets.iter().map(|n| (n.name.as_str(), n.ssid.as_str())).collect::<Vec<_>>(), [("wlan1", ""), ("wlan0", "Cafe \"5G\"")]);
+        assert_eq!((s.dns[0].as_str(), s.privacy.is_none()), ("192.168.1.1", true), "the tailnet's own card is no VPN");
+        assert_eq!(round(&mut a, ",UP").privacy.map(|p| p.vpn), Some("tun0".to_string()));
     }
 
     /// A units section as android.sh reads it: every service's files at once.

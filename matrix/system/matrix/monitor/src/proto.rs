@@ -77,6 +77,9 @@ pub struct Sys {
     /// Tor and the VPN (matrix security shield tor / vpn), when the machine
     /// has them: how its traffic leaves.
     pub privacy: Option<Privacy>,
+    /// The DNS servers it asks for names, the first one first: addresses, or
+    /// a phone's private DNS server by its name.
+    pub dns: Vec<String>,
 }
 
 /// How a machine's traffic reaches the internet: through Tor, a VPN, both
@@ -88,7 +91,8 @@ pub struct Privacy {
     pub tor: String,
     /// "first" (Tor → VPN) or "last" (VPN → Tor).
     pub tor_order: String,
-    /// The VPN connection that is up, by its name; empty when none.
+    /// The VPN connection that is up, by its name (a phone's, by its
+    /// network card); empty when none.
     pub vpn: String,
     pub vpn_iface: String,
     /// "tor" when the VPN connects through Tor, else "direct".
@@ -125,6 +129,8 @@ pub struct Iface {
     pub tx_bps: f64,
     /// Its addresses (IPv4 and IPv6).
     pub addrs: Vec<String>,
+    /// The Wi-Fi it is on, by name.
+    pub ssid: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
@@ -314,6 +320,8 @@ pub struct Peer {
     pub tx_bps: f64,
     /// "direct" with the address, or the relay it goes through.
     pub path: String,
+    /// This machine's exit node: its internet traffic leaves from there.
+    pub exit: bool,
     pub last_seen: String,
 }
 
