@@ -76,6 +76,7 @@ pub fn run(ctx: &Ctx, cmd: &Cmd) -> Reply {
                 ("knocks", vec!["security", "shield", "knock", "--json", "--since", "7d"]),
                 ("sudo", vec!["security", "shield", "sudo", "--json", "--since", "7d"]),
                 ("system", vec!["security", "shield", "system", "--json"]),
+                ("packages", vec!["security", "shield", "packages", "--json"]),
                 ("devices", vec!["security", "network", "list", "--json", "--no-pager"]),
                 // How old the packages are, and where each NixOS release stands.
                 ("version", vec!["health", "check-version", "--json"]),

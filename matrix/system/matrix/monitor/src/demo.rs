@@ -618,7 +618,18 @@ fn answer(cmd: &str, host: &str, fleet: &Fleet, server: bool) -> Value {
                 "accounts": ["sam"], "antivirus": {"state": if server { "off" } else { "active" }, "databaseTime": now() - 40000.0, "found7d": 0},
                 "failedUnits": if server { json!(["docker-nocodb.service"]) } else { json!([]) }
             });
-            json!({"general": general, "ports": ports, "logins": logins, "knocks": knocks, "sudo": sudo, "devices": devices, "system": system,
+            let day = 86400.0;
+            let packages = json!({"checked": now() - 1500.0, "current": true,
+                "run": {"ok": !server, "at": now() - 1500.0, "why": if server { "The Nixpkgs sources changed. NixOS release upgrades are manual." } else { "" }},
+                "packages": [
+                    {"name": "openssl", "version": "3.6.0", "score": 9.8, "held": false, "since": now() - 12.0 * day, "problems": [
+                        {"cve": "CVE-2026-31111", "score": 9.8, "text": "A made-up overflow lets a server run code in a client that connects to it."},
+                        {"cve": "CVE-2026-31112", "score": 7.5, "text": "A made-up loop lets anyone keep a server busy."}]},
+                    {"name": "libtiff", "version": "4.7.1", "score": 5.5, "held": false, "since": now() - 40.0 * day, "problems": [{"cve": "CVE-2026-20202", "score": 5.5, "text": "A made-up picture stops the program that opens it."}]},
+                    {"name": "jq", "version": "1.8.1", "score": 0, "held": false, "since": now() - 2.0 * day, "problems": [{"cve": "CVE-2026-40404", "score": null, "text": ""}]},
+                    {"name": "curl", "version": "8.17.0", "score": 6.1, "held": true, "since": now() - 3.0 * day, "problems": [{"cve": "CVE-2026-30303", "score": 6.1, "text": "A made-up redirect sends a password to another host."}]}
+                ]});
+            json!({"general": general, "ports": ports, "logins": logins, "knocks": knocks, "sudo": sudo, "devices": devices, "system": system, "packages": packages,
                 "version": {"releases": {"25.11": "unmaintained", "26.05": "deprecated", "26.11": "stable", "unstable": "rolling"}}, "errors": {}})
         }
         "sync" => {
@@ -690,6 +701,12 @@ fn act_answer(name: &str) -> Value {
         return json!({ "text": format!("{lat:.6}, {lon:.6} · ±15 m · fused fix from 2m 10s ago (made up)"), "lat": lat, "lon": lon, "source": "fused", "map": crate::actions::map_url(lat, lon, 16) });
     }
     json!({ "text": format!("done — the demo runs nothing, so `{name}` changed nothing") })
+}
+
+/// The demo's security answer, for a test's state.
+#[cfg(test)]
+pub fn shield_answer(fleet: &Fleet, server: bool) -> Value {
+    answer("shield", "", fleet, server)
 }
 
 /// The demo's `matrix sync config` answer, for a test's state.

@@ -996,6 +996,7 @@ impl Android {
             "docker": { "enabled": false, "published": [] },
             "android": {
                 "release": self.facts.props.get("ro.build.version.release"),
+                "builtAt": self.last_build.as_ref().filter(|b| b.2).map(|b| b.0),
                 "patch": self.facts.props.get("ro.build.version.security_patch"),
                 "patchDays": self.patch_days(),
                 "selinux": self.facts.selinux,

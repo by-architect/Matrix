@@ -109,7 +109,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         Line::from(""),
         tab("Health", "the same checks on every machine: last build, updates, disks…; secrets and keys counting down"),
         Line::from(""),
-        tab("Security", "every machine side by side; Inside: wrong passwords, refused sudo, logins and root; Outside: who tried from anywhere not trusted; the machine itself, and who is logged in"),
+        tab("Security", "every machine side by side; Inside: wrong passwords, refused sudo, logins and root; Outside: who tried from anywhere not trusted; packages with a known problem and no fix yet"),
         Line::from(""),
         tab("Sync", "every disk and the folders on it, with an arrow for each pair, backup and shared Syncthing folder, moving while it runs; every pair and backup hour by hour; Syncthing"),
         Line::from(""),

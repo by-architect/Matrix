@@ -1088,6 +1088,43 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn packages_without_a_fix_have_the_place_of_the_machines_facts() {
+        let mut st = filled();
+        let mut answer = crate::demo::shield_answer(&st.fleet, false);
+        answer["system"]["passwordlessSudo"] = serde_json::json!([
+            "/nix/store/lj3h61gy044jxj9d8480ppapkrvwim0a-matrix-system-nebuchadnezzar build",
+            "/nix/store/lj3h61gy044jxj9d8480ppapkrvwim0a-matrix-system-nebuchadnezzar switch",
+        ]);
+        let mut show = |answer: &serde_json::Value, zoom: bool, h: u16| {
+            st.apply(Event::Msg(0, Msg::Reply(Reply { id: 1, cmd: "shield".into(), ok: true, data: answer.clone(), err: String::new(), secs: 1.0 })));
+            let mut app = App::new(Tab::Security, st.hosts.len());
+            (app.focus, app.zoom) = (3, zoom);
+            print_frame(&mut app, &mut st, 195, h)
+        };
+        let text = show(&answer, false, 43);
+        let row = |text: &str, name: &str| text.lines().find(|l| l.contains(&format!("│ {name} "))).unwrap_or_else(|| panic!("no {name} in\n{text}")).to_string();
+        assert!(row(&text, "no fix yet").contains("3 packages, worst 9.8"), "{text}");
+        assert!(row(&text, "root, no pass").contains("matrix-system build/switch"), "{text}");
+        assert!(row(&text, "disk").contains("encrypted") && row(&text, "file watching").contains("fct-watch on"), "every row fits\n{text}");
+        assert!(text.contains("No fix yet on nebuchadnezzar 3 packages") && text.contains("openssl 3.6.0") && text.contains("2 reports"), "{text}");
+        assert!(text.contains("fix held back") && text.contains("curl 8.17.0"), "{text}");
+        assert!(!text.contains("SSH keys") && !text.contains("Logged in now") && !text.contains("stuck"), "{text}");
+        // Full screen says what each report is about.
+        let full = show(&answer, true, 43);
+        assert!(full.contains("CVE-2026-31112") && full.contains("A made-up loop"), "{full}");
+        // A short screen keeps the lists, and the table scrolls.
+        assert!(show(&answer, false, 30).contains("more rows with ↑↓"));
+
+        answer["packages"]["run"] = serde_json::json!({"ok": false, "at": 5, "why": "NixOS release upgrades are manual."});
+        let text = show(&answer, false, 43);
+        assert!(row(&text, "no fix yet").contains("updates stuck") && text.contains("NixOS release upgrades are manual."), "{text}");
+        answer["packages"] = serde_json::json!({"checked": null, "packages": []});
+        assert!(show(&answer, false, 43).contains("Not checked yet"));
+        answer.as_object_mut().unwrap().remove("packages");
+        assert!(show(&answer, false, 43).contains("nebuchadnezzar cannot say yet: rebuild it."));
+    }
+
+    #[test]
     fn services_say_what_they_do_full_screen() {
         let mut st = filled();
         let unit = |unit: &str, active: &str, sub: &str, desc: &str| Unit { unit: unit.into(), scope: "system".into(), active: active.into(), sub: sub.into(), desc: desc.into(), since: None };

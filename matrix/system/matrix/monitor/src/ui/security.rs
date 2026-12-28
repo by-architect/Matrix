@@ -1,21 +1,16 @@
 // security — how exposed each machine is, from `matrix security shield`
 // run on that machine by its own agent: every machine side by side on top
-// (the same rows as `matrix security compare`, Tor and the VPN included; a
-// NixOS release that is deprecated is red, one with a newer release yellow),
-// then:
-//   Inside              what failed at the machines themselves and between
-//                       the ones that trust each other: wrong passwords and
-//                       PINs, refused sudo and logins, apps refused root,
-//                       each with when and who
-//   Outside             who tried from anywhere else: off the tailnet, or a
-//                       machine on it that may not reach the one it tried.
-//                       SSH, and the ports the firewall turned it away from
-//   The machine itself  for one machine (←/→): disk encryption, Secure Boot,
-//                       how old its packages are, a reboot it waits for, who
-//                       may be root without a password, accounts, SSH keys,
-//                       the antivirus, failed services (`shield system`), who
-//                       is logged in now; on a phone its patch level,
-//                       verified boot and root apps
+// (what `shield general` and `shield system` say; a NixOS release that is
+// deprecated is red, one with a newer release yellow), then:
+//   Inside      what failed at the machines themselves and between the ones
+//               that trust each other: wrong passwords and PINs, refused
+//               sudo and logins, apps refused root, each with when and who
+//   Outside     who tried from anywhere else: off the tailnet, or a machine
+//               on it that may not reach the one it tried. SSH, and the
+//               ports it was turned away from
+//   No fix yet  for one machine (←/→): the packages with a known security
+//               problem that no update fixes (`shield packages`), and why
+//               automatic updates are stuck when they are
 // attempts.rs decides what is inside and outside. The ports are on the
 // Network tab.
 
@@ -27,13 +22,14 @@ use serde_json::Value;
 
 use crate::app::App;
 use crate::attempts;
+use crate::services;
 use crate::state::{Role, State};
 use crate::ui::theme::{self, t};
 use crate::ui::widgets::*;
 use crate::ui::{empty, fit, fit_note, frame, place};
 use crate::util::{self, field};
 
-pub const NAMES: [&str; 4] = ["Every machine", "Inside", "Outside", "The machine itself"];
+pub const NAMES: [&str; 4] = ["Every machine", "Inside", "Outside", "No fix yet"];
 
 pub fn draw(f: &mut Frame, area: Rect, app: &mut App, st: &mut State) {
     st.events();
@@ -44,7 +40,9 @@ pub fn draw(f: &mut Frame, area: Rect, app: &mut App, st: &mut State) {
         panel(f, area, app, st, app.focus);
         return;
     }
-    let [top, bottom] = Layout::vertical([Constraint::Length(ROWS.len() as u16 + 3), Constraint::Min(0)]).areas(area);
+    // The table takes what it needs, but leaves the lists room: then it scrolls.
+    let table = (ROWS.len() as u16 + 3).min(area.height * 3 / 5);
+    let [top, bottom] = Layout::vertical([Constraint::Length(table), Constraint::Min(0)]).areas(area);
     let [a, b, c] = Layout::horizontal([Constraint::Percentage(36), Constraint::Percentage(36), Constraint::Percentage(28)]).areas(bottom);
     for (k, r) in [(0, top), (1, a), (2, b), (3, c)] {
         let r = place(app, k, r);
@@ -57,7 +55,7 @@ fn panel(f: &mut Frame, area: Rect, app: &mut App, st: &State, k: usize) {
         0 => compare(f, area, app, st),
         1 => inside(f, area, app, st),
         2 => outside(f, area, app, st),
-        _ => machine(f, area, app, st),
+        _ => unfixed(f, area, app, st),
     }
 }
 
@@ -86,28 +84,105 @@ fn cell(row: &str, g: &Value, h: &crate::state::HostState, shield: &Value, relea
     let android = g_str(g, &["platform"]) == "android";
     let a = |k: &str| g_str(g, &["android", k]);
     // A phone has none of these; said once, plainly, rather than as faults.
-    if android && matches!(row, "file watching" | "antivirus" | "docker") {
+    if android && matches!(row, "file watching" | "antivirus" | "docker" | "accounts") {
         return (Role::Muted, "not on a phone".into());
     }
+    // `shield system`: the machine itself.
+    let sys = shield.get("system").filter(|s| s.is_object());
+    let fact = |k: &str| sys.map(|s| field(s, k)).unwrap_or_default();
+    let words = |k: &str| -> Option<Vec<String>> { Some(sys?.get(k)?.as_array()?.iter().filter_map(|x| x.as_str().map(String::from)).collect()) };
+    let unknown = || (Role::Muted, "not known".to_string());
     match row {
         "system" => {
             if android {
-                let days: i64 = a("patchDays").parse().unwrap_or(-1);
-                let r = if days < 0 { Role::Muted } else if days <= 90 { Role::Ok } else if days <= 180 { Role::Warn } else { Role::Fail };
-                let boot = a("verifiedBoot");
-                return (r, format!("Android {}, patch {}{}{}", a("release"), if days >= 0 { format!("{days}d old") } else { "?".into() }, if boot.is_empty() { String::new() } else { format!(", boot {boot}") }, if a("encrypted") == "true" { ", encrypted" } else { "" }));
+                return (Role::Ok, format!("Android {}", a("release")));
             }
             let Some(he) = &h.hello else { return (Role::Muted, "—".into()) };
             let (r, note) = release.unwrap_or((Role::Ok, String::new()));
-            let mut words = crate::state::os_name(&he.os);
-            if !note.is_empty() {
-                words += &format!(" {note}");
-            }
-            if !he.generation.is_empty() {
-                words += &format!(" · gen {}", he.generation);
-            }
-            return (r, words);
+            return (r, format!("{} {note}", crate::state::os_name(&he.os)).trim_end().to_string());
         }
+        "generation" => {
+            let n = Some(fact("generation")).filter(|n| !n.is_empty()).or_else(|| h.hello.as_ref().map(|x| x.generation.clone())).unwrap_or_default();
+            if n.is_empty() {
+                return unknown();
+            }
+            let built = if android { g.get("android").and_then(|x| x.get("builtAt")) } else { sys.and_then(|x| x.get("generationTime")) };
+            let mut text = n;
+            if let Some(t) = built.and_then(|t| t.as_f64()) {
+                text += &format!(", built {}", util::ago(t));
+            }
+            if fact("rebootNeeded") == "true" {
+                return (Role::Warn, format!("{text}, needs a reboot"));
+            }
+            return (Role::Ok, text);
+        }
+        "packages" => {
+            if android {
+                let Some(days) = a("patchDays").parse::<i64>().ok().filter(|d| *d >= 0) else { return unknown() };
+                return (if days <= 90 { Role::Ok } else if days <= 180 { Role::Warn } else { Role::Fail }, format!("security patch {days} days old"));
+            }
+            let Some(date) = sys.and_then(|x| x.get("packagesDate")).and_then(|x| x.as_f64()) else { return unknown() };
+            let days = ((util::now() - date) / 86400.0).max(0.0) as i64;
+            return (if days > 60 { Role::Warn } else { Role::Ok }, format!("{days} days old ({})", fact("version")));
+        }
+        "no fix yet" => {
+            if android {
+                return (Role::Muted, "not checked on a phone".into());
+            }
+            let Some(checked) = shield.get("packages").map(|p| !p.get("checked").is_none_or(Value::is_null)) else { return (Role::Muted, "rebuild it to see".into()) };
+            let (open, _) = open_packages(shield);
+            let worst = open.iter().map(|p| score_of(p)).fold(0.0, f64::max);
+            let mut text = match open.len() {
+                _ if !checked => "not checked yet".to_string(),
+                0 => "nothing".to_string(),
+                1 => format!("1 package, severity {worst:.1}"),
+                n => format!("{n} packages, worst {worst:.1}"),
+            };
+            if stuck(shield).is_some() {
+                text += ", updates stuck";
+                return (Role::Fail, text);
+            }
+            return (if !checked { Role::Muted } else if open.is_empty() { Role::Ok } else if worst >= 9.0 { Role::Fail } else { Role::Warn }, text);
+        }
+        "failed services" => {
+            // The live list knows at once when one is fixed.
+            let failed: Vec<String> = if h.units_at > 0.0 {
+                h.units.failed.iter().map(|u| services::name(&u.unit)).collect()
+            } else {
+                let Some(list) = words("failedUnits") else { return unknown() };
+                list.iter().map(|u| services::name(u)).collect()
+            };
+            return if failed.is_empty() { (Role::Ok, "none".into()) } else { (Role::Fail, failed.join(", ")) };
+        }
+        "disk" => {
+            return match if android { a("encrypted") } else { fact("diskEncrypted") }.as_str() {
+                "true" => (Role::Ok, "encrypted".into()),
+                "false" => (Role::Warn, "NOT encrypted".into()),
+                _ => unknown(),
+            };
+        }
+        "secure boot" => {
+            return match if android { a("verifiedBoot") } else { fact("secureBoot") }.as_str() {
+                "" => unknown(),
+                "green" => (Role::Ok, "verified boot green".into()),
+                state if android => (Role::Warn, format!("verified boot {state}")),
+                "on" => (Role::Ok, "on".into()),
+                "off" => (Role::Warn, "off: any boot loader would start".into()),
+                other => (Role::Muted, other.to_string()),
+            };
+        }
+        "root, no pass" => {
+            if android {
+                let apps: Vec<String> = g.get("android").and_then(|x| x.get("rootApps")).and_then(|x| x.as_array()).into_iter().flatten().filter_map(|x| x.as_str().map(String::from)).collect();
+                return if apps.is_empty() { (Role::Ok, "no app".into()) } else { (if apps.len() > 3 { Role::Warn } else { Role::Info }, apps.join(", ")) };
+            }
+            return match words("passwordlessSudo") {
+                None => unknown(),
+                Some(rules) if rules.is_empty() => (Role::Ok, "nothing".into()),
+                Some(rules) => (Role::Info, root_words(&rules, &h.dev.name)),
+            };
+        }
+        "accounts" => return words("accounts").map_or_else(unknown, |a| (Role::Info, a.join(", "))),
         "root & admin" => {
             if android {
                 let apps: Vec<String> = g.get("android").and_then(|x| x.get("rootApps")).and_then(|x| x.as_array()).map(|v| v.iter().filter_map(|s| s.as_str().map(String::from)).collect()).unwrap_or_default();
@@ -242,7 +317,19 @@ fn cell(row: &str, g: &Value, h: &crate::state::HostState, shield: &Value, relea
         }
         "antivirus" => match g_str(g, &["antivirus"]).as_str() {
             "off" | "" => (Role::Muted, "none".into()),
-            "active" => (Role::Ok, "clamav".into()),
+            "active" => {
+                let av = sys.and_then(|x| x.get("antivirus"));
+                let found = av.and_then(|v| v.get("found7d")).and_then(|x| x.as_u64());
+                let mut text = match found {
+                    Some(0) => "clamav, nothing found".to_string(),
+                    Some(n) => format!("clamav FOUND {n} this week"),
+                    None => "clamav".to_string(),
+                };
+                if let Some(t) = av.and_then(|v| v.get("databaseTime")).and_then(|x| x.as_f64()) {
+                    text += &format!(", list from {}", util::ago(t));
+                }
+                (if found.unwrap_or(0) > 0 { Role::Fail } else { Role::Ok }, text)
+            }
             s => (Role::Fail, format!("clamav {s}")),
         },
         "docker" => {
@@ -256,14 +343,19 @@ fn cell(row: &str, g: &Value, h: &crate::state::HostState, shield: &Value, relea
     }
 }
 
-const ROWS: [&str; 13] = ["system", "root & admin", "firewall", "open ports", "ssh server", "logins, 24h", "vpn", "tor", "tailscale", "watchers", "file watching", "antivirus", "docker"];
+/// The machine itself first, then who may do what on it, then its network.
+const ROWS: [&str; 21] = [
+    "system", "generation", "packages", "no fix yet", "failed services", "disk", "secure boot", "antivirus",
+    "root & admin", "root, no pass", "accounts",
+    "firewall", "open ports", "ssh server", "logins, 24h", "vpn", "tor", "tailscale", "docker", "watchers", "file watching",
+];
 
 /// The narrowest a machine's column stays readable.
 const COLUMN: usize = 28;
 
-fn compare(f: &mut Frame, area: Rect, app: &App, st: &State) {
+fn compare(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
     let th = t();
-    let label_w = 14usize;
+    let label_w = 16usize;
     // Inside the frame's border and padding, after the rows' names.
     let room = (area.width as usize).saturating_sub(4 + label_w);
     let shown = fit(st.hosts.len(), app.host, room, COLUMN);
@@ -275,6 +367,10 @@ fn compare(f: &mut Frame, area: Rect, app: &App, st: &State) {
     if about.is_empty() {
         about.push(muted("how exposed each one is, checked on itself "));
     }
+    let hidden = (ROWS.len() + 3).saturating_sub(area.height as usize);
+    if hidden > 0 {
+        about.push(muted(format!("· {hidden} more rows with ↑↓ ")));
+    }
     let block = frame(app, 0, "Every machine", about);
     let inner = block.inner(area);
     f.render_widget(block, area);
@@ -284,7 +380,10 @@ fn compare(f: &mut Frame, area: Rect, app: &App, st: &State) {
         let mark = if app.host == i { "▸ " } else { "  " };
         head.push(sb(util::pad(&format!("{mark}{}", h.dev.name), col_w), theme::host(i)));
     }
-    let mut lines: Vec<Line> = vec![Line::from(head)];
+    // The machines' names stay while the rows below them scroll.
+    let [names, body] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(inner);
+    f.render_widget(Paragraph::new(Line::from(head)), names);
+    let mut lines: Vec<Line> = Vec::new();
     for row in ROWS {
         let mut l: Vec<Span> = vec![dim(util::pad(row, label_w))];
         for (i, h) in here() {
@@ -319,7 +418,7 @@ fn compare(f: &mut Frame, area: Rect, app: &App, st: &State) {
         }
         lines.push(Line::from(l));
     }
-    f.render_widget(Paragraph::new(lines), inner);
+    scrolled(f, body, app, 0, lines);
 }
 
 fn glyph_of(r: Role) -> &'static str {
@@ -329,12 +428,6 @@ fn glyph_of(r: Role) -> &'static str {
         Role::Fail => "○",
         _ => "·",
     }
-}
-
-fn host_title<'a>(app: &App, st: &State, k: usize, what: &str, extra: Vec<Span<'a>>) -> ratatui::widgets::Block<'a> {
-    let mut spans = vec![sb(format!("{} ", st.name(app.host)), theme::host(app.host))];
-    spans.extend(extra);
-    frame(app, k, what, spans)
 }
 
 /// What failed at the machines themselves and between the trusted ones:
@@ -424,112 +517,142 @@ fn scrolled(f: &mut Frame, inner: Rect, app: &mut App, k: usize, lines: Vec<Line
     f.render_widget(Paragraph::new(lines).scroll((off as u16, 0)), inner);
 }
 
-fn fact_line<'a>(r: Role, what: &str, detail: String, w: usize) -> Line<'a> {
-    let th = t();
-    Line::from(vec![
-        s(format!("{} ", glyph_of(r)), theme::role(r)),
-        s(util::pad(what, 16), th.dim),
-        s(util::trunc(&detail, w.saturating_sub(19)), if r == Role::Muted { th.muted } else { th.fg }),
-    ])
+/// A problem's severity, from the scanner's score of 0 to 10.
+fn severity(score: f64) -> (&'static str, Role) {
+    match score {
+        s if s >= 9.0 => ("critical", Role::Fail),
+        s if s >= 7.0 => ("high", Role::Fail),
+        s if s >= 4.0 => ("medium", Role::Warn),
+        s if s > 0.0 => ("low", Role::Info),
+        _ => ("no score", Role::Muted),
+    }
 }
 
-/// The machine itself, apart from its network (`matrix security shield
-/// system`), and who may log in with a key; a phone's own facts.
-fn machine(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
-    let i = app.host;
-    let h = &st.hosts[i];
-    let block = host_title(app, st, 3, "The machine itself:", vec![]);
+fn score_of(v: &Value) -> f64 {
+    v.get("score").and_then(|s| s.as_f64()).unwrap_or(0.0)
+}
+
+/// A machine's packages with a known problem: the ones with no fix, and the
+/// ones whose fix is out but was held back. Worst first, as they came.
+fn open_packages(shield: &Value) -> (Vec<&Value>, Vec<&Value>) {
+    let all = shield.get("packages").and_then(|p| p.get("packages")).and_then(|p| p.as_array());
+    all.into_iter().flatten().partition(|p| p.get("held").and_then(|h| h.as_bool()) != Some(true))
+}
+
+/// Why the last security update of a machine failed, when it did: nothing is
+/// installed by itself until that is put right.
+fn stuck(shield: &Value) -> Option<String> {
+    let run = shield.get("packages")?.get("run")?;
+    (run.get("ok")?.as_bool() == Some(false)).then(|| field(run, "why"))
+}
+
+/// The packages of one machine (←/→) with a known security problem and no
+/// fix to install yet: how bad, how many reports, since when. Full screen,
+/// what each report says.
+fn unfixed(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
+    let th = t();
+    let h = &st.hosts[app.host];
+    let none = Value::Null;
+    let shield = h.shield.data.as_ref().unwrap_or(&none);
+    let (open, held) = open_packages(shield);
+    let info = shield.get("packages");
+    let checked = info.and_then(|p| p.get("checked")).and_then(|c| c.as_f64());
+    let count = match open.len() {
+        0 => muted(""),
+        1 => s("1 package ", th.warn),
+        n => s(format!("{n} packages "), th.warn),
+    };
+    let block = frame(app, 3, "No fix yet on", vec![sb(format!("{} ", h.dev.name), theme::host(app.host)), count]);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let w = inner.width as usize;
     let mut lines: Vec<Line> = Vec::new();
-    let data = h.shield.data.as_ref();
-    let now = util::now();
 
     if h.android() {
-        if let Some(g) = data.and_then(|d| d.get("general")) {
-            let a = |k: &str| g_str(g, &["android", k]);
-            let days: i64 = a("patchDays").parse().unwrap_or(-1);
-            let r = if days < 0 { Role::Muted } else if days <= 90 { Role::Ok } else if days <= 180 { Role::Warn } else { Role::Fail };
-            lines.push(fact_line(r, "security patch", if days >= 0 { format!("{days} days old (Android {})", a("release")) } else { "unknown".into() }, w));
-            let boot = a("verifiedBoot");
-            lines.push(fact_line(if boot == "green" { Role::Ok } else if boot.is_empty() { Role::Muted } else { Role::Warn }, "verified boot", if boot.is_empty() { "unknown".into() } else { boot }, w));
-            lines.push(fact_line(if a("encrypted") == "true" { Role::Ok } else { Role::Warn }, "storage", if a("encrypted") == "true" { "encrypted".into() } else { "not known to be encrypted".into() }, w));
-            let selinux = a("selinux");
-            lines.push(fact_line(if selinux == "Enforcing" { Role::Ok } else { Role::Fail }, "SELinux", selinux.to_lowercase(), w));
-        }
-        if let Some(root) = data.and_then(|d| d.get("root")).and_then(|r| r.as_array()).filter(|r| !r.is_empty()) {
-            let allowed: Vec<String> = root.iter().filter(|r| r.get("allowed").and_then(|x| x.as_bool()) == Some(true)).map(|r| field(r, "app")).collect();
-            lines.push(fact_line(if allowed.len() > 3 { Role::Warn } else { Role::Info }, "root (Magisk)", format!("{} of {} apps allowed: {}", allowed.len(), root.len(), allowed.join(", ")), w));
-        }
-    } else if let Some(sys) = data.and_then(|d| d.get("system")) {
-        let b = |k: &str| sys.get(k).cloned().unwrap_or(Value::Null);
-        lines.push(match b("diskEncrypted") {
-            Value::Bool(true) => fact_line(Role::Ok, "disk", "encrypted (LUKS)".into(), w),
-            Value::Bool(false) => fact_line(Role::Warn, "disk", "NOT encrypted: whoever has the disk reads it".into(), w),
-            _ => fact_line(Role::Muted, "disk", "could not tell".into(), w),
-        });
-        let sb_ = field(sys, "secureBoot");
-        lines.push(fact_line(match sb_.as_str() { "on" => Role::Ok, "off" => Role::Warn, _ => Role::Muted }, "secure boot", if sb_ == "off" { "off: any boot loader would start".into() } else { sb_ }, w));
-        if let Some(d) = sys.get("packagesDate").and_then(|x| x.as_f64()) {
-            let days = ((now - d) / 86400.0).max(0.0) as i64;
-            lines.push(fact_line(if days > 60 { Role::Warn } else { Role::Ok }, "packages", format!("{days} days old ({})", field(sys, "version")), w));
-        }
-        let reboot = sys.get("rebootNeeded").and_then(|x| x.as_bool()) == Some(true);
-        lines.push(fact_line(if reboot { Role::Warn } else { Role::Ok }, "reboot", if reboot { format!("waits for one: the new kernel is not running ({})", field(sys, "kernel")) } else { format!("none needed, kernel {}", field(sys, "kernel")) }, w));
-        if let Some(t) = sys.get("generationTime").and_then(|x| x.as_f64()) {
-            lines.push(fact_line(Role::Muted, "generation", format!("{} built {}", field(sys, "generation"), util::ago(t)), w));
-        }
-        let sudo: Vec<String> = sys.get("passwordlessSudo").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str()).map(|c| util::base(c.split_whitespace().next().unwrap_or("")).to_string() + &c.split_whitespace().skip(1).map(|w| format!(" {w}")).collect::<String>()).collect()).unwrap_or_default();
-        lines.push(fact_line(if sudo.is_empty() { Role::Ok } else { Role::Info }, "root, no pass", if sudo.is_empty() { "nothing".into() } else { sudo.join(", ") }, w));
-        let accounts: Vec<String> = sys.get("accounts").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-        lines.push(fact_line(Role::Muted, "accounts", accounts.join(", "), w));
-        let av = sys.get("antivirus").cloned().unwrap_or(Value::Null);
-        lines.push(match field(&av, "state").as_str() {
-            "off" | "" => fact_line(Role::Muted, "antivirus", "none".into(), w),
-            "active" => {
-                let found = av.get("found7d").and_then(|x| x.as_u64());
-                let db = av.get("databaseTime").and_then(|x| x.as_f64()).map(util::ago).unwrap_or("?".into());
-                fact_line(if found.unwrap_or(0) > 0 { Role::Fail } else { Role::Ok }, "antivirus", format!("clamav, database {db}, {} found in 7 days", found.map(|n| n.to_string()).unwrap_or("?".into())), w)
-            }
-            other => fact_line(Role::Fail, "antivirus", format!("clamav {other}"), w),
-        });
-        let failed: Vec<String> = sys.get("failedUnits").and_then(|x| x.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-        lines.push(fact_line(if failed.is_empty() { Role::Ok } else { Role::Fail }, "failed services", if failed.is_empty() { "none".into() } else { failed.join(", ") }, w));
-    } else if h.shield.pending() {
-        lines.push(Line::from(muted(format!("{} checking…", spinner(app.frame)))));
-    } else if data.is_some() {
-        lines.push(Line::from(muted("this machine's matrix has no `shield system` yet: rebuild it")));
-    } else {
-        lines.push(Line::from(muted("Waiting for security-manager…")));
+        empty(f, inner, "A phone's packages are not checked. Its security patch is in the table above.");
+        return;
     }
-
-    if !h.sessions.keys.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(muted("SSH keys that may log in")));
-        for k in &h.sessions.keys {
-            let fresh = now - k.mtime < 86400.0;
-            lines.push(fact_line(if fresh { Role::Warn } else { Role::Info }, &format!("{} key(s)", k.count), format!("{} · changed {}", util::tilde(&k.path), util::ago(k.mtime)), w));
-        }
+    if checked.is_none() {
+        empty(f, inner, &if h.shield.data.is_none() {
+            format!("Waiting for {}…", h.dev.name)
+        } else if info.is_none() {
+            format!("{} cannot say yet: rebuild it.", h.dev.name)
+        } else {
+            "Not checked yet. The security update looks every hour.".to_string()
+        });
+        return;
     }
-    if h.online() {
+    if let Some(why) = stuck(shield) {
+        lines.push(Line::from(sb("✗ automatic security updates are stuck here", th.fail)));
+        lines.extend(folded(&why, w.saturating_sub(2)).into_iter().map(|l| Line::from(s(format!("  {l}"), th.fail))));
         lines.push(Line::from(""));
-        lines.push(Line::from(muted("Logged in now")));
-        for x in &h.sessions.items {
-            let how = if x.remote {
-                let from = st.host_of_ip(&x.from).map(|k| st.name(k).to_string()).unwrap_or(x.from.clone());
-                format!("over {} from {from}", if x.service.is_empty() { "the network" } else { &x.service })
-            } else if !x.seat.is_empty() {
-                "at the screen".to_string()
+    }
+    if open.is_empty() {
+        lines.push(Line::from(s("✓ no known problem is waiting for a fix", th.ok)));
+    }
+    let mut list = |packages: &[&Value]| {
+        for p in packages {
+            let (word, role) = severity(score_of(p));
+            let reports = p.get("problems").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let score = if score_of(p) > 0.0 { format!("{:.1}", score_of(p)) } else { "?".into() };
+            let since = p.get("since").and_then(|t| t.as_f64()).map(|t| util::dur_short(util::now() - t)).unwrap_or_default();
+            let name = format!("{} {}", field(p, "name"), field(p, "version"));
+            let c = theme::role(role);
+            if app.zoom {
+                lines.push(Line::from(vec![s("● ", c), sb(util::pad(&name, 36), th.fg), s(format!("{score:>4} {word:<9}"), c), muted(format!("known for {since}"))]));
+                for r in &reports {
+                    let (_, role) = severity(score_of(r));
+                    let score = if score_of(r) > 0.0 { format!("{:.1}", score_of(r)) } else { "?".into() };
+                    lines.push(Line::from(vec![dim(format!("    {:<18}", field(r, "cve"))), s(format!("{score:>4}  "), theme::role(role)), muted(util::trunc(&field(r, "text"), w.saturating_sub(28)))]));
+                }
             } else {
-                x.class.clone()
-            };
-            let since = x.since.map(|t| format!(", {}", util::dur_short(now - t))).unwrap_or_default();
-            lines.push(fact_line(if x.state == "active" { Role::Ok } else { Role::Muted }, &x.user, format!("{how}{since}"), w));
+                let n = if reports.len() == 1 { "1 report".to_string() } else { format!("{} reports", reports.len()) };
+                lines.push(Line::from(vec![s("● ", c), s(util::pad(&name, w.saturating_sub(24)), th.fg), sb(format!(" {score:>4}"), c), dim(format!("  {n:<10}")), muted(format!("{since:>4}"))]));
+            }
         }
-        if h.sessions.items.is_empty() {
-            lines.push(Line::from(muted("  nobody")));
+    };
+    list(&open);
+    if !held.is_empty() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(muted("fix held back: its update brings new problems")));
+        lines.extend(held.iter().map(|p| Line::from(vec![s("◐ ", th.warn), s(format!("{} {}", field(p, "name"), field(p, "version")), th.fg)])));
+    }
+    lines.push(Line::from(""));
+    let current = info.and_then(|p| p.get("current")).and_then(|c| c.as_bool()) != Some(false);
+    lines.push(Line::from(muted(format!("checked {}{}", util::ago(checked.unwrap_or(0.0)), if current { ", every hour" } else { ", before the last switch" }))));
+    scrolled(f, inner, app, 3, lines);
+}
+
+/// Text broken at spaces into lines of at most `w` columns.
+fn folded(text: &str, w: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match out.last_mut() {
+            Some(l) if util::width(l) + 1 + util::width(word) <= w => {
+                l.push(' ');
+                l.push_str(word);
+            }
+            _ => out.push(word.to_string()),
         }
     }
-    scrolled(f, inner, app, 3, lines);
+    out
+}
+
+/// What may run as root without a password, program by program, without the
+/// store's hash and the machine's own name: "matrix-system build/switch".
+fn root_words(rules: &[String], host: &str) -> String {
+    let mut by: Vec<(String, Vec<String>)> = Vec::new();
+    for rule in rules {
+        let mut words = rule.split_whitespace();
+        let program = util::base(words.next().unwrap_or("")).to_string();
+        let program = program.split_once('-').filter(|(hash, _)| hash.len() == 32).map_or(program.as_str(), |x| x.1);
+        let program = program.strip_suffix(&format!("-{host}")).unwrap_or(program);
+        let args = words.collect::<Vec<_>>().join(" ");
+        match by.iter_mut().find(|(p, _)| p == program) {
+            Some((_, a)) => a.push(args),
+            None => by.push((program.to_string(), vec![args])),
+        }
+    }
+    let one = |(program, args): (String, Vec<String>)| format!("{program} {}", args.iter().filter(|a| !a.is_empty()).cloned().collect::<Vec<_>>().join("/")).trim_end().to_string();
+    by.into_iter().map(one).collect::<Vec<_>>().join(", ")
 }
