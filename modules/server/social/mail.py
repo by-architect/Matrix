@@ -1,132 +1,222 @@
-"""Follow Postmoogle's structured mail events using an independent sync cursor."""
+"""Follow the Inbox and Sent folders of the selected mailboxes over IMAP.
 
+Reads headers only and opens folders read-only, so nothing is marked as read.
+A reply counts wherever it was written, once the mail server has it in Sent.
+"""
+
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
+from email import message_from_bytes, policy
 from email.utils import parseaddr
-import json
+import imaplib
 import logging
 import re
+import socket
+import time
 from urllib.parse import quote
 
-import aiohttp
+log = logging.getLogger("social")
 
-FIELD = "cc.etke.postmoogle."
+FETCH = ("(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES "
+         "LIST-ID LIST-UNSUBSCRIBE PRECEDENCE AUTO-SUBMITTED)])")
+MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
+ROBOT = re.compile(r"(^|[-+._])((no|do-?not)[-_.]?reply|mailer-daemon|postmaster|bounces?|notifications?)([-+._]|$)")
+
+
+class MailLoginRefused(Exception):
+    pass
 
 
 def selected(accounts, names):
-    addresses = set()
-    for name in names:
-        # A configured alias wins. Never match part of a room name or pick
-        # an arbitrary domain when several accounts share a local part.
-        matches = [addr for alias, addr in accounts.items() if alias.casefold() == name.casefold()]
-        if not matches:
-            matches = [addr for addr in accounts.values()
-                       if addr.partition("@")[0].casefold() == name.casefold()]
-        if len(matches) != 1:
-            raise ValueError("Unknown or ambiguous mailbox")
-        addresses.add(matches[0].casefold())
-    return addresses
+    """The accounts to follow, by address. Each name is an alias, an address or the part before @."""
+    wanted = {}
+    for name in map(str.casefold, names):
+        usable = {alias: account for alias, account in accounts.items() if account.get("host")}
+        found = ([a for alias, a in usable.items() if alias.casefold() == name]
+                 or [a for a in usable.values() if a["address"].casefold() == name]
+                 or [a for a in usable.values() if a["address"].partition("@")[0].casefold() == name])
+        if not found:
+            log.warning("No mailbox matches %r. Check services.social.mailboxes", name)
+        wanted.update((account["address"].casefold(), account) for account in found)
+    return wanted
 
 
-def root(content):
-    relation = content.get("m.relates_to") or {}
-    if relation.get("rel_type") == "m.thread":
-        return relation.get("event_id")
-    return (relation.get("m.in_reply_to") or {}).get("event_id")
+def message_ids(*headers):
+    # The first reference started the conversation. The last ones are the
+    # nearest, so a very long thread can lose its middle.
+    ids = re.findall(r"<[^<>\s]+>", " ".join(headers))
+    return ids[:1] + ids[1:][-50:]
 
 
-async def my_reply(chat, path, me, content):
-    # Postmoogle constructs the outgoing Message-ID from the Matrix event
-    # that triggered the send. A queued notice, autoreply, failed send or
-    # another room member's reply must not count as my answer.
-    if not content.get("body", "").startswith("Email has been sent to "):
-        return False
-    match = re.fullmatch(r"<(\$[^@<>\s]+)@[^<>\s]+>", content.get(FIELD + "messageID", ""))
-    if not match or not root(content):
-        return False
-    try:
-        reply = await chat.get(path + "/event/" + quote(match[1], safe=""))
-    except aiohttp.ClientResponseError as error:
-        if error.status == 404:
-            return False
-        raise
-    return (reply.get("sender") == me and reply.get("type") == "m.room.message"
-            and root(reply["content"]) == root(content))
+def automatic(headers, sender):
+    """Newsletters, receipts and other mail that no person waits on. Uses headers only."""
+    return bool(text(headers, "List-Id") or text(headers, "List-Unsubscribe")
+                or (text(headers, "Auto-Submitted") or "no").casefold() != "no"
+                or text(headers, "Precedence").casefold() in ("bulk", "list", "junk")
+                or ROBOT.search(sender.partition("@")[0]))
 
 
-async def timeline(chat, path, data, since, filters, start_ms):
-    events = data.get("events", [])
-    token = data.get("prev_batch") if data.get("limited") else None
-    # /sync can omit the oldest part of a busy room after a long outage.
-    while token and token != since:
-        if events and events[0]["origin_server_ts"] < start_ms:
-            break
-        params = {"dir": "b", "from": token, "limit": "100", "filter": json.dumps(filters)}
-        if since:
-            params["to"] = since
-        page = await chat.get(path + "/messages", **params)
-        events = list(reversed(page.get("chunk", []))) + events
-        if page.get("end") == token:
-            break
-        token = page.get("end")
-    return events
+def link(account, message_id):
+    if not message_id:
+        return ""
+    ident = quote(message_id.strip("<>"), safe="@")
+    if account["host"].casefold() in ("imap.gmail.com", "imap.googlemail.com"):
+        return "https://mail.google.com/mail/#search/rfc822msgid:" + ident
+    return "mid:" + ident  # Opens the message in mail programs such as Thunderbird.
 
 
-async def watch(chat, state, config, names):
-    if (await chat.get("/account/whoami"))["user_id"] != config["me"]:
-        raise ValueError("Unexpected Matrix session")
-    wanted = selected(config["mailboxes"], names)
-    mine = {address.casefold() for address in config["mailboxes"].values()}
-    logging.getLogger("social").info("Following %d Postmoogle mailbox(es)", len(wanted))
-    messages = {"types": ["m.room.message"], "senders": [config["bot"]]}
-    empty = {"types": []}
-    filters = {"presence": empty, "account_data": empty, "to_device": empty, "room": {
-        "state": empty, "account_data": empty, "ephemeral": empty,
-        "timeline": dict(messages, limit=100),
-    }}
-    # Synapse answers immediately on a matching event. Renew an idle
-    # connection without waking the task writer or project readers.
-    params = {"filter": json.dumps(filters), "set_presence": "offline", "timeout": "30000"}
-    since = state.cursor("matrix")
-    while True:
-        if since:
-            params["since"] = since
-        data = await chat.get("/sync", **params)
-        for room, changes in data.get("rooms", {}).get("join", {}).items():
-            path = "/rooms/" + quote(room, safe="")
-            batch = changes.get("timeline", {})
-            if not since and not batch.get("events"):
+class Mailbox:
+    """One IMAP connection. Its methods block, so they run in the mailbox's own thread."""
+
+    def __init__(self, account):
+        host, port = account["host"], int(account["port"])
+        # The timeout stops a dead connection from hanging a read forever.
+        if account.get("ssl", True):
+            self.conn = imaplib.IMAP4_SSL(host, port, timeout=120)
+        else:
+            self.conn = imaplib.IMAP4(host, port, timeout=120)
+        try:
+            if not account.get("ssl", True):
+                self.conn.starttls()
+            self.login(account)
+            self.sent = self.sent_folder()
+        except BaseException:
+            self.close()
+            raise
+
+    def login(self, account):
+        try:
+            self.conn.login(account["address"], account["password"])
+        except imaplib.IMAP4.abort:
+            raise
+        except imaplib.IMAP4.error:
+            raise MailLoginRefused from None
+
+    def ask(self, result):
+        kind, data = result
+        if kind != "OK":
+            raise imaplib.IMAP4.error("The mail server refused a command")
+        return data
+
+    def sent_folder(self):
+        # Found by its mark, because Gmail names it in the account's language.
+        named = None
+        for line in self.ask(self.conn.list()):
+            match = isinstance(line, bytes) and re.match(rb'\(([^)]*)\) (?:"[^"]*"|NIL) (.+)$', line)
+            if not match:
                 continue
-            events = await timeline(chat, path, batch, since, messages, state.live_start_ms)
-            room_name = None
-            for event in events:
-                if event.get("sender") != config["bot"] or event.get("type") != "m.room.message":
+            name = match[2].decode("utf-8", "replace").strip()
+            name = name if name.startswith('"') else f'"{name}"'
+            if b"\\sent" in match[1].lower().split():
+                return name
+            if name.strip('"').casefold() in ("sent", "inbox.sent"):
+                named = name
+        return named
+
+    def read(self, folder, cursor, start):
+        """New messages as (UID, seconds, headers), and where to continue."""
+        self.ask(self.conn.select(folder, readonly=True))
+        data = self.ask(self.conn.status(folder, "(UIDVALIDITY)"))
+        validity = re.search(rb"UIDVALIDITY (\d+)", data[0])[1].decode()
+        known, _, last = (cursor or "").partition(":")
+        if known == validity:
+            last = int(last)
+            query = f"UID {last + 1}:*"
+        else:
+            # First run, or the server renumbered the folder. The search
+            # works in whole days of the server's zone, so start one early.
+            last = 0
+            day = time.gmtime(start - 86400)
+            query = f"SINCE {day.tm_mday}-{MONTHS[day.tm_mon - 1]}-{day.tm_year}"
+        data = self.ask(self.conn.uid("SEARCH", None, query))
+        # "n:*" also returns the newest message when nothing is above n.
+        uids = sorted(uid for uid in map(int, (data[0] or b"").split()) if uid > last)
+        found = []
+        for index in range(0, len(uids), 200):
+            data = self.ask(self.conn.uid("FETCH", ",".join(map(str, uids[index:index + 200])), FETCH))
+            for part, after in zip(data, [*data[1:], b""]):
+                if not isinstance(part, tuple):
                     continue
-                if event["origin_server_ts"] < state.live_start_ms:
-                    continue
-                content = event.get("content") or {}
-                if FIELD + "from" not in content or FIELD + "subject" not in content:
-                    continue  # Room commands, attachment posts and delivery errors.
-                sender = parseaddr(content[FIELD + "from"])[1].casefold()
-                if content.get("msgtype") == "m.notice":
-                    if sender not in wanted or not await my_reply(chat, path, config["me"], content):
-                        continue
-                    done = True
-                elif content.get("msgtype") == "m.text":
-                    # Postmoogle records the actual envelope recipient even
-                    # for forwarded mail and rooms the owner has renamed.
-                    recipient = content.get(FIELD + "rcptTo")
-                    if sender in mine or (content.get("m.relates_to") or {}).get("rel_type") == "m.replace":
-                        continue
-                    if not recipient and room_name is None:
-                        room_name = (await chat.get(path + "/state/m.room.name")).get("name", "")
-                    if (recipient or room_name).casefold() not in wanted:
-                        continue
-                    done = False
-                else:
-                    continue
-                thread = root(content) or event["event_id"]
-                url = "https://matrix.to/#/" + quote(room, safe="!:") + "/" + quote(thread, safe="$:")
-                title = f"Mail · {sender or 'Unknown sender'} · {content[FIELD + 'subject'] or '(no subject)'}"
-                state.record(f"mail/{room}/{thread}", event["origin_server_ts"], int(done), done, title, url)
-        if data["next_batch"] != since:
-            since = data["next_batch"]
-            state.save("matrix", since)
+                # Servers can put these before or after the headers.
+                about = part[0] + (after if isinstance(after, bytes) else b"")
+                uid, when = re.search(rb"UID (\d+)", about), imaplib.Internaldate2tuple(about)
+                if uid and when and time.mktime(when) >= start:
+                    found.append((int(uid[1]), int(time.mktime(when)),
+                                  message_from_bytes(part[1], policy=policy.default)))
+        return found, f"{validity}:{uids[-1]}" if uids else cursor
+
+    def wait(self, seconds):
+        """Until the Inbox gets a message, but no longer than this."""
+        if "IDLE" not in self.conn.capabilities:
+            time.sleep(seconds)
+            return
+        self.conn.untagged_responses.clear()
+        with self.conn.idle(duration=seconds) as events:
+            for kind, _ in events:
+                if kind == "EXISTS":
+                    return
+
+    def close(self):
+        # Ending the connection first also wakes a thread that waits for mail.
+        for end in (lambda: self.conn.sock.shutdown(socket.SHUT_RDWR), self.conn.shutdown):
+            try:
+                end()
+            except OSError:
+                pass
+
+
+def text(headers, name):
+    try:
+        return " ".join(str(headers[name] or "").split())
+    except Exception:  # A malformed header must not hold up the mailbox.
+        return ""
+
+
+def receive(state, account, mine, skip_automatic, validity, uid, when, headers, sent):
+    ids = message_ids(text(headers, "References"), text(headers, "In-Reply-To"), text(headers, "Message-ID"))
+    sender = parseaddr(text(headers, "From"))[1].casefold()
+    if not sent and (sender in mine or skip_automatic and automatic(headers, sender)):
+        return
+    thread = state.conversation(ids or [f"{account['address']}/{validity}/{uid}"])
+    own = message_ids(text(headers, "Message-ID"))
+    title = f"Mail · {sender or 'Unknown sender'} · {text(headers, 'Subject') or '(no subject)'}"
+    state.record("mail/" + thread, when * 1000, int(sent), sent, title, link(account, own[0] if own else ""))
+
+
+async def check(run, box, state, account, mine, skip_automatic):
+    start = state.live_start_ms // 1000
+    folders = []
+    # The Inbox comes last and stays open for wait().
+    for folder in filter(None, (box.sent, "INBOX")):
+        key = f"mail/{account['address'].casefold()}/{'inbox' if folder == 'INBOX' else 'sent'}"
+        folders.append((key, folder != "INBOX", *await run(box.read, folder, state.cursor(key), start)))
+    # Record questions before their answers.
+    for key, sent, messages, cursor in reversed(folders):
+        for uid, when, headers in messages:
+            receive(state, account, mine, skip_automatic, cursor.partition(":")[0], uid, when, headers, sent)
+        if cursor:
+            state.save(key, cursor)
+
+
+async def watch(state, account, mine, skip_automatic, seconds, connect=Mailbox):
+    """Follow one mailbox until the connection fails."""
+    loop = asyncio.get_running_loop()
+    # Waiting for mail holds a thread. Don't take one from the shared pool.
+    with_thread = ThreadPoolExecutor(1)
+
+    def run(*call):
+        return loop.run_in_executor(with_thread, *call)
+
+    box = None
+    try:
+        box = await run(connect, account)
+        if not box.sent:
+            log.warning("A mailbox has no Sent folder. Check its tasks by hand")
+        while True:
+            await check(run, box, state, account, mine, skip_automatic)
+            yield
+            await run(box.wait, seconds)
+    finally:
+        if box:
+            box.close()
+        with_thread.shutdown(wait=False)

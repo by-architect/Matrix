@@ -1,6 +1,8 @@
-# social — supply the reply tracker with existing Matrix accounts.
+# social — give the reply tracker its accounts from the vault.
 # Use it: imports = [ …/matrix/system/social ];
 # The host configures the Nextcloud and Synapse tools and Postmoogle.
+# For Buy Me a Coffee, keep a token from developers.buymeacoffee.com in the
+# "token" field of a vault item named buymeacoffee.com.
 { config, lib, pkgs, ... }:
 let
   synapse = config.services.synapse;
@@ -14,7 +16,10 @@ in
     ../../../modules/server/synapse/postmoogle.nix
   ];
 
-  services.social.accountsFile = "/var/lib/${folder}/accounts.json";
+  services.social = {
+    accountsFile = "/var/lib/${folder}/accounts.json";
+    matrixSessionFile = lib.mkDefault "/var/lib/matrix-agent-tools/matrix-session.json";
+  };
   systemd.services.matrix-server-social = {
     requires = [ "matrix-social-accounts.service" ];
     after = [ "matrix-social-accounts.service" "matrix-server-agent-tools.service" ];
@@ -46,6 +51,7 @@ in
         ${lib.getExe pkgs.jq} -e \
           --arg host ${lib.escapeShellArg config.networking.hostName} \
           --arg port ${toString config.services.nextcloud.port} \
+          --argjson follow ${lib.escapeShellArg (builtins.toJSON config.services.social.mailboxes)} \
           --arg matrixPort ${toString synapse.port} \
           --arg bot ${lib.escapeShellArg synapse.bridges.postmoogle.login} \
           -f ${./accounts.jq} ${vault} > "$dest.new" 2>/dev/null || {

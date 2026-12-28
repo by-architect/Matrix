@@ -1,18 +1,29 @@
-# social — track conversations and failed builds in Nextcloud Tasks.
+# social — list what still needs your answer in Nextcloud Tasks.
+#
+# How it works:
+#   1. Mail, GitHub, GitLab and Buy Me a Coffee are checked every `interval`.
+#      New mail and failures seen by the GitHub watcher arrive at once.
+#   2. A message from someone else opens a task. Your reply checks it, and a
+#      new message opens it again. Fixed rules decide, without AI.
+#   3. `systemctl start matrix-social-check` checks everything right away.
 #
 # Use it: imports = [ …/modules/server/social ];
-# Give the service its private JSON accounts file and an existing Matrix
-# session (a JSON file with a token). See social.py for the account fields.
+# Give the service its private JSON accounts file. See social.py for the
+# account fields. A Matrix session is optional.
 { config, lib, options, pkgs, ... }:
 let
   cfg = config.services.social;
   unit = "matrix-server-social";
   socket = "/run/matrix-social-checks.sock";
   watcher = options.services ? synapse.bridges.github;
-  python = pkgs.python3.withPackages (ps: [ ps.aiohttp ]);
+  chat = cfg.matrixSessionFile != null && cfg.mailboxes != [ ];
+  # 3.14: the first Python whose imaplib can wait in IMAP IDLE.
+  python = pkgs.python314.withPackages (ps: [ ps.aiohttp ]);
   src = pkgs.runCommand "social-tasks" { } ''
     mkdir "$out"
     cp ${./social.py} "$out/social.py"
+    cp ${./chat.py} "$out/chat.py"
+    cp ${./coffee.py} "$out/coffee.py"
     cp ${./mail.py} "$out/mail.py"
     cp ${./projects.py} "$out/projects.py"
     cp ${../nextcloud/nextcloud_api.py} "$out/nextcloud_api.py"
@@ -24,21 +35,51 @@ in
       type = lib.types.listOf lib.types.nonEmptyStr;
       default = [ ];
       example = [ "work" ];
-      description = "Postmoogle mailboxes to follow by alias or unique address local part.";
+      description = ''
+        Mailboxes to follow, each by alias, address or the part before the @.
+
+        A name before the @ that several accounts share follows all of them.
+      '';
+    };
+    skipAutomaticMail = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Leave out newsletters, receipts and other mail sent by programs.
+
+        Recognized by mail headers and by senders such as no-reply@. This
+        also leaves out mailing lists.
+      '';
     };
     listName = lib.mkOption {
       type = lib.types.nonEmptyStr;
-      default = "social";
-      description = "Nextcloud task list to create or reuse.";
+      default = "response";
+      description = ''
+        Nextcloud task list to create or reuse.
+
+        "response" also finds a list called "Response list". The service
+        remembers the list it found, so you can rename it in Nextcloud.
+      '';
+    };
+    interval = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 60;
+      description = "Seconds between checks.";
     };
     accountsFile = lib.mkOption {
       type = lib.types.str;
-      description = "Private JSON file with Nextcloud, GitHub, GitLab and Matrix settings.";
+      description = "Private JSON file with the Nextcloud, mail, GitHub, GitLab and other accounts.";
     };
     matrixSessionFile = lib.mkOption {
-      type = lib.types.str;
-      default = "/var/lib/matrix-agent-tools/matrix-session.json";
-      description = "Existing Matrix session file for reading the selected rooms.";
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "/var/lib/matrix-agent-tools/matrix-session.json";
+      description = ''
+        Matrix session file, to notice mail replies sent from Postmoogle rooms.
+
+        A JSON file with a token. Null: only the Sent folder is read, which
+        is enough when your mail provider saves replies sent through SMTP.
+      '';
     };
   };
 
@@ -62,7 +103,19 @@ in
     systemd.paths.matrix-social-refresh = {
       wantedBy = [ "multi-user.target" ];
       pathConfig.PathChanged = [ cfg.accountsFile ]
-        ++ lib.optional (cfg.mailboxes != [ ]) cfg.matrixSessionFile;
+        ++ lib.optional chat cfg.matrixSessionFile;
+    };
+    # The same signal the project watcher sends after each round.
+    systemd.services.matrix-social-check = {
+      description = "Check for messages that need an answer now";
+      after = [ "${unit}.socket" ];
+      requires = [ "${unit}.socket" ];
+      serviceConfig = {
+        Type = "oneshot";
+        ExecStart = pkgs.writeShellScript "social-check" ''
+          printf '{"site":"all"}' | ${lib.getExe pkgs.socat} -u STDIN UNIX-SENDTO:${socket}
+        '';
+      };
     };
     systemd.services.matrix-social-refresh = {
       description = "Reload the Social credentials";
@@ -72,7 +125,7 @@ in
       };
     };
     systemd.services.${unit} = {
-      description = "Track conversations and failed builds in Nextcloud";
+      description = "List messages that need an answer in Nextcloud";
       wantedBy = [ "multi-user.target" ];
       notSocketActivated = true;
       requires = [ "${unit}.socket" ];
@@ -80,8 +133,9 @@ in
       after = [ "network-online.target" "${unit}.socket" ];
       startLimitIntervalSec = 0;
       environment = {
-        SOCIAL_LIST = cfg.listName;
-        SOCIAL_MAILBOXES = builtins.toJSON cfg.mailboxes;
+        SOCIAL_SETTINGS = builtins.toJSON {
+          inherit (cfg) listName mailboxes skipAutomaticMail interval;
+        };
       };
       serviceConfig = {
         Type = "exec";
@@ -90,7 +144,7 @@ in
         RestartSec = "10s";
         ExecStart = "${python}/bin/python3 -Es ${src}/social.py";
         LoadCredential = [ "accounts:${cfg.accountsFile}" ]
-          ++ lib.optional (cfg.mailboxes != [ ]) "session:${cfg.matrixSessionFile}";
+          ++ lib.optional chat "session:${cfg.matrixSessionFile}";
         DynamicUser = true;
         StateDirectory = "matrix-social";
         StateDirectoryMode = "0700";

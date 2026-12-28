@@ -712,24 +712,37 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 <details>
 <summary><h3>social</h3></summary>
 
-On `mjolnir`, [Social](modules/server/social) creates the **social** list in Nextcloud Tasks if needed. It keeps a connection open to Synapse and writes a task as soon as Postmoogle delivers new mail to Matrix. The first start after upgrading skips earlier mail. Later restarts catch up from the last saved position.
+On `mjolnir`, [Social](modules/server/social) keeps the **response** list in Nextcloud Tasks. It holds the messages that still need your answer. Each conversation gets one linked task:
 
-Social has no timer. The [existing GitHub and GitLab watcher](modules/server/synapse/github.nix) signals each project check over a private local socket. Social also checks private and unlisted projects at startup and when the watcher finishes a round. Project updates depend on when the watcher checks them. Mail and task writes continue independently.
+- A message from someone else adds the task.
+- Your reply checks it, wherever you wrote it. Without a reply, check it by hand.
+- A newer message from someone else opens it again and keeps your edits to the task.
 
-Each conversation gets one linked task. A later message from someone else reopens it and keeps your edits. Your own new posts never start tasks. Social never sends replies.
+Fixed rules decide all of this, without AI. Social never sends replies.
 
-| Source | What starts or reopens a task | What finishes it |
+| Source | What adds or reopens a task | What checks it |
 | --- | --- | --- |
-| Mail | Incoming mail in a selected Postmoogle room | Postmoogle confirms it sent your Matrix thread reply, including replies through `matrix synapse reply` |
-| GitHub | An issue, pull request, comment or review comment in a repository under `githubOwners` | Your comment or review message on the same issue or pull request |
-| GitLab | An issue, merge request or comment in a personal or group project where you are a member | Your comment on that issue or merge request |
-| Failed builds | A failed GitLab pipeline or GitHub Actions run, including failures on followed merge or pull requests | Mark the task done in Nextcloud after handling the failure |
+| Mail | A message in the Inbox of a selected mailbox | Your reply in the mailbox's Sent folder, or one sent from its Matrix room |
+| GitHub | Any [notification](https://github.com/notifications) of the account about an issue, pull request, discussion or commit with a new comment, mention, assignment or review request, in any repository | Your comment or review |
+| GitLab | An issue, merge request or comment in a project where you are a member. Elsewhere, your own or assigned ones and mentions | Your comment |
+| Buy Me a Coffee | A message from a supporter or member | You, by hand. Its API doesn't show replies |
+| Failed builds | A failed GitHub Actions run in a repository under `githubOwners`. A failed GitLab pipeline in your projects or for your open merge requests | You, by hand |
 
-Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix). Use an exact account alias or the part before `@` if it identifies a single address. The tracker ignores mail from your configured addresses. Queued sends and replies made outside Matrix leave the task open.
+Every source is checked each minute (`services.social.interval`). New mail arrives at once when the mail server supports IMAP IDLE, and so do failures the [GitHub and GitLab watcher](modules/server/synapse/github.nix) sees first. To check everything right away:
 
-The GitHub and GitLab checks use your signed-in account numbers to recognize you. An empty `githubOwners` list selects the GitHub account's own repositories. Social checks builds where the accounts can read them and accepts failures reported directly by the watcher. Repeated reports of the same pipeline or run create just one task. Successful and canceled builds create none.
+```bash
+sudo systemctl start matrix-social-check
+```
 
-The [host setup](matrix/system/social) refreshes a private account file from the vault. Social reloads changed accounts and Matrix sessions and saves progress in `/var/lib/matrix-social`. Check the worker with `systemctl status matrix-server-social.service` and errors with `journalctl -u matrix-social-accounts -u matrix-server-social -u matrix-server-synapse-github`.
+**Mail.** Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. Social reads only the headers and leaves messages unread. Newsletters, mailing lists, receipts and no-reply senders are left out unless `skipAutomaticMail` is `false`. Links open Gmail for Gmail accounts and your mail program for others.
+
+**GitHub.** The notifications need a classic token with the `notifications` or `repo` scope. An empty `githubOwners` list selects the account's own repositories for failed builds. Closing an issue or publishing a release adds nothing.
+
+**Buy Me a Coffee.** Create a token at [developers.buymeacoffee.com](https://developers.buymeacoffee.com/) and save it in the `token` field of a vault item named `buymeacoffee.com`. This source stays off without it.
+
+You can rename the list in Nextcloud, because Social remembers which one it uses. Only messages since the service was installed are listed.
+
+The [host setup](matrix/system/social) refreshes a private account file from the vault, with passwords for the selected mailboxes only. Social keeps its progress in `/var/lib/matrix-social`. Check the worker with `systemctl status matrix-server-social.service` and errors with `journalctl -u matrix-social-accounts -u matrix-server-social -u matrix-server-synapse-github`. A lasting problem is logged once, and again when it is solved.
 
 </details>
 
