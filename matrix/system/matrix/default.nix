@@ -642,9 +642,9 @@ let
             items = [
               { action = "1 Overview"; desc = "Every machine at a glance, what needs you, the last hour, what moves now"; }
               { action = "2 Network"; desc = "Traffic between machines, connections, ports, logins, the devices on each local network"; }
-              { action = "3 Machines"; desc = "One machine in depth: graphs, cores, disks, every process (sort, search), services, timers"; }
-              { action = "4 Health"; desc = "matrix health check-all on every machine, and every secret's days left"; }
-              { action = "5 Security"; desc = "matrix security shield on every machine, side by side, and who logs in"; }
+              { action = "3 Machines"; desc = "One machine in depth: graphs, cores, disks, every process (sort, search), timers, services by area (full screen says what each does)"; }
+              { action = "4 Health"; desc = "The checks about each machine, in the same groups on every one, and every secret's and key's days left"; }
+              { action = "5 Security"; desc = "Every machine side by side, what failed inside (passwords, sudo, logins, root), and who tried from outside"; }
               { action = "6 Sync"; desc = "Every disk and its folders with the pairs, backups and Syncthing between them, live; each pair hour by hour"; }
               { action = "7 Files"; desc = "Copies, syncs and downloads as they run, what arrived in each download folder, every file change"; }
               { action = "8 History"; desc = "Every record from every machine, with filters and search"; }

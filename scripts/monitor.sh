@@ -47,7 +47,10 @@ registries() {
   machines="$(nix-instantiate --eval --strict --json -E "import $REPO/matrix/helpers/machines.nix { }")"
   # Its address and user: its vault note, one file each in hosts_dir, removed once devices.json has them.
   hosts_dir="$(host_data_dir "$REPO")" || exit 1
-  jq -s --argjson m "$machines" '[.[] | {hostName, ssh, userName: .user.name, system: ($m[.hostName].system // "nixos")}]' "$hosts_dir"/*.json > "$dir/devices.json" \
+  # Who each may reach (matrix.machine.access) tells the Security tab whose tries are trusted.
+  jq -s --argjson m "$machines" '[.[].hostName] as $all | [.[] | .hostName as $h | ($m[$h].access // "none") as $access
+      | {hostName, ssh, userName: .user.name, system: ($m[$h].system // "nixos"),
+         reaches: (if $access == "all" then $all - [$h] elif ($access | type) == "array" then $access else [] end)}]' "$hosts_dir"/*.json > "$dir/devices.json" \
     || { rm -rf "$hosts_dir"; exit 1; }
   rm -rf "$hosts_dir"
   # NixOS hosts are the folders in hosts/ with a default.nix that are not

@@ -1,6 +1,7 @@
 // machines — one machine in depth (←/→ picks it): five minutes of CPU,
 // memory and network as graphs, each core, every disk, every process,
-// this repo's services and timers, and Docker's containers.
+// this repo's services and timers, and Docker's containers. The services go
+// by area and job (services.rs); full screen says what each one does.
 //
 // The processes are every process of the machine while it is on screen
 // (the agent sends them all when asked; a phone's always come whole):
@@ -17,8 +18,9 @@ use ratatui::widgets::{Axis, Chart, Dataset, GraphType, Paragraph};
 
 use crate::app::{App, Detail, ProcSort};
 use crate::hub::LinkState;
-use crate::proto::Proc;
-use crate::state::{HostState, State, disk_label, unit_words};
+use crate::proto::{Proc, Unit};
+use crate::services;
+use crate::state::{HostState, State, disk_label};
 use crate::ui::theme::{self, t};
 use crate::ui::widgets::*;
 use crate::ui::{empty, frame, place, window};
@@ -105,18 +107,35 @@ fn info_line(f: &mut Frame, area: Rect, st: &State, i: usize) {
 
 fn host_list(f: &mut Frame, area: Rect, app: &App, st: &State) {
     let th = t();
-    let block = frame(app, LIST, "Machines", vec![]);
+    let n = st.hosts.len();
+    // Each machine with its graph while they all fit, else a line each, and
+    // when even those are too many, the ones around the picked one.
+    let height = area.height.saturating_sub(2) as usize;
+    let graphs = n * 4 < height;
+    let rows = (height.saturating_sub(1) / if graphs { 4 } else { 1 }).max(1);
+    let (_, first) = window(app.host, n, rows);
+    let last = (first + rows).min(n);
+    let extra = if last - first < n { vec![muted(format!("{}–{last} of {n} ", first + 1))] } else { vec![] };
+    let block = frame(app, LIST, "Machines", extra);
     let inner = block.inner(area);
     f.render_widget(block, area);
     let mut lines: Vec<Line> = Vec::new();
     let w = inner.width.saturating_sub(2) as usize;
-    for (i, h) in st.hosts.iter().enumerate() {
+    for (i, h) in st.hosts.iter().enumerate().take(last).skip(first) {
         let on = i == app.host;
         let dot = if h.online() { s("● ", pulse(app.frame + i as u64 * 4, if h.full() { th.ok } else { th.info })) } else { s("○ ", th.fail) };
-        lines.push(selected(Line::from(vec![dot, sb(util::trunc(&h.dev.name, inner.width.saturating_sub(2) as usize), theme::host(i))]), on));
-        if let Some(s_) = &h.sys {
-            let cpu = s_.cpu.unwrap_or(0.0) as f64;
-            let mem = s_.mem_used as f64 / s_.mem_total.max(1) as f64 * 100.0;
+        let load = h.sys.as_ref().map(|x| (x.cpu.unwrap_or(0.0) as f64, x.mem_used as f64 / x.mem_total.max(1) as f64 * 100.0));
+        if !graphs {
+            let mut l = vec![dot, sb(util::pad(&h.dev.name, w.saturating_sub(8)), theme::host(i))];
+            match load.filter(|_| h.online()) {
+                Some((cpu, mem)) => l.extend([s(format!("{cpu:>3.0}%"), theme::heat(cpu / 100.0)), s(format!("{mem:>3.0}%"), theme::heat(mem / 100.0))]),
+                None => l.push(muted(format!("{:>8}", "away"))),
+            }
+            lines.push(selected(Line::from(l), on));
+            continue;
+        }
+        lines.push(selected(Line::from(vec![dot, sb(util::trunc(&h.dev.name, w), theme::host(i))]), on));
+        if let Some((cpu, mem)) = load {
             lines.push(selected(Line::from(vec![muted("  cpu "), s(format!("{cpu:>3.0}%"), theme::heat(cpu / 100.0)), muted(" mem "), s(format!("{mem:>3.0}%"), theme::heat(mem / 100.0))]), on));
             let mut l = vec![s("  ", th.fg)];
             l.extend(spark_heat(&h.cpu.tail(w), w, 100.0));
@@ -127,7 +146,13 @@ fn host_list(f: &mut Frame, area: Rect, app: &App, st: &State) {
         }
         lines.push(Line::from(""));
     }
-    lines.push(Line::from(muted(if app.focus == LIST { "↑↓ or ←→ pick a machine" } else { "←/→ pick a machine" })));
+    lines.push(Line::from(muted(if !graphs {
+        "cpu % · memory %"
+    } else if app.focus == LIST {
+        "↑↓ or ←→ pick a machine"
+    } else {
+        "←/→ pick a machine"
+    })));
     f.render_widget(Paragraph::new(lines), inner);
 }
 
@@ -241,6 +266,7 @@ fn matches(p: &Proc, q: &str) -> bool {
         || p.cmd.to_lowercase().contains(q)
         || p.user.to_lowercase().contains(q)
         || p.unit.to_lowercase().contains(q)
+        || services::name(&p.unit).contains(q)
         || p.pid.to_string() == q
 }
 
@@ -286,7 +312,7 @@ fn processes(f: &mut Frame, area: Rect, app: &mut App, h: &HostState) {
         return;
     }
     let w = inner.width as usize;
-    let unit_w = if w >= 80 { 14 } else { 0 };
+    let unit_w = if w >= 150 { 26 } else if w >= 80 { 14 } else { 0 };
     let name_w = if w >= 120 { 22 } else { 16 };
     let mark = |s: ProcSort| if app.procs.sort == s { "▼" } else { " " };
     let head = format!(
@@ -319,7 +345,7 @@ fn processes(f: &mut Frame, area: Rect, app: &mut App, h: &HostState) {
             s(" ", th.fg),
         ];
         if unit_w > 0 {
-            l.push(s(format!("{} ", util::pad(&p.unit, unit_w - 1)), th.info));
+            l.push(s(format!("{} ", util::pad(&if unit_w > 20 { services::name(&p.unit) } else { p.unit.clone() }, unit_w - 1)), th.info));
         }
         let cmd = p.cmd.strip_prefix(&p.name).unwrap_or(&p.cmd).trim().to_string();
         l.push(dim(util::trunc(&cmd, w.saturating_sub(used))));
@@ -338,7 +364,11 @@ pub fn proc_detail(app: &App, st: &State) -> Option<Detail> {
         row("machine", h.dev.name.clone()),
         row("pid", p.pid.to_string()),
         row("user", p.user.clone()),
-        row("service", if p.unit.is_empty() { "—".into() } else { p.unit.clone() }),
+        row("service", match services::name(&p.unit) {
+            n if n.is_empty() => "—".into(),
+            n if n == p.unit => n,
+            n => format!("{n} ({})", p.unit),
+        }),
         row("CPU", format!("{:.1}%", p.cpu)),
         row("memory", util::gib(p.rss)),
         row("running", format!("{} (since {})", util::dur(p.age), util::when(util::now() - p.age))),
@@ -355,6 +385,20 @@ pub fn proc_detail(app: &App, st: &State) -> Option<Detail> {
     Some(Detail { title: format!("{} on {}", p.name, h.dev.name), lines, scroll: 0 })
 }
 
+/// What a service is doing: its place in the list, how it is drawn, and the
+/// word for it. One that waits for its timer is idle, which is no fault.
+fn doing(u: &Unit) -> (u8, &'static str, ratatui::style::Color, &'static str) {
+    let th = t();
+    match (u.active.as_str(), u.sub.as_str()) {
+        ("failed", _) => (0, "✗", th.fail, "failed"),
+        ("activating", "auto-restart") => (1, "↻", th.warn, "retrying"),
+        ("activating", _) => (1, "◐", th.accent2, "working"),
+        ("active", "running") => (2, "●", th.ok, "running"),
+        ("active", _) => (3, "●", th.info, "done"),
+        _ => (4, "○", th.muted, "idle"),
+    }
+}
+
 fn services(f: &mut Frame, area: Rect, app: &mut App, h: &HostState) {
     let th = t();
     let failed = h.units.failed.len();
@@ -368,37 +412,32 @@ fn services(f: &mut Frame, area: Rect, app: &mut App, h: &HostState) {
     }
     let w = inner.width as usize;
     let mut lines: Vec<Line> = Vec::new();
-    for u in &h.units.failed {
-        lines.push(Line::from(vec![s("✗ ", th.fail), sb(util::trunc(&u.unit, w.saturating_sub(12)), th.fail), muted(format!(" {}", u.scope))]));
-    }
-    let mut units: Vec<&crate::proto::Unit> = h.units.units.iter().collect();
-    units.sort_by_key(|u| match (u.active.as_str(), u.sub.as_str()) {
-        ("activating", _) => 0,
-        ("failed", _) => 1,
-        ("active", "running") => 2,
-        ("active", _) => 3,
-        _ => 4,
-    });
-    for u in units {
-        let (g, c) = match (u.active.as_str(), u.sub.as_str()) {
-            ("activating", "auto-restart") => ("↻", th.warn),
-            ("activating", _) => ("◐", th.accent2),
-            ("active", "running") => ("●", th.ok),
-            ("active", _) => ("●", th.info),
-            ("failed", _) => ("✗", th.fail),
-            _ => ("○", th.muted),
-        };
-        let name = unit_words(&u.unit);
-        let since = u.since.map(|t| format!(" {}", util::dur(util::now() - t))).unwrap_or_default();
+    // Every failed unit of the machine, then this repo's own, by area.
+    let listed = |u: &&Unit| !h.units.failed.iter().any(|x| x.unit == u.unit && x.scope == u.scope);
+    let mut units: Vec<(String, &Unit)> = h.units.failed.iter().chain(h.units.units.iter().filter(listed)).map(|u| (services::name(&u.unit), u)).collect();
+    units.sort_by(|a, b| (doing(a.1).0, &a.0).cmp(&(doing(b.1).0, &b.0)));
+    // Full screen: the names take what the longest one needs, and what each
+    // service does has the rest, with its unit's name when there is room.
+    let longest = units.iter().map(|(n, _)| util::width(n)).max().unwrap_or(0);
+    let name_w = if app.zoom { longest.min(w / 2) } else { w.saturating_sub(18) };
+    let rest = w.saturating_sub(name_w + 22);
+    let unit_w = if rest > 110 { 54 } else { 0 };
+    for (name, u) in &units {
+        let (_, g, c, word) = doing(u);
+        let since = u.since.map(|t| util::dur(util::now() - t)).unwrap_or_default();
         let mut l = vec![
             s(format!("{g} "), c),
-            s(util::pad(&name, w.saturating_sub(18)), if u.active == "inactive" { th.dim } else { th.fg }),
-            muted(format!(" {:<8}", util::trunc(&u.sub, 8))),
-            s(since, th.accent2),
+            s(util::pad(name, name_w), match word {
+                "failed" => th.fail,
+                "idle" => th.dim,
+                _ => th.fg,
+            }),
+            muted(format!(" {word:<8} ")),
+            s(format!("{since:<8}"), th.accent2),
         ];
-        // Full screen: what each one is.
-        if app.zoom && !u.desc.is_empty() {
-            l.push(dim(format!("   {}", u.desc)));
+        if app.zoom {
+            l.push(dim(format!("  {}", util::pad(&services::about(&u.unit, &u.desc), rest - unit_w))));
+            l.push(muted(util::trunc(&u.unit, unit_w)));
         }
         lines.push(Line::from(l));
     }
@@ -411,7 +450,7 @@ fn services(f: &mut Frame, area: Rect, app: &mut App, h: &HostState) {
         for tm in timers.iter().take(if app.zoom { 40 } else { 6 }) {
             lines.push(Line::from(vec![
                 s("◷ ", th.info),
-                s(util::pad(&unit_words(&tm.activates), w.saturating_sub(12)), th.fg),
+                s(util::pad(&services::name(&tm.activates), w.saturating_sub(12)), th.fg),
                 s(format!(" {:>8}", util::until(tm.next.unwrap_or(0.0))), th.info),
             ]));
         }

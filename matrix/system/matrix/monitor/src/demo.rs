@@ -25,6 +25,7 @@ pub fn fleet() -> Fleet {
         nixos,
         local,
         platform: if nixos { "linux".into() } else { "android".into() },
+        reaches: Some(["nebuchadnezzar", "mjolnir", "logos"].iter().filter(|n| **n != name).map(|n| n.to_string()).collect()),
     };
     Fleet {
         devices: vec![
@@ -90,7 +91,7 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
         agent: "demo".into(),
         kind: if phone { "basic".into() } else { "full".into() },
         user: dev.user.clone(),
-        os: if phone { "Android 16 · M2007J20CG".into() } else { "NixOS 26.05 (Yarara)".into() },
+        os: if phone { "Android 16 · M2007J20CG".into() } else if server { "NixOS 26.05 (Yarara)".into() } else { "NixOS 26.11 (Zokor)".into() },
         kernel: if phone { "4.14.357".into() } else { "6.18.56".into() },
         boot: now() - 86400.0 * (1.5 + i as f64),
         generation: if phone { String::new() } else { format!("{}", 640 + i * 7) },
@@ -177,6 +178,10 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
             }
         }
         backlog.push(("build".into(), rec(host, t0 - 5000.0, "security-manager", "build", "success", "", "", "", "", "generation=651 version=26.05.20261013.a033e66")));
+        for (ago, via, at) in [(4000.0, "sudo", "at a sudo prompt"), (30_000.0, "dankshell", "at the lock screen")] {
+            backlog.push(("password".into(), rec(host, t0 - ago, "security-manager", "password", "fail", &dev.user, "", "", &format!("Wrong password for {} {at}", dev.user), &format!("via={via} program={via}"))));
+        }
+        backlog.push(("login".into(), rec(host, t0 - 9000.0, "systemd", "sudo", "success", "", "", "", &format!("{} : 3 incorrect password attempts ; TTY=pts/3 ; PWD=/ ; USER=root ; COMMAND=/run/current-system/sw/bin/nixos-rebuild switch", dev.user), "")));
         for (kind, v) in backlog {
             send(Msg::Rec(Rec { kind, backlog: true, r: v }));
         }
@@ -545,6 +550,27 @@ fn answer(cmd: &str, host: &str, fleet: &Fleet, server: bool) -> Value {
             rows.push(row("fail", "secret", "deezer.arl", "6 days left — rotate before 2026-11-08"));
             rows.push(row("pass", "secret", "matrix.token", "never expires"));
             rows.push(row("skip", "dpi-proxy", "enabled on this host", ""));
+            rows.push(row("pass", "secret", "never expire", "212 items of the vault (passwords, SSH keys, …)"));
+            rows.push(row("pass", "system", if server { "generation 647" } else { "generation 640" }, "built 2h ago · running"));
+            rows.push(row("pass", "system", "disk /", "86% used, 132 GB free of 988 GB"));
+            for dir in ["/var/lib/matrix", "/run/matrix", "/var/lib/matrix-vault"] {
+                rows.push(row("pass", "path", dir, "root:root 755"));
+            }
+            if server {
+                rows.push(row("fail", "path", "/home/riley/Storage/Data", "belongs to root, the config says riley"));
+            }
+            // What this machine sees of the phone.
+            for (o, area, c, d) in [
+                ("pass", "tailnet", "online", "100.64.0.13"),
+                ("fail", "tailnet", "key expiry", "EXPIRED — log the phone in to Tailscale again"),
+                ("pass", "tailnet", "tailscale ping", "direct, 12ms"),
+                ("pass", "ssh", "login", "casey@100.64.0.13:2422"),
+                ("pass", "network", "internet", "connectivitycheck.gstatic.com answers"),
+                ("pass", "apps", "installed", "all 61 apps of the config"),
+                ("warn", "settings", "Screen timeout", "30000 here, the config says 60000"),
+            ] {
+                rows.push(row(o, &format!("logos/{area}"), c, d));
+            }
             json!({"host": host, "rows": rows})
         }
         "shield" => {
@@ -573,6 +599,10 @@ fn answer(cmd: &str, host: &str, fleet: &Fleet, server: bool) -> Value {
                 {"ip": other, "class": "tailnet", "accepted": 77, "failed": 1, "invalid": 0, "probes": 3, "users": ["sam"], "first": now() - 600000.0, "last": now() - 3000.0},
                 {"ip": "185.220.101.4", "class": "outside", "accepted": 0, "failed": 0, "invalid": if server { 7 } else { 0 }, "probes": 12, "users": ["oracle", "admin"], "first": now() - 90000.0, "last": now() - 8000.0}
             ]});
+            let knocks = json!({"logged": true, "sources": if server { json!([
+                {"ip": "192.168.1.89", "class": "lan", "via": ["wlp0s20f3"], "count": 4, "ports": [{"proto": "tcp", "port": 22000, "count": 4}], "first": now() - 9000.0, "last": now() - 1200.0},
+                {"ip": "185.220.101.4", "class": "outside", "via": ["wlp0s20f3"], "count": 3, "ports": [{"proto": "tcp", "port": 22, "count": 2}, {"proto": "tcp", "port": 23, "count": 1}], "first": now() - 9000.0, "last": now() - 8000.0}
+            ]) } else { json!([]) }});
             let sudo = json!({"uses": [
                 {"t": now() - 3600.0, "user": "sam", "as": "root", "command": "/run/current-system/sw/bin/nixos-rebuild switch --flake .#nebuchadnezzar --impure", "ok": true, "problem": ""},
                 {"t": now() - 86400.0, "user": "sam", "as": "root", "command": "", "ok": false, "problem": "wrong password"}
@@ -588,7 +618,8 @@ fn answer(cmd: &str, host: &str, fleet: &Fleet, server: bool) -> Value {
                 "accounts": ["sam"], "antivirus": {"state": if server { "off" } else { "active" }, "databaseTime": now() - 40000.0, "found7d": 0},
                 "failedUnits": if server { json!(["docker-nocodb.service"]) } else { json!([]) }
             });
-            json!({"general": general, "ports": ports, "logins": logins, "sudo": sudo, "devices": devices, "system": system, "errors": {}})
+            json!({"general": general, "ports": ports, "logins": logins, "knocks": knocks, "sudo": sudo, "devices": devices, "system": system,
+                "version": {"releases": {"25.11": "unmaintained", "26.05": "deprecated", "26.11": "stable", "unstable": "rolling"}}, "errors": {}})
         }
         "sync" => {
             let names: Vec<String> = fleet.devices.iter().map(|d| d.name.clone()).collect();
@@ -786,7 +817,7 @@ adb_tcp_port=5555\nhotspot=0\ndata_saver=Restrict background status: disabled\ns
             }
             if tick == 0 {
                 let t = chrono::Local::now() - chrono::Duration::minutes(40);
-                slow.push_str(&format!("@@log apply 1\n{} [ssh] Generation 68\n@@log sshd 1\nAccepted publickey for casey from 127.0.0.1 port 45838 ssh2\n", t.format("%Y-%m-%d %H:%M:%S")));
+                slow.push_str(&format!("@@log apply 1\n{} [ssh] Generation 68\n@@log sshd 1\nAccepted publickey for casey from 127.0.0.1 port 45838 ssh2\n@@log magisk 1\n{}.123  1234  1240 W : su: request rejected (10362)\n", t.format("%Y-%m-%d %H:%M:%S"), t.format("%m-%d %H:%M:%S")));
             } else if r.next() < 0.15 {
                 sshd_lines += 1;
                 slow.push_str(&format!("@@log sshd 0\nAccepted publickey for casey from 127.0.0.1 port {} ssh2\n", 40000 + sshd_lines));

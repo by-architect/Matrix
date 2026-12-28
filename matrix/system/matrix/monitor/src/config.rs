@@ -27,6 +27,9 @@ pub struct Device {
     /// "android" for a phone (matrix.machine.system = "android" in its host file),
     /// which gets the Android agent; anything else is "linux".
     pub platform: String,
+    /// The machines it may reach (matrix.machine.access in its host file).
+    /// None when the registry does not say: then it is taken to reach all.
+    pub reaches: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
@@ -90,6 +93,7 @@ impl Fleet {
                     nixos: nixos.contains(&name),
                     local: name == current,
                     platform: d.get("system").and_then(|v| v.as_str()).unwrap_or("linux").to_string(),
+                    reaches: d.get("reaches").and_then(|v| v.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()),
                     name,
                 })
             })
@@ -105,6 +109,7 @@ impl Fleet {
                 nixos: true,
                 local: true,
                 platform: "linux".into(),
+                reaches: None,
             });
         }
 
@@ -112,6 +117,11 @@ impl Fleet {
         // order the secrets declare them.
         devices.sort_by_key(|d| (!d.local, !d.nixos));
         Fleet { devices }
+    }
+
+    /// May machine `from` connect to machine `to`?
+    pub fn may_reach(&self, from: usize, to: usize) -> bool {
+        from == to || self.devices[from].reaches.as_ref().is_none_or(|r| r.contains(&self.devices[to].name))
     }
 
     /// The device a tailnet address belongs to.

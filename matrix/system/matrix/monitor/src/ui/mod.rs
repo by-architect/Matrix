@@ -417,6 +417,33 @@ pub fn outcome_role(o: &str) -> Role {
     }
 }
 
+/// The machines a row has room for, each at least `min` wide: all of them
+/// when they fit, else the page the picked one is on.
+pub fn fit(n: usize, picked: usize, width: usize, min: usize) -> std::ops::Range<usize> {
+    if n == 0 {
+        return 0..0;
+    }
+    let room = (width / min.max(1)).clamp(1, n);
+    let first = (picked.min(n - 1) / room * room).min(n - room);
+    first..first + room
+}
+
+/// Which machines are on screen when not all of them fit, and which of the
+/// others have a problem. Empty when all of them fit.
+pub fn fit_note<'a>(st: &State, shown: &std::ops::Range<usize>, bad: &dyn Fn(usize) -> bool) -> Vec<Span<'a>> {
+    let n = st.hosts.len();
+    if shown.len() >= n {
+        return Vec::new();
+    }
+    let mut out = vec![muted(format!("machines {}–{} of {n} · ←→ shows the others ", shown.start + 1, shown.end))];
+    let hidden: Vec<usize> = (0..n).filter(|i| !shown.contains(i) && bad(*i)).collect();
+    if !hidden.is_empty() {
+        out.push(s("· problems on ", t().fail));
+        out.extend(hidden.into_iter().map(|i| s(format!("{} ", short(st.name(i))), theme::host(i))));
+    }
+    out
+}
+
 /// Clamp a selection to a list and work out the scroll that keeps it in
 /// view: (selected, first visible row).
 pub fn window(sel: usize, len: usize, rows: usize) -> (usize, usize) {

@@ -1013,6 +1013,108 @@ pub(crate) mod tests {
         }
     }
 
+    /// That many machines, the last of them with a failed check.
+    fn crowd(n: usize) -> State {
+        let device = |i: usize| crate::config::Device { name: format!("machine-{i:02}"), ip: format!("100.64.1.{i}"), port: 22, user: "sam".into(), nixos: true, local: i == 0, platform: "linux".into(), reaches: None };
+        let mut st = State::new(Fleet { devices: (0..n).map(device).collect() });
+        for i in 0..n {
+            let answer = |cmd: &str, data| Event::Msg(i, Msg::Reply(Reply { id: 1, cmd: cmd.into(), ok: true, data, err: String::new(), secs: 1.0 }));
+            let outcome = if i + 1 == n { "fail" } else { "pass" };
+            st.apply(Event::Link(i, LinkState::Online { agent: "full".into(), note: String::new() }));
+            st.apply(Event::Msg(i, Msg::Sys(Sys { cpu: Some(12.0), mem_total: 100, mem_used: 58, ..Default::default() })));
+            st.apply(answer("health", serde_json::json!({"rows": [{"outcome": outcome, "service": "system", "check": "a check", "detail": ""}]})));
+            st.apply(answer("shield", serde_json::json!({"general": {"firewall": {"enabled": i + 1 < n, "state": "active"}}})));
+        }
+        st
+    }
+
+    #[test]
+    fn the_picked_machine_is_on_screen_however_many_there_are() {
+        for n in [1, 4, 9, 30] {
+            let mut st = crowd(n);
+            for (w, h) in [(80, 24), (160, 48), (195, 43), (240, 70)] {
+                for picked in 0..n {
+                    let name = format!("machine-{picked:02}");
+                    let mut show = |tab: Tab| {
+                        let mut app = App::new(tab, n);
+                        app.host = picked;
+                        let text = print_frame(&mut app, &mut st, w, h);
+                        (app, text)
+                    };
+                    let at = format!("{name} of {n} at {w}x{h}");
+
+                    let (_, text) = show(Tab::Machines);
+                    let list = text.lines().map(|l| l.chars().take(24).collect::<String>()).collect::<Vec<_>>();
+                    assert!(list.iter().any(|l| l.contains(&name)), "Machines, {at}\n{text}");
+
+                    let (app, text) = show(Tab::Health);
+                    let cards: Vec<_> = app.panel_rects.iter().filter(|(_, k)| *k < n).collect();
+                    assert!(cards.iter().any(|(_, k)| *k == picked), "Health, {at}");
+                    assert!(cards.len() == 1 || cards.iter().all(|(r, _)| r.width >= 34), "a card too narrow to read, {at}");
+                    let hidden = cards.len() < n;
+                    assert_eq!(text.contains(&format!("of {n} ·")), hidden, "Health, {at}\n{text}");
+                    let last_hidden = !cards.iter().any(|(_, k)| *k == n - 1);
+                    assert_eq!(text.contains("problems on machine-"), last_hidden, "Health, {at}\n{text}");
+
+                    let (_, text) = show(Tab::Security);
+                    assert!(text.contains(&format!("▸ {name}")), "Security, {at}\n{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_phone_that_is_away_shows_what_the_others_know() {
+        let mut st = filled();
+        st.apply(Event::Link(2, LinkState::Lost("not answering (asleep, offline or off the tailnet)".into())));
+        let row = |o: &str, s: &str, c: &str, d: &str| serde_json::json!({"outcome": o, "service": s, "check": c, "detail": d});
+        let rows = vec![
+            row("warn", "logos/tailnet", "online", "offline, last seen 1d ago"),
+            row("fail", "logos/tailnet", "key expiry", "EXPIRED — log the phone in to Tailscale again"),
+            row("warn", "logos/ssh", "login", "the phone is away (offline on the tailnet)"),
+        ];
+        st.apply(Event::Msg(0, Msg::Reply(Reply { id: 1, cmd: "health".into(), ok: true, data: serde_json::json!({"rows": rows}), err: String::new(), secs: 1.0 })));
+        let mut show = |host: usize| {
+            let mut app = App::new(Tab::Health, st.hosts.len());
+            app.host = host;
+            print_frame(&mut app, &mut st, 195, 43)
+        };
+        let phone = show(2);
+        assert_eq!(phone.matches("offline, last seen 1d ago").count(), 2, "on its card and its page\n{phone}");
+        assert!(phone.contains("not known while it is away") && phone.contains("login from nebuchadnezzar"), "{phone}");
+        assert!(phone.lines().any(|l| l.contains("tailscale key (logos)") && l.contains("gone")), "{phone}");
+        let laptop = show(0);
+        assert!(!laptop.contains("login from") && !laptop.contains("EXPIRED"), "{laptop}");
+    }
+
+    #[test]
+    fn services_say_what_they_do_full_screen() {
+        let mut st = filled();
+        let unit = |unit: &str, active: &str, sub: &str, desc: &str| Unit { unit: unit.into(), scope: "system".into(), active: active.into(), sub: sub.into(), desc: desc.into(), since: None };
+        let gone = unit("vdirsyncer-sync.service", "failed", "failed", "Synchronize calendars");
+        st.apply(Event::Msg(0, Msg::Units(Units {
+            units: vec![
+                unit("matrix-security-manager-network-device-watch.service", "active", "running", "security-manager watcher: network-device"),
+                unit("docker-matrix-server-nextcloud.service", "active", "running", "docker-matrix-server-nextcloud.service"),
+                unit("matrix-auto-clean.service", "inactive", "dead", "Clean this host"),
+                gone.clone(),
+            ],
+            failed: vec![gone],
+            timers: vec![],
+        })));
+        let mut app = App::new(Tab::Machines, st.hosts.len());
+        app.focus = 6;
+        app.zoom = true;
+        let text = print_frame(&mut app, &mut st, 195, 43);
+        let line = |name: &str| text.lines().find(|l| l.contains(name)).unwrap_or_else(|| panic!("no {name} in\n{text}")).to_string();
+        let devices = line("security-watch-devices");
+        assert!(devices.contains("running") && devices.contains("Records every device on the local network") && devices.contains("matrix-security-manager-network-device-watch.service"), "{devices}");
+        assert!(line("server-nextcloud").contains("An app in a container"));
+        assert!(line("system-auto-clean").contains("idle"));
+        assert!(line("vdirsyncer-sync").contains("Synchronize calendars"));
+        assert_eq!(text.matches("vdirsyncer-sync ").count(), 1, "a failed service is listed once\n{text}");
+    }
+
     #[test]
     fn alt_keys_move_between_panels_and_tabs() {
         let mut st = filled();

@@ -24,7 +24,7 @@
 #          temperatures — files any user may read
 #   slow   every 6s, as root: every process, sockets, Nixup's services,
 #          disks, the download folders, the network's neighbours, what
-#          Nixup's logs and the wrong-PIN log added; Tailscale every other
+#          Nixup's logs, the wrong-PIN log and Magisk's added; Tailscale every other
 #          time, the processes' command lines every fifth, the disks' top
 #          folders every tenth
 #   facts  at the start, every 5 minutes, and when the screen asks ("facts"
@@ -77,14 +77,17 @@ STATE=$S/tmp/matrix-monitor/$sid
 # "@@log <name> <first>"; the first time, its last <max> bytes. One stat for
 # every log's size; a log that did not grow costs nothing.
 logs() {
-  set -- $(stat -c '%s %n' $S/apply.log $S/units/*/log "$U/.local/share/matrix/$host-password.json" 2> /dev/null)
+  set -- $(stat -c '%s %n' $S/apply.log $S/units/*/log "$U/.local/share/matrix/$host-password.json" /cache/magisk.log 2> /dev/null)
   while [ $# -ge 2 ]; do
     size=$1 path=$2
     shift 2
     case $path in
       $S/apply.log) name=apply max=65536 ;;
       $S/units/sshd/log) name=sshd max=32768 ;;
+      # tailscaled's own lines: who the tailnet's rules kept out is among them.
+      $S/units/tailscaled/log) name=unit-tailscaled max=65536 ;;
       $S/units/*/log) name=${path%/log}; name=unit-${name##*/} max=16384 ;;
+      */magisk.log) name=magisk max=65536 ;;
       *) name=password max=32768 ;;
     esac
     off=$STATE/$name.off
@@ -139,7 +142,8 @@ case $part in
       done
     fi
     # Nixup's build log, sshd's, every service's (the screen keeps the
-    # supervisor's dated lines), and password-watch's wrong PINs.
+    # supervisor's dated lines), password-watch's wrong PINs, and Magisk's
+    # log, which has the apps it refused root.
     logs
     if [ "$ts" = 1 ]; then
       echo @@tailscale

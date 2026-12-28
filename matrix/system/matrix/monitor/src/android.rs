@@ -31,7 +31,7 @@
 //                  login comes from 127.0.0.1, because Nixup's Tailscale
 //                  (userspace) passes tailnet connections on to sshd there.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::time::Instant;
 
 use serde_json::{Value, json};
@@ -102,6 +102,8 @@ pub struct Android {
     folders: HashMap<String, Vec<String>>,
     sessions: Vec<Session>,
     logins: Logins,
+    /// Who the tailnet's rules kept out: when, from where, at which port.
+    knocks: Vec<(f64, String, u16)>,
     partial: HashMap<String, String>,
     backlog_done: bool,
     slow_at: f64,
@@ -144,6 +146,18 @@ fn local_epoch(date: &str, time: &str) -> Option<f64> {
     use chrono::{Local, NaiveDateTime, TimeZone};
     let t = NaiveDateTime::parse_from_str(&format!("{date} {time}"), "%Y-%m-%d %H:%M:%S").ok()?;
     Local.from_local_datetime(&t).earliest().map(|d| d.timestamp() as f64)
+}
+
+/// "2026/12/28 14:02:11 Drop: TCP{100.64.0.14:40000 > 100.64.0.13:2422} 60 no
+/// rules matched": a connection the tailnet's rules do not allow, as
+/// tailscaled writes it: when (None without a date), from where, which port.
+fn dropped(line: &str) -> Option<(Option<f64>, String, u16)> {
+    let (head, rest) = line.split_once("Drop: ")?;
+    let (from, to) = rest.strip_prefix("TCP{").or_else(|| rest.strip_prefix("UDP{"))?.split('}').next()?.split_once(" > ")?;
+    let (from, to): (std::net::SocketAddr, std::net::SocketAddr) = (from.parse().ok()?, to.parse().ok()?);
+    let mut words = head.split_whitespace();
+    let at = words.next().zip(words.next()).and_then(|(day, time)| local_epoch(&day.replace('/', "-"), time));
+    Some((at, from.ip().to_string(), to.port()))
 }
 
 /// The phone's apps as its config names them (`com.aurora.store   # Aurora
@@ -224,6 +238,7 @@ impl Android {
             folders: HashMap::new(),
             sessions: Vec::new(),
             logins: Logins::default(),
+            knocks: Vec::new(),
             partial: HashMap::new(),
             backlog_done: false,
             slow_at: 0.0,
@@ -707,7 +722,27 @@ impl Android {
                 r["host"] = json!("");
                 out.push(Msg::Rec(Rec { kind: "password".into(), backlog: first, r }));
             }
+        } else if name == "magisk" {
+            // "12-28 14:02:11.123  1234  1240 W : su: request rejected (10355)":
+            // an app (by its uid) that asked for root and did not get it.
+            for line in &lines {
+                let Some(uid) = line.split("su: request rejected (").nth(1).and_then(|r| r.split(')').next()).and_then(|u| u.parse::<u32>().ok()) else { continue };
+                let mut f = line.split_whitespace();
+                let (day, time) = (f.next().unwrap_or(""), f.next().unwrap_or("").split('.').next().unwrap_or(""));
+                // It writes no year: this one, or the last for a day still to come.
+                let year = chrono::Datelike::year(&chrono::Local::now());
+                let Some(t) = [year, year - 1].iter().filter_map(|y| local_epoch(&format!("{y}-{day}"), time)).find(|t| *t < now() + 86400.0) else { continue };
+                if !first || t >= since {
+                    out.push(rec("root", first, t, "magisk", "su", "fail", &self.owner(uid), "asked for root, and Magisk refused", &format!("uid={uid}")));
+                }
+            }
         } else if let Some(unit) = name.strip_prefix("unit-") {
+            if unit == "tailscaled" {
+                // Without a date, only a line that just came has a time.
+                self.knocks.extend(lines.iter().filter_map(|l| dropped(l)).filter_map(|(at, ip, port)| Some((at.or((!first).then(now))?, ip, port))));
+                let week = now() - 7.0 * 86400.0;
+                self.knocks.retain(|k| k.0 > week);
+            }
             // "2026-11-02 16:29:01 sshd: starting" / "…: stopped (1)" from
             // Nixup's supervisor; "2026-11-02 20:17:05 tailscaled-up" when
             // a oneshot ran.
@@ -982,6 +1017,16 @@ impl Android {
                 "first": 0, "last": self.logins.last,
             }])
         }});
+        let mut knocked: BTreeMap<&str, (f64, BTreeMap<u16, u64>)> = BTreeMap::new();
+        for (t, ip, port) in &self.knocks {
+            let k = knocked.entry(ip).or_default();
+            k.0 = k.0.max(*t);
+            *k.1.entry(*port).or_default() += 1;
+        }
+        let knocks: Vec<Value> = knocked
+            .iter()
+            .map(|(ip, (last, ports))| json!({ "ip": ip, "last": last, "ports": ports.iter().map(|(p, n)| json!({ "port": p, "count": n })).collect::<Vec<_>>() }))
+            .collect();
         let wifi = self.facts.wifi.clone();
         let devices: Vec<Value> = self
             .neigh
@@ -990,7 +1035,7 @@ impl Android {
             .map(|(ip, mac, _, _)| json!({ "mac": mac, "name": "", "ip": ip, "wifi": wifi, "first_seen": "", "last_seen": chrono::Local::now().to_rfc3339(), "last_host": self.host }))
             .collect();
         let root: Vec<Value> = self.root_apps().iter().map(|(n, a)| json!({ "app": n, "allowed": a })).collect();
-        json!({ "general": general, "ports": ports, "logins": logins, "sudo": { "uses": [] }, "devices": devices, "root": root, "errors": {} })
+        json!({ "general": general, "ports": ports, "logins": logins, "knocks": { "logged": true, "sources": knocks }, "sudo": { "uses": [] }, "devices": devices, "root": root, "errors": {} })
     }
 
     fn health(&self) -> Value {
@@ -1543,6 +1588,20 @@ mod tests {
         let pin = a.feed("slow", &pin);
         let rec = pin.iter().find_map(|m| if let Msg::Rec(r) = m { Some(r.clone()) } else { None }).unwrap();
         assert_eq!((rec.kind.as_str(), util::field(&rec.r, "status").as_str()), ("password", "fail"));
+
+        // An app Magisk refused root, by its name and at its time.
+        let at = chrono::Local::now() - chrono::Duration::minutes(5);
+        let su = a.feed("slow", &format!("@@log magisk 0\n{0}.123  1234  1240 I : ** post-fs-data mode running\n{0}.456  1234  1240 W : su: request rejected (10123)\n", at.format("%m-%d %H:%M:%S")));
+        let recs: Vec<_> = su.iter().filter_map(|m| if let Msg::Rec(r) = m { Some(r) } else { None }).collect();
+        assert_eq!(recs.len(), 1);
+        assert_eq!((recs[0].kind.as_str(), util::field(&recs[0].r, "name").as_str(), util::field(&recs[0].r, "epoch")), ("root", "chrome", at.timestamp().to_string()));
+
+        // Who the tailnet's rules kept out, from tailscaled's own log.
+        let line = |day: &str, from: &str, port: u16| format!("{day}Drop: TCP{{{from}:40000 > 100.64.0.13:{port}}} 60 no rules matched\n");
+        let day = at.format("%Y/%m/%d %H:%M:%S ").to_string();
+        a.feed("slow", &format!("@@log unit-tailscaled 1\n{}{}{}", line(&day, "100.64.0.14", 2422), line(&day, "100.64.0.14", 2422), line("", "100.64.0.15", 22)));
+        let knocks = a.reply(9, "shield").data["knocks"]["sources"].clone();
+        assert_eq!(knocks, json!([{"ip": "100.64.0.14", "last": at.timestamp() as f64, "ports": [{"port": 2422, "count": 2}]}]), "one with no date in the backlog has no time");
 
         let shield = a.reply(1, "shield");
         assert!(shield.ok);

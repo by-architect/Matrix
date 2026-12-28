@@ -939,6 +939,31 @@ impl State {
 
     // --- derived views ------------------------------------------------------------------
 
+    /// Where each NixOS release stands ("26.11": "stable"), from whichever
+    /// machine asked NixOS.
+    fn releases(&self) -> Option<&serde_json::Map<String, Value>> {
+        self.hosts.iter().find_map(|h| {
+            let quick = h.shield.data.as_ref().and_then(|d| d.get("version"));
+            quick.or(h.health.data.as_ref())?.get("releases")?.as_object()
+        })
+    }
+
+    /// A NixOS machine's release against the ones there are: red once NixOS
+    /// has deprecated it, yellow while a newer stable one is out, and the
+    /// words for it (none when all is well). None for any other machine.
+    pub fn release(&self, i: usize) -> Option<(Role, String)> {
+        let mine = self.hosts[i].hello.as_ref()?.os.strip_prefix("NixOS ")?.split_whitespace().next()?;
+        let Some(all) = self.releases() else { return Some((Role::Ok, String::new())) };
+        let stable = all.iter().filter(|(_, s)| s.as_str() == Some("stable")).map(|(v, _)| v.as_str()).max().unwrap_or("");
+        let newer = (stable > mine).then(|| format!("{stable} is out"));
+        Some(match (all.get(mine).and_then(|s| s.as_str()), newer) {
+            (Some(old @ ("deprecated" | "unmaintained")), Some(new)) => (Role::Fail, format!("{old}, {new}")),
+            (Some(old @ ("deprecated" | "unmaintained")), None) => (Role::Fail, old.to_string()),
+            (_, Some(new)) => (Role::Warn, new),
+            _ => (Role::Ok, String::new()),
+        })
+    }
+
     /// Every host's sync pairs and backups, from whichever machine answered
     /// `matrix sync config` (they all know every host's).
     pub fn sync_config(&self) -> Option<&Value> {
@@ -1270,6 +1295,11 @@ pub fn unit_words(unit: &str) -> String {
     }
 }
 
+/// "NixOS 26.11 (Zokor)" -> "NixOS 26.11".
+pub fn os_name(os: &str) -> String {
+    os.split(" (").next().unwrap_or(os).to_string()
+}
+
 /// /storage/emulated -> "phone storage", /storage/ABCD-1234 -> "SD card".
 pub fn disk_label(mount: &str) -> String {
     if mount == "/storage/emulated" || mount == "/sdcard" {
@@ -1319,6 +1349,24 @@ mod tests {
         let sudo = ev("login", "sam : TTY=pts/3 ; PWD=/home/sam ; USER=root ; COMMAND=/run/current-system/sw/bin/nixos-rebuild switch");
         assert_eq!(sudo.login(), Some(("sudo", "sam".into(), "nixos-rebuild".into())));
         assert_eq!(sudo.role(), Role::Info);
+    }
+
+    #[test]
+    fn a_release_is_judged_by_what_nixos_says_of_it() {
+        let mut st = State::new(crate::demo::fleet());
+        let mut judge = |os: &str, releases: Value| {
+            st.hosts[1].hello = Some(Hello { os: os.into(), ..Default::default() });
+            // Another machine's answer counts for this one too.
+            st.hosts[0].shield.data = Some(serde_json::json!({"version": {"releases": releases}}));
+            st.release(1)
+        };
+        let now = serde_json::json!({"25.11": "unmaintained", "26.05": "deprecated", "26.11": "stable", "unstable": "rolling"});
+        assert_eq!(judge("NixOS 26.05 (Yarara)", now.clone()), Some((Role::Fail, "deprecated, 26.11 is out".into())));
+        assert_eq!(judge("NixOS 26.11 (Zokor)", now.clone()), Some((Role::Ok, String::new())));
+        assert_eq!(judge("NixOS 27.05 (Next)", now.clone()), Some((Role::Ok, String::new())), "unstable is ahead");
+        assert_eq!(judge("NixOS 26.05 (Yarara)", serde_json::json!({"26.05": "stable", "26.11": "stable"})), Some((Role::Warn, "26.11 is out".into())));
+        assert_eq!(judge("NixOS 26.05 (Yarara)", Value::Null), Some((Role::Ok, String::new())), "nobody could ask");
+        assert_eq!(judge("Android 16", now), None);
     }
 
     #[test]

@@ -1,34 +1,39 @@
 // security — how exposed each machine is, from `matrix security shield`
 // run on that machine by its own agent: every machine side by side on top
-// (the same rows as `matrix security compare`, Tor and the VPN included),
+// (the same rows as `matrix security compare`, Tor and the VPN included; a
+// NixOS release that is deprecated is red, one with a newer release yellow),
 // then:
-//   SSH logins          for one machine (←/→): every address that tried to
-//                       log in over SSH this week, what it got, which users
-//   Logins              every machine: who is logged in now and how, and
-//                       the last day's logins, refusals, probes, sudo and
-//                       wrong passwords, each with when, where and who
-//   The machine itself  for one machine: disk encryption, Secure Boot, how
-//                       old its packages are, a reboot it waits for, who may
-//                       be root without a password, accounts, SSH keys, the
-//                       antivirus, failed services (`shield system`); on a
-//                       phone its patch level, verified boot and root apps
-// The ports are on the Network tab.
+//   Inside              what failed at the machines themselves and between
+//                       the ones that trust each other: wrong passwords and
+//                       PINs, refused sudo and logins, apps refused root,
+//                       each with when and who
+//   Outside             who tried from anywhere else: off the tailnet, or a
+//                       machine on it that may not reach the one it tried.
+//                       SSH, and the ports the firewall turned it away from
+//   The machine itself  for one machine (←/→): disk encryption, Secure Boot,
+//                       how old its packages are, a reboot it waits for, who
+//                       may be root without a password, accounts, SSH keys,
+//                       the antivirus, failed services (`shield system`), who
+//                       is logged in now; on a phone its patch level,
+//                       verified boot and root apps
+// attempts.rs decides what is inside and outside. The ports are on the
+// Network tab.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
-use ratatui::style::Color;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::Paragraph;
 use serde_json::Value;
 
 use crate::app::App;
+use crate::attempts;
 use crate::state::{Role, State};
 use crate::ui::theme::{self, t};
 use crate::ui::widgets::*;
-use crate::ui::{empty, frame, place, window};
+use crate::ui::{empty, fit, fit_note, frame, place};
 use crate::util::{self, field};
 
-pub const NAMES: [&str; 4] = ["Every machine", "SSH logins", "Logins", "The machine itself"];
+pub const NAMES: [&str; 4] = ["Every machine", "Inside", "Outside", "The machine itself"];
 
 pub fn draw(f: &mut Frame, area: Rect, app: &mut App, st: &mut State) {
     st.events();
@@ -40,7 +45,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &mut App, st: &mut State) {
         return;
     }
     let [top, bottom] = Layout::vertical([Constraint::Length(ROWS.len() as u16 + 3), Constraint::Min(0)]).areas(area);
-    let [a, b, c] = Layout::horizontal([Constraint::Percentage(32), Constraint::Percentage(38), Constraint::Percentage(30)]).areas(bottom);
+    let [a, b, c] = Layout::horizontal([Constraint::Percentage(36), Constraint::Percentage(36), Constraint::Percentage(28)]).areas(bottom);
     for (k, r) in [(0, top), (1, a), (2, b), (3, c)] {
         let r = place(app, k, r);
         panel(f, r, app, st, k);
@@ -50,8 +55,8 @@ pub fn draw(f: &mut Frame, area: Rect, app: &mut App, st: &mut State) {
 fn panel(f: &mut Frame, area: Rect, app: &mut App, st: &State, k: usize) {
     match k {
         0 => compare(f, area, app, st),
-        1 => ssh_sources(f, area, app, st),
-        2 => logins(f, area, app, st),
+        1 => inside(f, area, app, st),
+        2 => outside(f, area, app, st),
         _ => machine(f, area, app, st),
     }
 }
@@ -76,7 +81,7 @@ fn g_str(v: &Value, path: &[&str]) -> String {
 }
 
 /// One row of the comparison for one machine: (role, words).
-fn cell(row: &str, g: &Value, h: &crate::state::HostState, shield: &Value) -> (Role, String) {
+fn cell(row: &str, g: &Value, h: &crate::state::HostState, shield: &Value, release: Option<(Role, String)>) -> (Role, String) {
     let b = |p: &[&str]| g_str(g, p) == "true";
     let android = g_str(g, &["platform"]) == "android";
     let a = |k: &str| g_str(g, &["android", k]);
@@ -92,11 +97,16 @@ fn cell(row: &str, g: &Value, h: &crate::state::HostState, shield: &Value) -> (R
                 let boot = a("verifiedBoot");
                 return (r, format!("Android {}, patch {}{}{}", a("release"), if days >= 0 { format!("{days}d old") } else { "?".into() }, if boot.is_empty() { String::new() } else { format!(", boot {boot}") }, if a("encrypted") == "true" { ", encrypted" } else { "" }));
             }
-            return match &h.hello {
-                Some(he) if !he.generation.is_empty() => (Role::Ok, format!("{} · gen {}", he.os.replace(" (Yarara)", ""), he.generation)),
-                Some(he) => (Role::Ok, he.os.clone()),
-                None => (Role::Muted, "—".into()),
-            };
+            let Some(he) = &h.hello else { return (Role::Muted, "—".into()) };
+            let (r, note) = release.unwrap_or((Role::Ok, String::new()));
+            let mut words = crate::state::os_name(&he.os);
+            if !note.is_empty() {
+                words += &format!(" {note}");
+            }
+            if !he.generation.is_empty() {
+                words += &format!(" · gen {}", he.generation);
+            }
+            return (r, words);
         }
         "root & admin" => {
             if android {
@@ -248,35 +258,53 @@ fn cell(row: &str, g: &Value, h: &crate::state::HostState, shield: &Value) -> (R
 
 const ROWS: [&str; 13] = ["system", "root & admin", "firewall", "open ports", "ssh server", "logins, 24h", "vpn", "tor", "tailscale", "watchers", "file watching", "antivirus", "docker"];
 
+/// The narrowest a machine's column stays readable.
+const COLUMN: usize = 28;
+
 fn compare(f: &mut Frame, area: Rect, app: &App, st: &State) {
     let th = t();
-    let block = frame(app, 0, "Every machine", vec![muted("how exposed each one is, checked on itself ")]);
+    let label_w = 14usize;
+    // Inside the frame's border and padding, after the rows' names.
+    let room = (area.width as usize).saturating_sub(4 + label_w);
+    let shown = fit(st.hosts.len(), app.host, room, COLUMN);
+    let col_w = (room / shown.len().max(1)).max(10);
+    let mut about = fit_note(st, &shown, &|i| {
+        let h = &st.hosts[i];
+        general(st, i).is_some_and(|g| ROWS.iter().any(|row| cell(row, g, h, h.shield.data.as_ref().unwrap_or(&Value::Null), st.release(i)).0 == Role::Fail))
+    });
+    if about.is_empty() {
+        about.push(muted("how exposed each one is, checked on itself "));
+    }
+    let block = frame(app, 0, "Every machine", about);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let n = st.hosts.len();
-    let label_w = 14usize;
-    let col_w = ((inner.width as usize).saturating_sub(label_w) / n.max(1)).max(10);
+    let here = || st.hosts.iter().enumerate().take(shown.end).skip(shown.start);
     let mut head: Vec<Span> = vec![s(" ".repeat(label_w), th.fg)];
-    for (i, h) in st.hosts.iter().enumerate() {
+    for (i, h) in here() {
         let mark = if app.host == i { "▸ " } else { "  " };
         head.push(sb(util::pad(&format!("{mark}{}", h.dev.name), col_w), theme::host(i)));
     }
     let mut lines: Vec<Line> = vec![Line::from(head)];
     for row in ROWS {
         let mut l: Vec<Span> = vec![dim(util::pad(row, label_w))];
-        for (i, h) in st.hosts.iter().enumerate() {
+        for (i, h) in here() {
             let text = match general(st, i) {
                 Some(g) => {
-                    let (r, words) = cell(row, g, h, h.shield.data.as_ref().unwrap_or(&Value::Null));
-                    vec![s(format!("{} ", glyph_of(r)), theme::role(r)), s(util::pad(&words, col_w.saturating_sub(3)), if r == Role::Muted { th.muted } else { th.fg })]
+                    let (r, words) = cell(row, g, h, h.shield.data.as_ref().unwrap_or(&Value::Null), st.release(i));
+                    vec![s(format!("{} ", glyph_of(r)), theme::role(r)), s(format!("{} ", util::pad(&words, col_w.saturating_sub(3))), match r {
+                        Role::Muted => th.muted,
+                        Role::Fail => th.fail,
+                        Role::Warn if row == "system" => th.warn,
+                        _ => th.fg,
+                    })]
                 }
                 None => {
                     let words = if row != "firewall" {
                         String::new()
                     } else if h.shield.pending() {
                         format!("{} checking", spinner(app.frame))
-                    } else if !h.dev.nixos {
-                        "phone: SSH only".into()
+                    } else if let crate::hub::LinkState::Lost(why) = &h.link {
+                        util::trunc(why, col_w - 1)
                     } else if !h.full() {
                         "needs the full agent".into()
                     } else if !h.shield.err.is_empty() {
@@ -309,172 +337,90 @@ fn host_title<'a>(app: &App, st: &State, k: usize, what: &str, extra: Vec<Span<'
     frame(app, k, what, spans)
 }
 
-/// An SSH source's class in words: where an address is.
-fn class_words(class: &str) -> (&'static str, Color) {
+/// What failed at the machines themselves and between the trusted ones:
+/// wrong passwords and PINs, refused sudo and logins, apps refused root.
+fn inside(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
     let th = t();
-    match class {
-        "outside" => ("OUTSIDE", th.fail),
-        "tailnet" => ("tailnet", th.info),
-        "lan" => ("local net", th.accent),
-        "loopback" => ("itself", th.muted),
-        _ => ("?", th.muted),
-    }
-}
-
-fn ssh_sources(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
-    let th = t();
-    let i = app.host;
-    let data = st.hosts[i].shield.data.as_ref();
-    let sources: Vec<Value> = data.and_then(|d| d.get("logins")).and_then(|l| l.get("sources")).and_then(|s| s.as_array()).cloned().unwrap_or_default();
-    let outside = sources.iter().filter(|s| field(s, "class") == "outside").count();
-    let block = host_title(app, st, 1, "SSH logins, 7 days, on", vec![
-        muted(format!("{} sources ", sources.len())),
-        if outside > 0 { s(format!("{outside} outside "), th.fail) } else { s("none outside ", th.ok) },
+    let list = attempts::inside(st);
+    let tries: usize = list.iter().map(|x| x.times).sum();
+    let block = frame(app, 1, NAMES[1], vec![
+        if tries > 0 { s(format!("{tries} failed "), th.fail) } else { s("nothing failed ", th.ok) },
+        muted("· passwords, logins, root · 2 days "),
     ]);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    if sources.is_empty() {
-        let msg = if data.is_none() { "Waiting for security-manager…" } else { "No SSH connections in the last 7 days." };
-        empty(f, inner, msg);
+    if list.is_empty() {
+        empty(f, inner, "No wrong password, refused login or refused root request.");
         return;
     }
     let w = inner.width as usize;
-    // Two lines a source: who and where from, then what it got.
-    let mut lines: Vec<Line> = vec![Line::from(muted("from                  where       last seen")), Line::from(muted("  in · refused · no such user · knocks · users tried"))];
-    let per = 2usize;
-    let rows = (inner.height as usize).saturating_sub(2) / per;
-    let (sel, first) = window(app.sel(1), sources.len(), rows.max(1));
-    app.set_sel(1, sel);
-    for (k, src) in sources.iter().enumerate().skip(first).take(rows.max(1)) {
-        let ip = field(src, "ip");
-        let class = field(src, "class");
-        let (where_, wc) = class_words(&class);
-        let (who, c) = match st.host_of_ip(&ip) {
-            Some(m) => (format!("{} ({ip})", st.name(m)), theme::host(m)),
-            None => (ip.clone(), if class == "outside" { th.fail } else { th.fg }),
-        };
-        let n = |k: &str| src.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-        let users: Vec<String> = src.get("users").and_then(|u| u.as_array()).map(|a| a.iter().filter_map(|x| x.as_str().map(String::from)).collect()).unwrap_or_default();
-        let last = src.get("last").and_then(|x| x.as_f64()).unwrap_or(0.0);
-        let on = app.focus == 1 && k == sel;
-        lines.push(selected(Line::from(vec![
-            sb(util::pad(&who, 22), c),
-            s(util::pad(where_, 12), wc),
-            muted(if last > 0.0 { util::ago(last) } else { "earlier".into() }),
-        ]), on));
-        let num = |v: u64, c: Color| s(format!("{v}"), if v > 0 { c } else { th.muted });
-        let mut l = vec![
-            s("  ", th.fg),
-            num(n("accepted"), th.ok), muted(" in · "),
-            num(n("failed"), th.fail), muted(" refused · "),
-            num(n("invalid"), th.fail), muted(" no such user · "),
-            num(n("probes"), th.warn), muted(" knocks"),
-        ];
-        if !users.is_empty() {
-            let used: usize = l.iter().map(|x| util::width(&x.content)).sum();
-            l.push(dim(util::trunc(&format!(" · {}", users.join(", ")), w.saturating_sub(used))));
-        }
-        lines.push(selected(Line::from(l), on));
-    }
-    f.render_widget(Paragraph::new(lines), inner);
-}
-
-/// Every machine's logins: who is on now, then the last day's events, each
-/// with its machine, when, what happened, who and from where.
-fn logins(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
-    let th = t();
-    let w = area.width.saturating_sub(4) as usize;
-    let name_w = 12usize;
+    let who_w = if app.zoom { 20 } else { 10 };
     let mut lines: Vec<Line> = Vec::new();
-    let mut sessions = 0;
-    lines.push(Line::from(muted("logged in now")));
-    for (i, h) in st.hosts.iter().enumerate() {
-        for x in &h.sessions.items {
-            sessions += 1;
-            let how = if x.remote {
-                let from = st.host_of_ip(&x.from).map(|k| format!("{} ({})", st.name(k), x.from)).unwrap_or(x.from.clone());
-                format!("over {} from {from}", if x.service.is_empty() { "the network".to_string() } else { x.service.clone() })
-            } else if !x.seat.is_empty() {
-                format!("at the screen ({}{})", x.seat, if x.service.is_empty() { String::new() } else { format!(", {}", x.service) })
-            } else {
-                x.class.clone()
-            };
-            lines.push(Line::from(vec![
-                s("▌", theme::host(i)),
-                s(util::pad(&super::short(st.name(i)), name_w), theme::host(i)),
-                s(if x.state == "active" { "● " } else { "○ " }, if x.state == "active" { th.ok } else { th.muted }),
-                sb(util::pad(&x.user, 9), th.fg),
-                dim(util::trunc(&how, w.saturating_sub(name_w + 22))),
-                muted(x.since.map(|t| format!(" {}", util::dur_short(util::now() - t))).unwrap_or_default()),
-            ]));
-        }
-    }
-    if sessions == 0 {
-        lines.push(Line::from(muted("  nobody")));
-    }
-    lines.push(Line::from(""));
-    lines.push(Line::from(muted(format!(" {:<nw$}  {:<6}{:<14}{}", "last 24 hours", "when", "what", "who, from where", nw = name_w))));
-    let mut recent = 0;
-    let mut bad = 0;
-    for e in st.events.iter().rev() {
-        if util::now() - e.epoch > 86400.0 {
-            break;
-        }
-        if !matches!(e.kind.as_str(), "login" | "password") {
-            continue;
-        }
-        let (word, who, r) = if e.kind == "password" {
-            let word = if e.data_field("via") == "fingerprint" { "wrong finger" } else { "wrong password" };
-            (word.to_string(), e.log.clone(), e.role())
-        } else {
-            let Some((kind, user, from)) = e.login() else { continue };
-            if kind == "session" {
-                continue;
-            }
-            let from_named = if kind.starts_with("sudo") { from.clone() } else { st.host_of_ip(&from).map(|k| format!("{} ({from})", st.name(k))).unwrap_or(from.clone()) };
-            let word = match kind {
-                "accepted" => "ssh in",
-                "failed" => "ssh refused",
-                "invalid" => "no such user",
-                "probe" => "ssh knock",
-                "sudo" => "sudo",
-                "sudo-refused" => "sudo refused",
-                k => k,
-            };
-            let who = match kind {
-                "sudo" | "sudo-refused" => format!("{user} ran {from_named}"),
-                "probe" => format!("from {from_named}, gave no user"),
-                _ if from_named.is_empty() => user.clone(),
-                _ => format!("{user} from {from_named}"),
-            };
-            (word.to_string(), who, e.role())
-        };
-        recent += 1;
-        if r == Role::Fail {
-            bad += 1;
-        }
-        if lines.len() > 300 {
-            continue;
-        }
+    for x in list.iter().take(500) {
+        let what = if x.times > 1 { format!("{} ×{}", x.what, x.times) } else { x.what.clone() };
         lines.push(Line::from(vec![
-            s("▌", theme::host(e.host)),
-            s(util::pad(&super::short(st.name(e.host)), name_w), theme::host(e.host)),
-            s(format!("{} ", glyph(r)), theme::role(r)),
-            muted(format!("{} ", util::when(e.epoch))),
-            s(format!("{:<14}", word), theme::role(r)),
-            glow(util::trunc(&who, w.saturating_sub(name_w + 26)), e.arrived, if e.live { 8.0 } else { 0.0 }, th.warn, th.fg),
+            s("▌", theme::host(x.host)),
+            s(util::pad(&super::short(st.name(x.host)), 11), theme::host(x.host)),
+            s(format!("{} ", glyph(x.role)), theme::role(x.role)),
+            muted(format!("{:<10}", util::when(x.at))),
+            sb(format!("{} ", util::pad(&x.who, who_w)), th.fg),
+            glow(util::trunc(&what, w.saturating_sub(25 + who_w)), x.arrived, if x.live { 8.0 } else { 0.0 }, th.warn, theme::role(x.role)),
         ]));
     }
-    if recent == 0 {
-        lines.push(Line::from(muted("  no logins, refusals or wrong passwords")));
-    }
-    let block = frame(app, 2, NAMES[2], vec![s(format!("{sessions} in now "), th.fg), muted(format!("· {recent} in 24h ")), if bad > 0 { s(format!("{bad} refused "), th.fail) } else { muted("") }]);
+    scrolled(f, inner, app, 1, lines);
+}
+
+/// Who tried from anywhere that is not trusted, on every machine: over SSH,
+/// and at the ports the firewall keeps shut.
+fn outside(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
+    let th = t();
+    let list = attempts::outside(st);
+    let block = frame(app, 2, NAMES[2], vec![
+        if list.is_empty() { s("nobody ", th.ok) } else { s(format!("{} tried ", list.len()), th.fail) },
+        muted("· SSH and port knocks · 7 days "),
+    ]);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    let rows = inner.height as usize;
-    let max = lines.len().saturating_sub(rows);
-    let off = app.sel(2).min(max);
-    app.set_sel(2, off);
+    let w = inner.width as usize;
+    let mut lines: Vec<Line> = Vec::new();
+    if st.hosts.iter().all(|h| h.shield.data.is_none()) {
+        lines.push(Line::from(muted("waiting for security-manager…")));
+    } else if list.is_empty() {
+        lines.push(Line::from(s("✓ nobody from outside knocked or tried to log in", th.ok)));
+    }
+    // Two lines each: who and from where, then what it tried.
+    for o in &list {
+        let c = theme::role(o.role());
+        let who = if o.who.is_empty() { o.ip.clone() } else { format!("{} ({})", o.who, o.ip) };
+        let when = if o.last > 0.0 { util::ago(o.last) } else { "earlier".into() };
+        let who_w = w.saturating_sub(12 + 20 + util::width(&when)).max(8);
+        lines.push(Line::from(vec![
+            s("▌", theme::host(o.host)),
+            s(util::pad(&super::short(st.name(o.host)), 11), theme::host(o.host)),
+            sb(util::pad(&who, who_w), c),
+            dim(format!(" {:<18} ", o.place)),
+            muted(when),
+        ]));
+        lines.push(Line::from(vec![
+            s("▌", theme::host(o.host)),
+            s(format!("  {} ", glyph(o.role())), c),
+            s(util::trunc(&o.did(), w.saturating_sub(5)), th.fg),
+        ]));
+    }
+    let deaf = attempts::deaf(st);
+    if !deaf.is_empty() {
+        lines.push(Line::from(""));
+        let mut l = vec![s("! ", th.warn), dim("port knocks are not recorded until a rebuild on ")];
+        l.extend(deaf.into_iter().map(|i| s(format!("{} ", st.name(i)), theme::host(i))));
+        lines.push(Line::from(l));
+    }
+    scrolled(f, inner, app, 2, lines);
+}
+
+/// A panel's lines from where ↑/↓ left it, never past their end.
+fn scrolled(f: &mut Frame, inner: Rect, app: &mut App, k: usize, lines: Vec<Line>) {
+    let off = app.sel(k).min(lines.len().saturating_sub(inner.height as usize));
+    app.set_sel(k, off);
     f.render_widget(Paragraph::new(lines).scroll((off as u16, 0)), inner);
 }
 
@@ -566,8 +512,24 @@ fn machine(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
             lines.push(fact_line(if fresh { Role::Warn } else { Role::Info }, &format!("{} key(s)", k.count), format!("{} · changed {}", util::tilde(&k.path), util::ago(k.mtime)), w));
         }
     }
-    let rows = inner.height as usize;
-    let off = app.sel(3).min(lines.len().saturating_sub(rows));
-    app.set_sel(3, off);
-    f.render_widget(Paragraph::new(lines).scroll((off as u16, 0)), inner);
+    if h.online() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(muted("Logged in now")));
+        for x in &h.sessions.items {
+            let how = if x.remote {
+                let from = st.host_of_ip(&x.from).map(|k| st.name(k).to_string()).unwrap_or(x.from.clone());
+                format!("over {} from {from}", if x.service.is_empty() { "the network" } else { &x.service })
+            } else if !x.seat.is_empty() {
+                "at the screen".to_string()
+            } else {
+                x.class.clone()
+            };
+            let since = x.since.map(|t| format!(", {}", util::dur_short(now - t))).unwrap_or_default();
+            lines.push(fact_line(if x.state == "active" { Role::Ok } else { Role::Muted }, &x.user, format!("{how}{since}"), w));
+        }
+        if h.sessions.items.is_empty() {
+            lines.push(Line::from(muted("  nobody")));
+        }
+    }
+    scrolled(f, inner, app, 3, lines);
 }

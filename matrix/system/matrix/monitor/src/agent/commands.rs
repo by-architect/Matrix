@@ -73,9 +73,12 @@ pub fn run(ctx: &Ctx, cmd: &Cmd) -> Reply {
                 ("general", vec!["security", "shield", "general", "--json"]),
                 ("ports", vec!["security", "shield", "port", "--json"]),
                 ("logins", vec!["security", "shield", "login", "--json", "--since", "7d"]),
+                ("knocks", vec!["security", "shield", "knock", "--json", "--since", "7d"]),
                 ("sudo", vec!["security", "shield", "sudo", "--json", "--since", "7d"]),
                 ("system", vec!["security", "shield", "system", "--json"]),
                 ("devices", vec!["security", "network", "list", "--json", "--no-pager"]),
+                // How old the packages are, and where each NixOS release stands.
+                ("version", vec!["health", "check-version", "--json"]),
             ];
             let handles: Vec<_> = jobs
                 .into_iter()

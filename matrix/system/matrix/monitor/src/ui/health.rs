@@ -1,25 +1,35 @@
 // health — `matrix health check-all`, run on every machine by its own
-// agent: a summary per machine on top, the checks of one machine (←/→)
-// grouped by what they check, and every secret's days left as a bar.
+// agent: a summary per machine on top, the checks of one machine (←/→), and
+// every secret's days left as a bar.
+//
+// checks.rs sorts the answers: a check is on the page of the machine it is
+// about, whichever machine made it, and every machine has the same groups in
+// the same order, its last build and updates first. Secrets are only in
+// their own panel, a phone's Tailscale key among them.
 //
 // Asked when each machine connects and every 15 minutes after; r asks
 // again now. A check that fails makes its machine's summary red, and the
 // failure is also on the Overview's "needs attention" list. Each summary is
-// a panel of its own: full screen, it lists that machine's problems.
+// a panel of its own: full screen, it lists that machine's problems. The
+// checks full screen also show the ones that do not apply, and the secrets
+// how to renew each.
 
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::Style;
 use ratatui::text::Line;
 use ratatui::widgets::Paragraph;
-use serde_json::Value;
-
 use crate::app::App;
+use crate::checks::{self, Check, Group};
+use crate::hub::LinkState;
 use crate::state::{Role, State};
 use crate::ui::theme::{self, t};
 use crate::ui::widgets::*;
-use crate::ui::{empty, frame, outcome_role, place};
-use crate::util::{self, field};
+use crate::ui::{empty, fit, fit_note, frame, place};
+use crate::util;
+
+/// The narrowest a machine's card stays readable.
+const CARD: usize = 34;
 
 pub fn draw(f: &mut Frame, area: Rect, app: &mut App, st: &mut State) {
     let n = st.hosts.len().max(1);
@@ -33,10 +43,14 @@ pub fn draw(f: &mut Frame, area: Rect, app: &mut App, st: &mut State) {
         }
         return;
     }
-    let [top, bottom] = Layout::vertical([Constraint::Length(6), Constraint::Min(0)]).areas(area);
-    let cols = Layout::horizontal(vec![Constraint::Ratio(1, n as u32); n]).split(top);
-    for i in 0..hosts {
-        let r = place(app, i, cols[i]);
+    let shown = fit(hosts, app.host, area.width as usize, CARD);
+    let note = fit_note(st, &shown, &|i| checks::counts(&checks::of(st, i)).2 > 0);
+    let [top, more, bottom] = Layout::vertical([Constraint::Length(6), Constraint::Length(u16::from(!note.is_empty())), Constraint::Min(0)]).areas(area);
+    f.render_widget(Paragraph::new(Line::from(note)), more);
+    let k = shown.len().max(1);
+    let cols = Layout::horizontal(vec![Constraint::Ratio(1, k as u32); k]).split(top);
+    for (k, i) in shown.enumerate() {
+        let r = place(app, i, cols[k]);
         summary(f, r, app, st, i);
     }
     let [checks, secrets] = Layout::horizontal([Constraint::Percentage(64), Constraint::Percentage(36)]).areas(bottom);
@@ -45,8 +59,8 @@ pub fn draw(f: &mut Frame, area: Rect, app: &mut App, st: &mut State) {
     secrets_panel(f, secrets, app, st);
 }
 
-fn rows(st: &State, i: usize) -> Vec<Value> {
-    st.hosts[i].health.data.as_ref().and_then(|d| d.get("rows")).and_then(|r| r.as_array()).cloned().unwrap_or_default()
+fn is_problem(c: &Check) -> bool {
+    matches!(c.role, Role::Fail | Role::Warn)
 }
 
 fn summary(f: &mut Frame, area: Rect, app: &App, st: &State, i: usize) {
@@ -59,12 +73,13 @@ fn summary(f: &mut Frame, area: Rect, app: &App, st: &State, i: usize) {
     let inner = block.inner(area);
     f.render_widget(block, area);
     let w = inner.width as usize;
+    let list = checks::of(st, i);
+    let away = matches!(h.link, LinkState::Lost(_));
     let mut lines: Vec<Line> = Vec::new();
     if !h.dev.nixos && !h.android() {
         lines.push(Line::from(muted("not a NixOS host: `matrix health` does not run there")));
-    } else if !h.full() && h.health.data.is_none() {
-        lines.push(Line::from(muted(util::trunc(&format!("needs the full agent — {}", h.agent_note()), w))));
-    } else if let Some((p, wn, fl, sk)) = h.health_counts() {
+    } else if checks::known(st, i) {
+        let (p, wn, fl, sk) = checks::counts(&list);
         lines.push(Line::from(vec![
             sb(format!("✓ {p}  "), th.ok),
             sb(format!("! {wn}  "), if wn > 0 { th.warn } else { th.muted }),
@@ -72,12 +87,18 @@ fn summary(f: &mut Frame, area: Rect, app: &App, st: &State, i: usize) {
             muted(format!("· {sk} skipped")),
         ]));
         lines.push(Line::from(stack(&[(fl as f64, th.fail), (wn as f64, th.warn), (p as f64, th.ok), (sk as f64, th.surface2)], w)));
-        let when = if h.health.pending() {
+        lines.push(Line::from(if away {
+            let since = list.iter().find(|c| c.name == "online").map(|c| c.detail.clone()).unwrap_or_default();
+            s(util::trunc(&since, w), th.warn)
+        } else if h.health.pending() {
             s(format!("{} checking again…", spinner(app.frame)), th.accent2)
-        } else {
+        } else if h.health.data.is_some() {
             muted(format!("checked {} in {:.0}s", util::ago(h.health.at), h.health.secs))
-        };
-        lines.push(Line::from(when));
+        } else {
+            muted("as the other machines see it")
+        }));
+    } else if !h.full() {
+        lines.push(Line::from(muted(util::trunc(&if away { h.agent_note() } else { format!("needs the full agent — {}", h.agent_note()) }, w))));
     } else if h.health.pending() {
         lines.push(Line::from(s(format!("{} running every check…", spinner(app.frame)), th.accent2)));
         lines.push(Line::from(sweep(w, app.frame, th.accent2)));
@@ -89,18 +110,16 @@ fn summary(f: &mut Frame, area: Rect, app: &App, st: &State, i: usize) {
         lines.push(Line::from(muted("waiting to check")));
     }
     if app.zoom {
-        let problems: Vec<Value> = rows(st, i).into_iter().filter(|r| matches!(field(r, "outcome").as_str(), "fail" | "warn")).collect();
         lines.push(Line::from(""));
-        if problems.is_empty() && h.health.data.is_some() {
+        if h.health.data.is_some() && !list.iter().any(is_problem) {
             lines.push(Line::from(s("✓ nothing to look at: every check passed or does not apply here", th.ok)));
         }
-        for r in problems {
-            let role = outcome_role(&field(&r, "outcome"));
+        for c in list.iter().filter(|c| is_problem(c)) {
             lines.push(Line::from(vec![
-                s(format!("{} ", glyph(role)), theme::role(role)),
-                sb(format!("{} ", field(&r, "service")), th.fg),
-                s(format!("{} ", field(&r, "check")), th.fg),
-                s(field(&r, "detail"), theme::role(role)),
+                s(format!("{} ", glyph(c.role)), theme::role(c.role)),
+                dim(format!("{} · ", c.group.title())),
+                sb(format!("{} ", c.name), th.fg),
+                s(c.detail.clone(), theme::role(c.role)),
             ]));
         }
     }
@@ -111,77 +130,48 @@ fn checks_panel(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
     let th = t();
     let i = app.host;
     let h = &st.hosts[i];
-    let all = rows(st, i);
-    let shown: Vec<&Value> = all.iter().filter(|r| !app.problems_only || matches!(field(r, "outcome").as_str(), "fail" | "warn")).collect();
+    let list = checks::of(st, i);
     let k = st.hosts.len();
-    let block = frame(app, k, "Checks on", vec![sb(h.dev.name.clone(), theme::host(i)), s(" ", th.fg), if app.problems_only { s("problems only ", th.warn) } else { muted(format!("{} ", all.len())) }])
+    let block = frame(app, k, "Checks on", vec![sb(h.dev.name.clone(), theme::host(i)), s(" ", th.fg), if app.problems_only { s("problems only ", th.warn) } else { muted(format!("{} ", list.len())) }])
         .title(right_title(vec![muted(" f: problems only · r: check again ")]));
     let inner = block.inner(area);
     f.render_widget(block, area);
+    // What does not apply here is only counted, until the panel is full screen.
+    let shown: Vec<&Check> = list.iter().filter(|c| if app.problems_only { is_problem(c) } else { app.zoom || c.always || c.role != Role::Muted }).collect();
     if shown.is_empty() {
-        let msg = if app.problems_only && !all.is_empty() {
-            "No problems: every check passed or does not apply here."
-        } else if h.health.pending() {
-            "Checking…"
-        } else {
-            "No checks yet."
-        };
-        empty(f, inner, msg);
+        empty(f, inner, "No problems: every check passed or does not apply here.");
         return;
     }
-    // Grouped by service, worst group first.
-    let mut groups: Vec<(String, Vec<&Value>)> = Vec::new();
-    for r in shown {
-        let svc = field(r, "service");
-        match groups.iter_mut().find(|g| g.0 == svc) {
-            Some(g) => g.1.push(r),
-            None => groups.push((svc, vec![r])),
-        }
-    }
-    let worst = |g: &Vec<&Value>| {
-        g.iter()
-            .map(|r| match field(r, "outcome").as_str() {
-                "fail" => 0,
-                "warn" => 1,
-                "pass" => 2,
-                _ => 3,
-            })
-            .min()
-            .unwrap_or(3)
-    };
-    groups.sort_by_key(|g| worst(&g.1));
     let w = inner.width as usize;
     let mut lines: Vec<Line> = Vec::new();
-    for (svc, rs) in &groups {
-        let bad = rs.iter().filter(|r| matches!(field(r, "outcome").as_str(), "fail" | "warn")).count();
-        let r0 = match worst(rs) {
-            0 => Role::Fail,
-            1 => Role::Warn,
-            2 => Role::Ok,
-            _ => Role::Muted,
-        };
+    if h.health.data.is_none() && h.health.pending() {
+        lines.push(Line::from(s(format!("{} running every check, which takes a minute or two", spinner(app.frame)), th.accent2)));
+    }
+    for group in Group::ALL {
+        let rs: Vec<&&Check> = shown.iter().filter(|c| c.group == group).collect();
+        if rs.is_empty() {
+            continue;
+        }
+        let worst = [Role::Fail, Role::Warn, Role::Ok].into_iter().find(|r| rs.iter().any(|c| c.role == *r)).unwrap_or(Role::Muted);
+        let bad = rs.iter().filter(|c| is_problem(c)).count();
         lines.push(Line::from(vec![
-            s(format!("{} ", glyph(r0)), theme::role(r0)),
-            sb(svc.clone(), th.fg),
-            muted(format!("  {} checks{}", rs.len(), if bad > 0 { format!(", {bad} to look at") } else { String::new() })),
+            s(format!("{} ", glyph(worst)), theme::role(worst)),
+            sb(group.title(), th.fg),
+            if bad > 0 { s(format!("  {bad} to look at"), theme::role(worst)) } else { muted("") },
         ]));
-        for r in rs {
-            let o = field(r, "outcome");
-            let role = outcome_role(&o);
-            let check = field(r, "check");
-            let detail = field(r, "detail");
-            let cw = (w / 3).clamp(16, 40);
+        let cw = (w / 3).clamp(16, 40);
+        for c in rs {
             lines.push(Line::from(vec![
                 s("   ", th.fg),
-                s(format!("{} ", glyph(role)), theme::role(role)),
-                s(util::pad(&check, cw), if role == Role::Muted { th.dim } else { th.fg }),
-                s(util::trunc(&detail, w.saturating_sub(cw + 6)), match role {
-                    Role::Fail => th.fail,
-                    Role::Warn => th.warn,
-                    _ => th.muted,
-                }),
+                s(format!("{} ", glyph(c.role)), theme::role(c.role)),
+                s(util::pad(&c.name, cw), if c.role == Role::Muted { th.dim } else { th.fg }),
+                s(format!(" {}", util::trunc(&c.detail, w.saturating_sub(cw + 6))), if is_problem(c) { theme::role(c.role) } else { th.muted }),
             ]));
         }
+    }
+    let hidden = list.len() - shown.len();
+    if hidden > 0 && !app.problems_only {
+        lines.push(Line::from(muted(format!("· {hidden} more do not apply here, full screen lists them"))));
     }
     // ↑/↓ scroll the list; it never scrolls past its end.
     let off = app.sel(k).min(lines.len().saturating_sub(inner.height as usize));
@@ -189,72 +179,44 @@ fn checks_panel(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
     f.render_widget(Paragraph::new(lines).scroll((off as u16, 0)), inner);
 }
 
-/// Days left in "41 days left, until 2026-12-13"; negative when EXPIRED.
-fn days_left(detail: &str) -> Option<i64> {
-    if let Some(i) = detail.find(" days left") {
-        let head = &detail[..i];
-        let n = head.rsplit(|c: char| !c.is_ascii_digit()).next()?;
-        return n.parse().ok();
-    }
-    if detail.starts_with("EXPIRED") {
-        let n: String = detail.chars().skip_while(|c| !c.is_ascii_digit()).take_while(|c| c.is_ascii_digit()).collect();
-        return n.parse::<i64>().ok().map(|d| -d);
-    }
-    None
-}
-
 fn secrets_panel(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
     let th = t();
-    // Secrets are the same file on every machine; the first machine that
-    // answered says it, and the tailscale key is each machine's own.
-    let mut items: Vec<(String, String, Option<i64>, usize)> = Vec::new();
-    for (i, _) in st.hosts.iter().enumerate() {
-        for r in rows(st, i) {
-            if field(&r, "service") != "secret" {
-                continue;
-            }
-            let check = field(&r, "check");
-            let tail = check.contains("tailscale");
-            if !tail && items.iter().any(|x| x.0 == check) {
-                continue;
-            }
-            let name = if tail { format!("{} ({})", check, st.name(i)) } else { check };
-            let detail = field(&r, "detail");
-            items.push((name, detail.clone(), days_left(&detail), i));
-        }
-    }
+    let (items, never) = checks::secrets(st);
     // Counting down first (soonest on top), then the ones nobody wrote a
     // date for, then one line for every secret that never expires.
-    let mut dated: Vec<&(String, String, Option<i64>, usize)> = items.iter().filter(|x| x.2.is_some()).collect();
-    dated.sort_by_key(|x| x.2);
-    let unknown: Vec<&(String, String, Option<i64>, usize)> = items.iter().filter(|x| x.2.is_none() && x.1.contains("unknown")).collect();
-    let never = items.iter().filter(|x| x.2.is_none() && (x.1.contains("never") || x.1.contains("disabled"))).count();
+    let mut dated: Vec<&checks::Secret> = items.iter().filter(|x| x.days.is_some()).collect();
+    dated.sort_by_key(|x| x.days);
+    let unknown: Vec<&checks::Secret> = items.iter().filter(|x| x.days.is_none() && x.detail.contains("unknown")).collect();
     let k = st.hosts.len() + 1;
     let block = frame(app, k, "Secrets", vec![muted("days until each one expires ")]);
     let inner = block.inner(area);
     f.render_widget(block, area);
-    if items.is_empty() {
+    if items.is_empty() && never == 0 {
         empty(f, inner, "No expiry dates yet — they come with the health checks.");
         return;
     }
     let w = inner.width as usize;
-    let nw = (w / 2).clamp(12, 28);
-    let bw = w.saturating_sub(nw + 10).max(4);
+    // Full screen: longer names, and how to renew what is running out.
+    let nw = if app.zoom { 34.min(w / 2) } else { (w / 2).clamp(12, 28) };
+    let bw = if app.zoom { w.saturating_sub(nw + 10).clamp(4, 40) } else { w.saturating_sub(nw + 10).max(4) };
     let mut lines: Vec<Line> = Vec::new();
-    for (name, _, days, _) in &dated {
-        let d = days.unwrap_or(0);
+    for x in &dated {
+        let d = x.days.unwrap_or(0);
         let c = if d < 14 { th.fail } else if d < 45 { th.warn } else { th.ok };
         let fr = (d as f64 / 365.0).clamp(0.0, 1.0);
-        let mut l = vec![s(util::pad(name, nw), th.fg), s(" ", th.fg)];
+        let mut l = vec![s(util::pad(&x.name, nw), th.fg), s(" ", th.fg)];
         l.extend(line_bar(fr, bw, c));
-        l.push(sb(if d < 0 { " gone".to_string() } else { format!(" {:>4}d", d) }, c));
+        l.push(sb(if d < 0 { "  gone".to_string() } else { format!(" {:>4}d", d) }, c));
+        if app.zoom {
+            l.push(s(format!("  {}", util::trunc(&x.detail, w.saturating_sub(nw + bw + 10))), if d < 45 { c } else { th.muted }));
+        }
         lines.push(Line::from(l));
     }
     if !unknown.is_empty() {
         lines.push(Line::from(""));
         lines.push(Line::from(vec![s("! ", th.warn), dim(format!("{} with no expiry written down — worth finding out:", unknown.len()))]));
-        for (name, _, _, _) in &unknown {
-            lines.push(Line::from(vec![s("  ", th.fg), s(util::trunc(name, w.saturating_sub(2)), th.warn)]));
+        for x in &unknown {
+            lines.push(Line::from(vec![s("  ", th.fg), s(util::trunc(&x.name, w.saturating_sub(2)), th.warn)]));
         }
     }
     if never > 0 {
