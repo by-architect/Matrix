@@ -10,6 +10,9 @@
 #   5. Emails look clean, with their photos, and the bot makes the room of
 #      every fetched mailbox by itself (`setupRooms`), so no `!pm` commands
 #      are needed. That is our change (etkecc/postmoogle#19), now upstream.
+#   6. Any message of an email conversation can be answered, your own replies
+#      too (postmoogle-replies.patch). The patched program is built here and
+#      mounted over the one in the image (`package`).
 #
 # Use it:      import it in a host: imports = [ …/modules/server/synapse/postmoogle.nix ];
 # Settings:    in the host file, from the vault: password, dataSecret, and the
@@ -30,6 +33,32 @@ let
     inherit (cfg) owner;
     relay = lib.optionalString (account.smtp != null) (smtpURL account.smtp);
   }) fetchAccounts;
+
+  # The commit the pinned image is built from, with our fix for replies.
+  # Keep `rev` the same as the image's.
+  patchedPostmoogle = pkgs.buildGoModule {
+    pname = "postmoogle";
+    version = "0.9.31-unstable-2026-09-30";
+    src = pkgs.fetchFromGitHub {
+      owner = "etkecc";
+      repo = "postmoogle";
+      rev = "5b9e4437dba91f1dea54a683834d7d4e2d590415";
+      hash = "sha256-Jgxat2IdNl1x/UDMbK2+tNpVLdSwAI756h0vHK8vb74=";
+    };
+    patches = [ ./postmoogle-replies.patch ];
+    vendorHash = null;   # upstream keeps its libraries in vendor/
+    subPackages = [ "cmd/postmoogle" ];
+    # As upstream builds it. The image has no C library, so it must be static.
+    env.CGO_ENABLED = 0;
+    tags = [ "timetzdata" "goolm" ];
+    ldflags = [ "-s" "-w" ];
+    checkPhase = ''
+      runHook preCheck
+      go test -tags timetzdata,goolm ./internal/bot
+      runHook postCheck
+    '';
+    meta.mainProgram = "postmoogle";
+  };
 in
 {
   imports = [ ./. ];   # Synapse itself (this folder)
@@ -60,6 +89,21 @@ in
 
         Needs a build with etkecc/postmoogle#19 (clean emails with their
         photos, `setupRooms`): upstream main from 2026-09-30 on.
+      '';
+    };
+
+    package = lib.mkOption {
+      type = lib.types.nullOr lib.types.package;
+      default = patchedPostmoogle;
+      defaultText = lib.literalMD "the image's version with postmoogle-replies.patch";
+      description = ''
+        Postmoogle program to run instead of the one in `image`.
+
+        The default fixes answers to your own replies ("cannot find parent
+        email") and to emails inside a thread ("Cannot start threads from an
+        event with a relation"). Null runs the image's own program: use that
+        for an image that has this fix. Any other program must be static,
+        since the image has no C library.
       '';
     };
 
@@ -244,7 +288,8 @@ in
         "${toString config.services.synapse.bridges.postmoogle.smtpPort}:25"
         "${toString config.services.synapse.bridges.postmoogle.submissionPort}:587"
       ];
-      volumes = [ "${cfgPath}:/data" ];
+      volumes = [ "${cfgPath}:/data" ]
+        ++ lib.optional (cfg.package != null) "${cfg.package}/bin/postmoogle:/bin/postmoogle:ro";
       # Must be numeric: the image has no /etc/passwd, so Docker cannot look
       # up its `USER app` and will not create the container ("unable to find
       # user app"). 1000 is that user; 100 is the users group.

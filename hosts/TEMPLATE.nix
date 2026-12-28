@@ -1154,6 +1154,7 @@ in
   # services.synapse.bridges.postmoogle.login = "postmoogle";  # Matrix user name the bridge logs in as
   # services.synapse.bridges.postmoogle.openFirewall = true;  # Open the SMTP ports in the firewall
   # services.synapse.bridges.postmoogle.owner = "@<admin>:<serverName>";  # Matrix user who owns the mailbox rooms the bot makes
+  # services.synapse.bridges.postmoogle.package = <the image's version with postmoogle-replies.patch>;  # Postmoogle program to run instead of the one in image
   # services.synapse.bridges.postmoogle.password = …;     # Password of the bridge's Matrix user (login)
   # services.synapse.bridges.postmoogle.relay = false;    # Send mail through the relay in relayHost, relayPort, relayUsername and…
   # services.synapse.bridges.postmoogle.relayFrom = null;  # A mail account's smtp block to send all mail through

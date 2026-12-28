@@ -777,6 +777,14 @@ Healthy disks stay quiet. If usage stays high, the room repeats the alert every 
 
 Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
 
+#### Email replies
+
+In a mailbox room you can reply to any message of an email conversation. That includes your own earlier replies and the bot's "Email has been sent" notices. The confirmation appears in the thread of the conversation's first message. [Postmoogle](modules/server/synapse/postmoogle.nix) runs with a [patch](modules/server/synapse/postmoogle-replies.patch) for this. Once an upstream image includes the fix, set that image and turn the patch off.
+
+```nix
+services.synapse.bridges.postmoogle.package = null;
+```
+
 #### Security
 
 On startup the [bridge](modules/server/synapse/security_news.py) creates the private **Security** room once and invites the same owners as **Matrix**. It checks for general security news every ten minutes. Each message has a short description and a link to the advisory. The feed runs independently of host scans and sends no package lists to the news sites.
