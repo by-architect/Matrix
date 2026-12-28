@@ -756,8 +756,8 @@ let
             items = [
               { action = "check-all"; desc = "Every check below except check-modules"; }
               { action = "check-services"; desc = "Each matrix service on this host, exercised for real"; }
-              { action = "check-system"; desc = "Failed units, recent builds (generations), how recent boots ended, free space on every disk"; }
-              { action = "check-version"; desc = "What is pinned here, and what has gone stale"; }
+              { action = "check-system"; desc = "How the last build ended, failed units, recent generations, how recent boots ended, free space on every disk"; }
+              { action = "check-version"; desc = "Whether this NixOS release is still supported, what is pinned here, and what has gone stale"; }
               { action = "check-secrets"; desc = "Days left on every secret that records an expiry, Tailscale's included"; }
               { action = "check-path-permissions"; desc = "Declared owners vs what is on disk, and container bind mounts"; }
               { action = "check-android"; desc = "Each phone over the tailnet: connection, Nixup and its units, network, battery, storage, apps, settings"; }

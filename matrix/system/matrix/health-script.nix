@@ -30,6 +30,9 @@
   # monitor` reads this from every machine for its Health tab.
   HEALTH_JSON=0
   HEALTH_ROWS=()
+  # Where each NixOS release stands, once check-version has asked: the
+  # monitor judges the machines not rebuilt yet by it too.
+  HEALTH_RELEASES=null
 
   # Four outcomes:
   #
@@ -107,6 +110,56 @@
   # asks GitHub and the registries what the newest version actually is.
   # ---------------------------------------------------------------------------
   #
+  # First the NixOS release itself. NixOS publishes where each one stands:
+  # stable, deprecated (a newer one is out, and this one gets its last fixes),
+  # unmaintained, beta or rolling. A deprecated release fails, and one with a
+  # newer stable release is a warning. The answer is kept for six hours, and a
+  # machine that is offline goes by the last one it got.
+  NIXOS_STATUS_URL="https://prometheus.nixos.org/api/v1/query?query=channel_revision"
+
+  # {"26.05":"deprecated","26.11":"stable","unstable":"rolling"}, or nothing.
+  health_nixos_releases() {
+    local file="''${XDG_CACHE_HOME:-$HOME/.cache}/matrix/nixos-releases.json" age=999999 new
+    if [ -s "$file" ]; then
+      age=$(( $(date +%s) - $(stat -c %Y "$file" 2>/dev/null || echo 0) ))
+    fi
+    if [ "$age" -ge 21600 ]; then
+      new="$(curl -fsS --max-time 10 "$NIXOS_STATUS_URL" 2>/dev/null | jq -c '
+        [.data.result[].metric | select(.variant == "primary") | { key: (.channel | ltrimstr("nixos-")), value: .status }]
+        | if length == 0 then empty else from_entries end' 2>/dev/null || true)"
+      if [ -n "$new" ]; then
+        { mkdir -p "''${file%/*}" && printf '%s\n' "$new" > "$file"; } 2>/dev/null || true
+        printf '%s' "$new"
+        return 0
+      fi
+    fi
+    cat "$file" 2>/dev/null || true
+  }
+
+  health_nixos_release() {
+    local mine releases status newest
+    mine="$(cut -d. -f1,2 "''${MATRIX_NIXOS_VERSION_OVERRIDE:-/run/current-system/nixos-version}" 2>/dev/null || true)"
+    [ -n "$mine" ] || return 0
+    releases="$(health_nixos_releases)"
+    if ! jq -e 'type == "object"' <<< "$releases" >/dev/null 2>&1; then
+      health_row skip system "NixOS release" "$mine: NixOS did not say where its releases stand"
+      return 0
+    fi
+    HEALTH_RELEASES="$releases"
+    status="$(jq -r --arg v "$mine" '.[$v] // ""' <<< "$releases")"
+    newest="$(jq -r '[to_entries[] | select(.value == "stable") | .key] | max // ""' <<< "$releases")"
+    case "$status" in
+      deprecated | unmaintained)
+        health_row fail system "NixOS release" "$mine is $status''${newest:+, $newest is out}" ;;
+      *)
+        if [[ "$newest" > "$mine" ]]; then
+          health_row warn system "NixOS release" "$newest is out, this is $mine"
+        else
+          health_row pass system "NixOS release" "$mine, nothing newer is out"
+        fi ;;
+    esac
+  }
+
   # Only the flake's own inputs are listed (default.nix reads them from the
   # root of flake.lock). The inputs of inputs — flake-compat, a second nixpkgs
   # — are pinned by whoever wrote those flakes, move when `nix flake update`
@@ -117,6 +170,7 @@
     local name kind source ref rev modified age now
 
     now="$(date +%s)"
+    health_nixos_release
 
     # One jq call for the whole list. 0x1f between fields, not a tab: a tab is
     # whitespace to `read`, so an empty ref would collapse and shift the rest.
@@ -635,8 +689,10 @@
         | jq -s -c --arg host "$CURRENT_HOST" --arg checks "''${asked[*]}" \
             --argjson pass "$HEALTH_PASS" --argjson fail "$HEALTH_FAIL" \
             --argjson warn "$HEALTH_WARN" --argjson skip "$HEALTH_SKIP" \
+            --argjson releases "$HEALTH_RELEASES" \
             '{host: $host, checks: ($checks | split(" ")), rows: .,
-              summary: {pass: $pass, fail: $fail, warn: $warn, skip: $skip}}'
+              summary: {pass: $pass, fail: $fail, warn: $warn, skip: $skip}}
+             + (if $releases == null then {} else { releases: $releases } end)'
       [ "$HEALTH_FAIL" -gt 0 ] && return 1
       return 0
     fi
@@ -1078,6 +1134,7 @@
   # builds it can boot, and how its recent boots ended.
   # ---------------------------------------------------------------------------
   health_system() {
+    health_system_last_build
     health_system_units
     health_system_generations
     health_system_boots
@@ -1106,6 +1163,42 @@
     done < <(jq -r '.[]? | [.mount, .state, .summary] | @tsv' <<< "$disks" 2>/dev/null || true)
     [ "$count" -gt 0 ] || health_row fail system "disk space" "storage-watch status found no disk"
     return 0
+  }
+
+  # How the last `matrix build` or `matrix update` of this machine ended, as a
+  # phone says it of Nixup's. The build worker names its logs by their start,
+  # puts the machine in the first line (a phone is built from here too) and
+  # writes the exit status next to each log.
+  health_system_last_build() {
+    local log first="" last="" action="" at when
+    for log in "$HOME/.local/state/matrix/builds"/build-*.log; do
+      [ -r "$log" ] || continue
+      IFS= read -r first < "$log" || true
+      case "$first" in
+        "matrix "*" $CURRENT_HOST started at "*)
+          last="$log"
+          action="''${first#matrix }"
+          action="''${action%% *}" ;;
+      esac
+    done
+    if [ -z "$last" ]; then
+      health_row skip system "last build" "no build log on this machine"
+      return 0
+    fi
+    at="$(stat -c %Y "$last" 2>/dev/null || echo 0)"
+    when="$(relative_time "@$at")"
+    case "$(cat "$last.status" 2>/dev/null || true)" in
+      0) health_row pass system "last build" "finished $when" ;;
+      130) health_row warn system "last build" "stopped by hand $when" ;;
+      "")
+        # No status yet: it runs, unless its log has been quiet for an hour.
+        if [ $(( $(date +%s) - at )) -lt 3600 ]; then
+          health_row skip system "last build" "running now"
+        else
+          health_row warn system "last build" "never finished, its log ends $when"
+        fi ;;
+      *) health_row fail system "last build" "failed $when, see matrix $action --log" ;;
+    esac
   }
 
   # Every failed unit, system and user — each one is something that stopped
