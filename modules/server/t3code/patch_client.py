@@ -7,13 +7,16 @@ import sys
 
 
 def patch(source, picker):
-    # Identify useAtomCommand(connectPairing, ...) via HostedPairingRouteSurface,
-    # then use the instance in DesktopWebLinkCoordinator (mounted on authenticated
+    # Identify useAtomCommand(connectPairing, ...) by HostedPairingRouteSurface's
+    # call with a host and code. Its visible text is translated and can move.
+    # Then use the instance in DesktopWebLinkCoordinator (mounted on authenticated
     # web pages). Never read or modify T3's local credential or registry storage.
-    pair = re.search(r'let \w+=([\w$]+\([\w$]+,)\w+\),\[\w+\]=.{1,200}?Connecting to this backend\.', source)
+    pair = re.search(r'let (?P<run>[\w$]+)=(?P<hook>[\w$]+\([\w$]+,)[\w$]+\),\[[\w$]+\]='
+                     r'(?:(?!\bfunction\b).){1,3000}?await (?P=run)\(\{host:[\w$]+\.host,pairingCode:',
+                     source, re.S)
     if not pair:
         raise ValueError("T3 hosted pairing command changed")
-    hook = re.compile(re.escape(pair[1]) + r'\w+\)(?=,[^{}]{1,500}window\.desktopBridge\?\.webLinks)')
+    hook = re.compile(re.escape(pair["hook"]) + r'[\w$]+\)(?=,[^{}]{1,500}window\.desktopBridge\?\.webLinks)')
     result, count = hook.subn(lambda m: "matrixProjectPicker(" + m[0] + ")", source)
     if count != 1:
         raise ValueError(f"Expected one T3 web coordinator, found {count}")
