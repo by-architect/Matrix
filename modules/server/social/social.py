@@ -1,8 +1,14 @@
-"""Write Nextcloud tasks as mail and project changes arrive.
+"""List what still needs my answer in Nextcloud Tasks.
 
-The private accounts file has nextcloud (base_url, user, password), matrix (url,
-me, bot, mailboxes mapping aliases to addresses), github (token, owners)
-and gitlab (host, token). The Matrix session is a separate JSON credential.
+A message from someone else opens a task. My reply completes it, and a new
+message opens it again. Failed builds and messages without a visible reply
+wait to be checked by hand. Everything here follows fixed rules, without AI.
+
+The private accounts file has nextcloud (base_url, user, password), github
+(token, owners), gitlab (host, token) and mailboxes, which maps aliases to an
+address, host, port, ssl and password. A mailbox with only an address is mine
+but not followed. Optional are buymeacoffee (token) and matrix (url, me, bot),
+which needs a separate JSON credential with the Matrix session.
 """
 
 import asyncio
@@ -19,12 +25,19 @@ import uuid
 
 import aiohttp
 
+import chat
+import coffee
 import mail
 import projects
 from nextcloud_api import (Nextcloud, main_component, new_calendar, new_todo, now_utc,
                            parse_ics, serialize, touch, utc_stamp, xml_safe)
 
 log = logging.getLogger("social")
+
+
+def identifier(key):
+    # A task read back from the list already has its identifier.
+    return str(key if isinstance(key, uuid.UUID) else uuid.uuid5(uuid.NAMESPACE_URL, "matrix-social/" + key))
 
 
 class State:
@@ -41,12 +54,15 @@ class State:
                 uid TEXT PRIMARY KEY, stamp INTEGER, position INTEGER,
                 done INTEGER, title TEXT, url TEXT
             );
+            CREATE TABLE IF NOT EXISTS mail_ids (id TEXT PRIMARY KEY, thread TEXT NOT NULL);
+            -- Mail once came through Matrix rooms. The mailbox reports it now.
+            UPDATE threads SET done=NULL, title=NULL, url=NULL WHERE url LIKE 'https://matrix.to/%';
         """)
         if self.cursor("start") is None:
             self.save("start", int(time.time()))
         self.start = int(self.cursor("start"))
-        # An old installation can have a stale Matrix cursor and no build
-        # cursors. Start those feeds here, then catch up on later restarts.
+        # Sources added after the first installation start here, then catch
+        # up on later restarts.
         if self.cursor("live_start_ms") is None:
             self.save("live_start_ms", int(time.time() * 1000))
         self.live_start_ms = int(self.cursor("live_start_ms"))
@@ -59,10 +75,29 @@ class State:
         with self.db:
             self.db.execute("INSERT OR REPLACE INTO cursors VALUES (?, ?)", (source, value))
 
+    def conversation(self, ids):
+        """The conversation these Message-IDs belong to, oldest first."""
+        ids = [identifier("mail/" + ident) for ident in ids]
+        known = dict(self.db.execute(
+            f"SELECT id, thread FROM mail_ids WHERE id IN ({','.join('?' * len(ids))})", ids).fetchall())
+        thread = next((known[ident] for ident in ids if ident in known), ids[0])
+        with self.db:
+            self.db.executemany("INSERT OR IGNORE INTO mail_ids VALUES (?, ?)", [(ident, thread) for ident in ids])
+        return thread
+
+    def answered(self, stamp, *headers):
+        """A reply sent from Matrix, by the headers of the mail."""
+        ids = mail.message_ids(*headers)
+        if ids:
+            self.record("mail/" + self.conversation(ids), stamp, 1, True, None, None)
+
+    def known(self, key):
+        return self.db.execute("SELECT 1 FROM threads WHERE uid=?", (identifier(key),)).fetchone() is not None
+
     def record(self, key, stamp, position, done, title, url):
         # A repeat poll, delayed response or replay after a crash must never
         # reopen a task that a later reply (or a manual edit) already settled.
-        uid = str(uuid.uuid5(uuid.NAMESPACE_URL, "matrix-social/" + key))
+        uid = identifier(key)
         # Preserve the incoming message if the answer is in this same
         # batch. A reply alone must never create a task.
         if done:
@@ -91,37 +126,63 @@ class State:
             """, dict(change))
 
 
-async def destination(cloud, name):
-    calendars = await cloud.calendars()
-    found = [c for c in calendars if c["name"].casefold() == name.casefold()
-             and "VTODO" in c["components"]]
+def plain(name):
+    """"Response List" and "response" name the same list."""
+    return re.sub(r"\s+list$", "", " ".join(name.casefold().split()))
+
+
+async def destination(cloud, name, state):
+    # Remember the list itself, so renaming it in Nextcloud changes nothing.
+    key = "list/" + plain(name)
+    lists = [c for c in await cloud.calendars() if "VTODO" in c["components"]]
+    found = ([c for c in lists if c["href"] == state.cursor(key)]
+             or [c for c in lists if c["name"].casefold() == name.casefold()]
+             or [c for c in lists if plain(c["name"]) == plain(name)])
     if found:
         if len(found) != 1 or not found[0]["writable"]:
             raise ValueError("Ambiguous or read-only task list")
-        return found[0]["href"]
-    slug = re.sub("[^a-z0-9]+", "-", name.casefold()).strip("-") or "social"
-    if any(c["href"].rstrip("/").endswith("/" + slug) for c in calendars):
-        slug += "-tasks"
-    return (await cloud.make_calendar(name, ("VTODO",), slug=slug))["href"]
+        href = found[0]["href"]
+    else:
+        slug = re.sub("[^a-z0-9]+", "-", name.casefold()).strip("-") or "response"
+        if any(c["href"].rstrip("/").endswith("/" + slug) for c in await cloud.calendars()):
+            slug += "-tasks"
+        href = (await cloud.make_calendar(name, ("VTODO",), slug=slug))["href"]
+    if state.cursor(key) != href:
+        state.save(key, href)
+    return href
 
 
-async def apply(cloud, folder, change, live_start_ms):
+async def open_tasks(cloud, name, state):
+    """The unchecked tasks in the list, as (identifier, link)."""
+    folder = state.cursor("list/" + plain(name))
+    if not folder:
+        return []  # write_tasks() is still making the list.
+    found = []
+    for item in await cloud.calendar_query(folder, "VTODO", open_only=True):
+        todo = main_component(parse_ics(item["ics"]), "VTODO")
+        try:
+            uid = uuid.UUID(todo.value("UID"))
+        except (AttributeError, TypeError, ValueError):
+            continue  # Somebody else's task.
+        if todo.value("STATUS") != "COMPLETED":
+            found.append((uid, todo.value("URL") or ""))
+    return found
+
+
+async def apply(cloud, folder, change):
     uid = change["uid"]
     href = folder.rstrip("/") + "/" + uid + ".ics"
     obj = await cloud.calendar_object(folder, href)
     if obj is None:
         if change["title"] is None:
             return
-        # An undelivered mail task can also be in the old timer's outbox.
-        # Keep updates to existing tasks, but don't create a historical one.
-        if change["stamp"] < live_start_ms and change["url"].startswith("https://matrix.to/#/"):
-            return
         todo = new_todo(uid)
         calendar = new_calendar(todo)
         title = " ".join(xml_safe(change["title"]).split())[:350]
         todo.set_text("SUMMARY", title)
-        todo.set_text("DESCRIPTION", change["url"])
-        todo.set("URL", change["url"])
+        if change["url"]:
+            todo.set_text("DESCRIPTION", change["url"])
+            todo.set("URL", change["url"])
     else:
         calendar = parse_ics(obj["ics"])
         todo = main_component(calendar, "VTODO")
@@ -142,19 +203,22 @@ async def apply(cloud, folder, change, live_start_ms):
     await cloud.put_object(href, serialize(calendar), create=obj is None, etag=obj and obj["etag"])
 
 
-def warning(source, error):
+def reason(error):
     # HTTP errors can contain a token, a private URL or a message body.
     status = getattr(error, "status", None)
-    reason = f"HTTP {status}" if isinstance(status, int) else type(error).__name__
-    log.warning("%s failed (%s), will retry", source, reason)
+    return f"HTTP {status}" if isinstance(status, int) else type(error).__name__
+
+
+def warning(source, error):
+    log.warning("%s failed (%s), will retry", source, reason(error))
 
 
 async def flush(cloud, name, state):
-    folder = await destination(cloud, name)
+    folder = await destination(cloud, name, state)
     failed = 0
     for change in state.pending():
         try:
-            await apply(cloud, folder, change, state.live_start_ms)
+            await apply(cloud, folder, change)
         except Exception as error:
             failed += 1
             warning("Task update", error)
@@ -185,54 +249,113 @@ async def write_tasks(cloud, name, state):
 
 
 class Reader:
-    """Read only from the configured origin. Never follow a link with a token."""
+    """Read only from the configured origin. Never follow a link elsewhere with a token."""
 
     def __init__(self, session, base, headers):
-        self.session, self.base, self.headers = session, base.rstrip("/"), headers
+        self.session, self.base = session, base.rstrip("/")
+        self.headers = {"Accept": "application/json", "User-Agent": "matrix-social", **headers}
+        self.kept = {}
+
+    async def request(self, path, params, etag=None):
+        url = self.base + path
+        headers = dict(self.headers, **{"If-None-Match": etag} if etag else {})
+        for _ in range(3):
+            async with self.session.get(url, params=params, headers=headers,
+                                        timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as response:
+                status = response.status
+                if status == 200:
+                    return await response.json(), response.headers.get("ETag")
+                if status == 304 and etag:
+                    return None, etag
+                # A renamed repository moves within the same site.
+                moved = response.headers.get("Location", "")
+                if status in (301, 302, 307, 308) and moved.startswith(self.base + "/"):
+                    url, params = moved, None
+                    continue
+                if status == 403 and "rate limit" in (await response.text()).casefold():
+                    status = 429
+                break
+        raise aiohttp.ClientResponseError(response.request_info, (), status=status, headers=response.headers)
 
     async def get(self, path, **params):
-        async with self.session.get(self.base + path, params=params, headers=self.headers,
-                                    timeout=aiohttp.ClientTimeout(total=60), allow_redirects=False) as response:
-            if response.status != 200:
-                raise aiohttp.ClientResponseError(response.request_info, (), status=response.status,
-                                                  headers=response.headers)
-            return await response.json()
+        return (await self.request(path, params))[0]
+
+    async def cached(self, path, keep, **params):
+        """What keep() picks from the answer, and whether it changed since the last call."""
+        key = (path, *sorted(params.items()))
+        etag, before = self.kept.get(key, (None, None))
+        data, new_etag = await self.request(path, params, etag)
+        if data is None:
+            return before, False
+        value = keep(data)
+        changed = key not in self.kept or bool(new_etag) or value != before
+        self.kept[key] = new_etag, value
+        return value, changed
+
+    def forget(self, path):
+        self.kept.pop((path,), None)
 
 
-async def read_mail(session, credentials, state, matrix, mailboxes):
+class Trouble:
+    """Log a problem once, not on every check until it is solved."""
+
+    def __init__(self, source):
+        self.source, self.last = source, None
+
+    def failed(self, error):
+        if reason(error) != self.last:
+            self.last = reason(error)
+            warning(self.source, error)
+
+    def worked(self):
+        if self.last:
+            self.last = None
+            log.info("%s works again", self.source)
+
+
+async def every(seconds, source, check, wake):
+    """Check at once, then again after each interval or as soon as someone asks."""
+    trouble = Trouble(source)
+    while True:
+        wake.clear()
+        try:
+            await check()
+        except Exception as error:
+            trouble.failed(error)
+            # Asking sooner would only make the site's limit last longer.
+            await asyncio.sleep(projects.retry_after(error))
+        else:
+            trouble.worked()
+        try:
+            await asyncio.wait_for(wake.wait(), seconds)
+        except TimeoutError:
+            pass
+
+
+async def reconnect(source, follow):
+    """Keep a live connection open."""
+    trouble = Trouble(source)
+    delay = 5
     while True:
         try:
-            token = json.loads((credentials / "session").read_text())["token"]
-            chat = Reader(session, matrix["url"] + "/_matrix/client/v3", {"Authorization": "Bearer " + token})
-            await mail.watch(chat, state, matrix, mailboxes)
+            async for _ in follow():
+                trouble.worked()
+                delay = 5
         except Exception as error:
-            warning("Mail", error)
-            await asyncio.sleep(5)
+            trouble.failed(error)
+        # Mail providers lock accounts that log in too often.
+        await asyncio.sleep(delay)
+        delay = min(600, 2 * delay)
 
 
-async def watch_projects(site, queue, discover):
-    # The authenticated listings decide what we can follow. A check hint
-    # can select an existing project but never supply a request URL.
-    checks = {}
-    checked = set()
-    queue.put_nowait(None)
-    while True:
-        project = await queue.get()
-        try:
-            if project is None:
-                checks.clear()
-                await discover(checks, checked)
-            elif project in checks:
-                await checks[project]()
-                checked.add(project)
-        except Exception as error:
-            warning(site, error)
-        finally:
-            if project is None:
-                checked.clear()
+async def matrix_replies(session, credentials, state, matrix):
+    token = json.loads((credentials / "session").read_text())["token"]
+    api = Reader(session, matrix["url"] + "/_matrix/client/v3", {"Authorization": "Bearer " + token})
+    async for _ in chat.watch(api, state, matrix, state.answered):
+        yield
 
 
-async def listen(sock, state, queues, gitlab_host):
+async def listen(sock, state, wakes):
     sock.setblocking(False)
     loop = asyncio.get_running_loop()
     while True:
@@ -241,36 +364,55 @@ async def listen(sock, state, queues, gitlab_host):
             event = json.loads(data)
             site = event["site"]
             if site == "all":
-                for queue in queues.values():
-                    queue.put_nowait(None)
-                continue
-            name = event["project"]
-            host = event["host"]
-            if site == "gitlab" and "pipeline" in event:
-                projects.failed_pipeline(state, host, name, int(event["pipeline"]), event["ref"], event["url"])
+                for wake in wakes:
+                    wake.set()
+            elif site == "gitlab" and "pipeline" in event:
+                projects.failed_pipeline(state, event["host"], event["project"], int(event["pipeline"]),
+                                         event["ref"], event["url"])
             elif site == "github" and "run" in event:
-                projects.failed_run(state, name, int(event["run"]))
-            elif site == "github" or (site == "gitlab" and host == gitlab_host):
-                queues[site].put_nowait(name.casefold())
+                projects.failed_run(state, event["project"], int(event["run"]))
+            # The watcher also says when it looked at a project. The checks
+            # here cover those, so that needs nothing more.
         except (KeyError, ValueError, TypeError, AttributeError):
             log.warning("Ignored invalid project notification")
 
 
-async def run(session, accounts, credentials, state, name, mailboxes, sock):
+async def run(session, accounts, credentials, state, settings, sock):
+    name, seconds = settings["listName"], settings["interval"]
     cloud = Nextcloud(session, **accounts["nextcloud"])
     github, gitlab = accounts["github"], accounts["gitlab"]
+    host = gitlab["host"]
     gh = Reader(session, "https://api.github.com", {"Authorization": "Bearer " + github["token"]})
-    gl = Reader(session, "https://" + gitlab["host"] + "/api/v4", {"PRIVATE-TOKEN": gitlab["token"]})
-    queues = {"github": asyncio.Queue(), "gitlab": asyncio.Queue()}
+    gl = Reader(session, f"https://{host}/api/v4", {"PRIVATE-TOKEN": gitlab["token"]})
+    tasks = partial(open_tasks, cloud, name, state)
+    checks = {
+        "GitHub": partial(projects.github, gh, state, tasks),
+        "GitHub builds": partial(projects.github_builds, gh, state, github["owners"]),
+        "GitLab": partial(projects.gitlab, gl, state, host, tasks),
+        "GitLab builds": partial(projects.gitlab_builds, gl, state, host),
+    }
+    if accounts.get("buymeacoffee"):
+        bmc = Reader(session, "https://developers.buymeacoffee.com/api/v1",
+                     {"Authorization": "Bearer " + accounts["buymeacoffee"]["token"]})
+        checks["Buy Me a Coffee"] = partial(coffee.check, bmc, state)
+    else:
+        log.info("Buy Me a Coffee is off, because the accounts file has no token for it")
+    wakes = [asyncio.Event() for _ in checks]
+    mailboxes = accounts["mailboxes"]
+    mine = {account["address"].casefold() for account in mailboxes.values()}
+    following = mail.selected(mailboxes, settings["mailboxes"])
+    log.info("Following %d mailbox(es)", len(following))
     async with asyncio.TaskGroup() as group:
         group.create_task(write_tasks(cloud, name, state))
-        group.create_task(listen(sock, state, queues, gitlab["host"]))
-        group.create_task(watch_projects("GitHub", queues["github"],
-                                         partial(projects.github, gh, state, github["owners"])))
-        group.create_task(watch_projects("GitLab", queues["gitlab"],
-                                         partial(projects.gitlab, gl, state, gitlab["host"])))
-        if mailboxes:
-            group.create_task(read_mail(session, credentials, state, accounts["matrix"], mailboxes))
+        group.create_task(listen(sock, state, wakes))
+        for (source, check), wake in zip(checks.items(), wakes):
+            group.create_task(every(seconds, source, check, wake))
+        for number, account in enumerate(following.values(), 1):
+            group.create_task(reconnect(f"Mailbox {number}", partial(
+                mail.watch, state, account, mine, settings["skipAutomaticMail"], seconds)))
+        if following and accounts.get("matrix") and (credentials / "session").exists():
+            group.create_task(reconnect("Matrix replies", partial(
+                matrix_replies, session, credentials, state, accounts["matrix"])))
 
 
 async def main():
@@ -282,8 +424,8 @@ async def main():
     try:
         with socket.socket(fileno=3) as sock:
             async with aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar()) as session:
-                await run(session, accounts, credentials, State(db), os.environ["SOCIAL_LIST"],
-                          json.loads(os.environ["SOCIAL_MAILBOXES"]), sock)
+                await run(session, accounts, credentials, State(db),
+                          json.loads(os.environ["SOCIAL_SETTINGS"]), sock)
     finally:
         db.close()
 

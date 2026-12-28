@@ -7,9 +7,12 @@ import os
 from pathlib import Path
 import socket
 import sqlite3
+import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -26,38 +29,151 @@ except ImportError:
     aiohttp.ClientError = ConnectionError
 with patch.dict(sys.modules, aiohttp=aiohttp):
     import nextcloud_api as dav
-    import social
+    import chat
+    import coffee
     import mail
     import projects
+    import social
 
 
+HTTP_ERROR = aiohttp.ClientResponseError
 NOW = 1800000000
 ME = {"id": 1, "login": "Owner"}
 OTHER = {"id": 2, "login": "Owner-2"}
 BOX = "work@example.invalid"
 ROOM = "!mail:test"
-MATRIX = dict(me="@owner:test", bot="@postmoogle:test", url="https://matrix.invalid",
-              mailboxes={"desk": BOX, "other": "other@example.invalid"})
+MATRIX = dict(me="@owner:test", bot="@postmoogle:test", url="https://matrix.invalid")
+ACCOUNT = dict(address=BOX, host="127.0.0.1", port=1, ssl=False, password="unused")
 
 
-def message(event, when, *, author="reader@example.invalid", root=None, notice=False):
-    content = {
-        "msgtype": "m.notice" if notice else "m.text",
-        "body": "Email has been sent to reader@example.invalid" if notice else "private body",
-        mail.FIELD + "from": author, mail.FIELD + "subject": "A, B\nC",
-        mail.FIELD + "messageID": "<$sent@example.invalid>" if notice else "<in@example.invalid>",
-    }
-    if root:
-        content["m.relates_to"] = {"rel_type": "m.thread", "event_id": root}
-    return dict(type="m.room.message", sender=MATRIX["bot"], event_id=event,
-                origin_server_ts=(NOW + when) * 1000, content=content)
+def notice(event, when, sent, answers):
+    """What Postmoogle posts after sending my Matrix reply."""
+    return dict(type="m.room.message", sender=MATRIX["bot"], event_id=event, origin_server_ts=(NOW + when) * 1000, content={
+        "msgtype": "m.notice", "body": "Email has been sent to reader@example.invalid",
+        "m.relates_to": {"rel_type": "m.thread", "event_id": "$first"},
+        chat.FIELD + "messageID": f"<{sent}@example.invalid>", chat.FIELD + "inReplyTo": answers,
+        chat.FIELD + "references": f" {answers} <{sent}@example.invalid>"})
+
+
+def headers(ident, *references, author="Reader <reader@example.invalid>", subject="Question", **extra):
+    lines = [f"From: {author}", f"Subject: {subject}", f"Message-ID: <{ident}@test>"]
+    if references:
+        lines += [f"In-Reply-To: <{references[-1]}@test>",
+                  "References: " + "\r\n ".join(f"<{ref}@test>" for ref in references)]
+    lines += [f"{name.replace('_', '-')}: {value}" for name, value in extra.items()]
+    return ("\r\n".join(lines) + "\r\n\r\n").encode()
+
+
+class MailServer:
+    """Enough IMAP for the real imaplib, including IDLE."""
+
+    def __init__(self, sent='(\\HasNoChildren \\Sent) "/" "[Gmail]/G&APY-nderilen"'):
+        self.folders = {"INBOX": [], "Sent": []}
+        self.validity, self.sent, self.idle = 7, sent, True
+        self.commands, self.idling, self.refuse = [], threading.Event(), False
+        self.connection = None
+        self.listener = socket.create_server(("127.0.0.1", 0))
+        self.port = self.listener.getsockname()[1]
+        threading.Thread(target=self.serve, daemon=True).start()
+
+    def add(self, folder, when, raw):
+        self.folders[folder].append((when, raw))
+        if folder == "INBOX" and self.idling.is_set():
+            self.say(f"* {len(self.folders[folder])} EXISTS")
+
+    def say(self, line):
+        self.connection.sendall(line.encode() + b"\r\n")
+
+    def serve(self):
+        with suppress(OSError):
+            while True:
+                self.connection, _ = self.listener.accept()
+                with self.connection, self.connection.makefile("rb") as lines, suppress(OSError):
+                    self.talk(lines)
+
+    def talk(self, lines):
+        self.say("* OK ready")
+        folder = "INBOX"
+        for line in lines:
+            line = line.decode().strip()
+            if line == "DONE":
+                self.idling.clear()
+                self.say(f"{tag} OK done")
+                continue
+            tag, command, *rest = line.split(" ", 2)
+            rest = rest[0] if rest else ""
+            self.commands.append(f"{command} {rest}".strip())
+            if command == "CAPABILITY":
+                self.say("* CAPABILITY IMAP4rev1" + (" IDLE" if self.idle else ""))
+            elif command == "LOGIN" and self.refuse:
+                self.say(f"{tag} NO private details")
+                continue
+            elif command == "LIST":
+                self.say('* LIST (\\HasNoChildren) "/" "INBOX"')
+                if self.sent:
+                    self.say("* LIST " + self.sent)
+            elif command == "EXAMINE":
+                folder = "INBOX" if "INBOX" in rest else "Sent"
+                self.say(f"* {len(self.folders[folder])} EXISTS")
+                tag += " OK [READ-ONLY]"
+            elif command == "STATUS":
+                self.say(f"* STATUS {rest.rsplit(' (', 1)[0]} (UIDVALIDITY {self.validity})")
+            elif command == "IDLE":
+                self.say("+ idling")
+                self.idling.set()
+                continue
+            elif command == "UID" and rest.startswith("SEARCH"):
+                total = len(self.folders[folder])
+                match = re.search(r"UID (\d+):", rest)
+                # A server answers "n:*" with the newest message at least.
+                first = min(int(match[1]), total) if match else 1
+                self.say("* SEARCH " + " ".join(map(str, range(max(1, first), total + 1))))
+            elif command == "UID":
+                for uid in map(int, rest.split()[1].split(",")):
+                    when, raw = self.folders[folder][uid - 1]
+                    stamp = time.strftime("%d-%b-%Y %H:%M:%S +0000", time.gmtime(NOW + when))
+                    self.connection.sendall(
+                        f'* {uid} FETCH (UID {uid} INTERNALDATE "{stamp}" BODY[HEADER] {{{len(raw)}}}\r\n'.encode()
+                        + raw + b")\r\n")
+            self.say(f"{tag} done" if " OK" in tag else f"{tag} OK done")
+
+
+class Site:
+    """Answers for a projects.py reader, by path."""
+
+    def __init__(self, data):
+        self.data, self.calls, self.kept = data, [], {}
+
+    async def get(self, path, **params):
+        self.calls.append((path, params))
+        answer = self.data[path]
+        answer = answer(**params) if callable(answer) else answer
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def cached(self, path, keep, **params):
+        value = keep(await self.get(path, **params))
+        changed = self.kept.get(path) != json.dumps(value)
+        self.kept[path] = json.dumps(value)
+        return value, changed
+
+    def forget(self, path):
+        self.kept.pop(path, None)
+
+
+def refused(status, **headers):
+    error = HTTP_ERROR.__new__(HTTP_ERROR)
+    error.status, error.headers = status, headers
+    return error
 
 
 class Cloud:
     """Answer the Nextcloud client's actual list, multiget and conditional writes."""
 
     def __init__(self):
-        self.folder = "/remote.php/dav/calendars/owner/social/"
+        self.folder = "/remote.php/dav/calendars/owner/response/"
+        self.name = "Response"
         self.made = 0
         self.items = {}
         self.writes = asyncio.Queue()
@@ -69,7 +185,7 @@ class Cloud:
         if method == "MKCALENDAR":
             self.made += 1
             xml = ET.fromstring(body)
-            assert xml.findtext(".//{DAV:}displayname") == "social"
+            assert xml.findtext(".//{DAV:}displayname") == "response"
             assert [c.get("name") for c in xml.iter("{%s}comp" % dav.CALDAV)] == ["VTODO"]
             assert href.endswith(self.folder)
             return 201, {}, ""
@@ -87,9 +203,16 @@ class Cloud:
             self.writes.put_nowait(body)
             return 201, {}, ""
         entry = ""
+        if method == "REPORT" and "calendar-query" in body:
+            assert href == self.folder and 'name="COMPLETED"' in body
+            return 207, {}, f"<d:multistatus {dav.NS_DECL}>" + "".join(
+                f"<d:response><d:href>{item}</d:href><d:propstat><d:prop><d:getetag>{etag}</d:getetag>"
+                f"<cal:calendar-data>{escape(ics)}</cal:calendar-data></d:prop>"
+                "<d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+                for item, (etag, ics) in self.items.items() if "COMPLETED:" not in ics) + "</d:multistatus>"
         if method == "PROPFIND" and self.made:
             href = self.folder
-            entry = ('<d:resourcetype><cal:calendar/></d:resourcetype><d:displayname>Social</d:displayname>'
+            entry = (f'<d:resourcetype><cal:calendar/></d:resourcetype><d:displayname>{self.name}</d:displayname>'
                      '<cal:supported-calendar-component-set><cal:comp name="VTODO"/>'
                      '</cal:supported-calendar-component-set>')
         elif method == "REPORT":
@@ -105,9 +228,15 @@ class Cloud:
             f'<d:prop>{entry}</d:prop><d:status>HTTP/1.1 200 OK</d:status>'
             '</d:propstat></d:response></d:multistatus>')
 
+    def todos(self):
+        return [dav.main_component(dav.parse_ics(ics), "VTODO") for _, ics in self.items.values()]
+
     def todo(self):
-        (_, ics), = self.items.values()
-        return dav.main_component(dav.parse_ics(ics), "VTODO")
+        todo, = self.todos()
+        return todo
+
+    def open(self):
+        return {todo.value("URL") for todo in self.todos() if not todo.get("COMPLETED")}
 
 
 class SocialTest(unittest.IsolatedAsyncioTestCase):
@@ -120,7 +249,24 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.cloud = Cloud()
 
     async def flush(self):
-        self.assertEqual(await social.flush(self.cloud.client, "social", self.state), 0)
+        self.assertEqual(await social.flush(self.cloud.client, "response", self.state), 0)
+
+    def tasks(self):
+        self.cloud.client._calendars = (0.0, None)
+        return social.open_tasks(self.cloud.client, "response", self.state)
+
+    def server(self, **settings):
+        server = MailServer(**settings)
+        self.addCleanup(server.listener.close)
+        self.enterContext(patch.object(mail.imaplib.IMAP4, "starttls"))
+        return server
+
+    async def read_mail(self, server, skip=True, mine=(BOX,)):
+        """One check of both folders, as after a start."""
+        watching = mail.watch(self.state, dict(ACCOUNT, port=server.port), set(mine), skip, 60)
+        await anext(watching)
+        await watching.aclose()
+        await self.flush()
 
     @asynccontextmanager
     async def running(self, job):
@@ -133,57 +279,46 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             with suppress(asyncio.CancelledError):
                 await task
 
-    async def test_worker_writes_while_sources_are_waiting_and_on_project_check(self):
+    async def test_worker_checks_every_source_and_again_when_asked(self):
+        server = self.server()
         accounts = dict(nextcloud=dict(base_url="https://cloud.invalid", user="owner", password="unused"),
                         github=dict(token="unused-gh", owners=[]),
-                        gitlab=dict(host="gitlab.invalid", token="unused-gl"), matrix=MATRIX)
+                        gitlab=dict(host="gitlab.invalid", token="unused-gl"), matrix=MATRIX,
+                        buymeacoffee=dict(token="unused-bmc"),
+                        mailboxes={"desk": dict(ACCOUNT, port=server.port), "other": {"address": "other@example.invalid"}})
         (self.folder / "accounts").write_text(json.dumps(accounts))
         (self.folder / "session").write_text(json.dumps(dict(token="unused-session")))
-        self.enterContext(patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(self.folder),
-                                     STATE_DIRECTORY=str(self.folder), SOCIAL_LIST="social",
-                                     SOCIAL_MAILBOXES='["desk"]', LISTEN_PID=str(os.getpid()), LISTEN_FDS="1"))
+        settings = dict(listName="response", mailboxes=["desk"], skipAutomaticMail=True, interval=3600)
+        self.enterContext(patch.dict(os.environ, CREDENTIALS_DIRECTORY=str(self.folder), STATE_DIRECTORY=str(self.folder),
+                                     SOCIAL_SETTINGS=json.dumps(settings), LISTEN_PID=str(os.getpid()), LISTEN_FDS="1"))
         reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.enterContext(writer)
         self.enterContext(patch.object(social, "socket", SimpleNamespace(socket=Mock(return_value=reader))))
-        source_calls = []
-        syncs = asyncio.Queue()
-        replies = asyncio.Queue()
-        github_started = asyncio.Event()
-        allow_github = asyncio.Event()
-        issues = []
+        calls, notifications = [], []
+        tokens = {"https://api.github.com/": {"Authorization": "Bearer unused-gh"},
+                  "https://gitlab.invalid/api/v4/": {"PRIVATE-TOKEN": "unused-gl"},
+                  "https://developers.buymeacoffee.com/api/v1/": {"Authorization": "Bearer unused-bmc"},
+                  "https://matrix.invalid/_matrix/client/v3/": {"Authorization": "Bearer unused-session"}}
 
         @asynccontextmanager
         async def get(url, *, headers, allow_redirects, **kwargs):
             self.assertFalse(allow_redirects)
-            source_calls.append(url)
-            if url.startswith("https://api.github.com/"):
-                self.assertEqual(headers, {"Authorization": "Bearer unused-gh"})
-                if url.endswith("/user"):
-                    data = ME
-                elif url.endswith("/user/repos"):
-                    github_started.set()
-                    await allow_github.wait()
-                    data = [dict(id=4, full_name="owner/test", owner=ME)]
-                elif url.endswith("/actions/runs"):
-                    data = {"workflow_runs": []}
-                else:
-                    self.assertTrue(url.endswith("/repos/owner/test/issues"))
-                    data = list(issues)
-            elif url.startswith("https://gitlab.invalid/api/v4/"):
-                self.assertEqual(headers, {"PRIVATE-TOKEN": "unused-gl"})
+            base = next(base for base in tokens if url.startswith(base))
+            self.assertLessEqual(tokens[base].items(), headers.items())
+            path = url.removeprefix(base)
+            calls.append((base, path))
+            if "gitlab" in base:
                 raise ConnectionError("private details")
-            else:
-                self.assertTrue(url.startswith("https://matrix.invalid/_matrix/client/v3/"))
-                self.assertEqual(headers, {"Authorization": "Bearer unused-session"})
-                if url.endswith("/whoami"):
-                    data = {"user_id": MATRIX["me"]}
-                elif url.endswith("/state/m.room.name"):
-                    data = {"name": BOX}
-                else:
-                    self.assertTrue(url.endswith("/sync"))
-                    syncs.put_nowait(dict(kwargs["params"]))
-                    data = await replies.get()
-            yield SimpleNamespace(status=200, json=AsyncMock(return_value=data))
+            if path == "sync":
+                await asyncio.sleep(3600)
+            data = {"user": ME, "user/repos": [], "notifications": list(notifications),
+                    "account/whoami": {"user_id": MATRIX["me"]}, "supporters": {"data": []},
+                    "subscriptions": {"error": "No subscriptions"}}.get(path)
+            if path == "repos/owner/test/issues/1":
+                data = dict(number=1, title="First", user=OTHER, created_at=projects.iso(NOW + 1))
+            elif path == "repos/owner/test/issues/1/comments":
+                data = []
+            yield SimpleNamespace(status=200, headers={}, json=AsyncMock(return_value=data))
 
         @asynccontextmanager
         async def connection(**kwargs):
@@ -193,28 +328,22 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(social, "Nextcloud", return_value=self.cloud.client))
         with self.assertLogs("social", level="WARNING") as logs:
             async with self.running(social.main()):
-                await github_started.wait()
-                self.assertNotIn("since", await syncs.get())
-                replies.put_nowait({"next_batch": "t", "rooms": {"join": {ROOM: {"timeline": {
-                    "events": [message("$old", -1), message("$new", 1)]}}}}})
-                self.assertIn("$new", await self.cloud.writes.get())
-                self.assertEqual(self.cloud.todo().value("URL"), "https://matrix.to/#/!mail:test/$new")
-                params = await syncs.get()
-                self.assertEqual(params["since"], "t")
-                self.assertGreater(int(params["timeout"]), 0)
-                # An idle /sync response must not start another project scan.
-                replies.put_nowait({"next_batch": "u"})
-                self.assertEqual((await syncs.get())["since"], "u")
-                allow_github.set()
-                while not any(url.endswith("/actions/runs") for url in source_calls):
-                    await asyncio.sleep(0)
-                issues.append(dict(number=1, title="First", user=OTHER, comments=0, created_at=projects.iso(NOW+1)))
+                await asyncio.to_thread(server.idling.wait, 3)
+                server.add("INBOX", 1, headers("first"))
+                self.assertIn("mid:first@test", await self.cloud.writes.get())
+                while sum("gitlab" in base for base, _ in calls) < 2:
+                    await asyncio.sleep(0.01)
+                before = calls.count(("https://api.github.com/", "notifications"))
+                self.assertEqual(before, 1)
+                notifications.append(self.notification("issues/1", "subscribed"))
                 writer.send(json.dumps(dict(site="github", host="github.com", project="owner/test")).encode())
+                await asyncio.sleep(0.05)
+                self.assertEqual(calls.count(("https://api.github.com/", "notifications")), before)
+                writer.send(b'{"site":"all"}')
                 self.assertIn("https://github.com/owner/test/issues/1", await self.cloud.writes.get())
                 self.assertEqual(len(self.cloud.items), 2)
-                self.assertEqual(sum(url.endswith("/user/repos") for url in source_calls), 1)
-                self.assertEqual(sum(url.endswith("/whoami") for url in source_calls), 1)
-        self.assertEqual(len(logs.output), 1)
+        # GitLab failed twice for each kind of check. Each says so once.
+        self.assertEqual(len(logs.output), 2)
         self.assertIn("GitLab", str(logs.output))
         self.assertNotIn("private details", str(logs.output))
 
@@ -227,7 +356,7 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             return await put(*args, **kwargs)
 
         self.cloud.client.put_object = answer
-        async with self.running(social.write_tasks(self.cloud.client, "social", self.state)):
+        async with self.running(social.write_tasks(self.cloud.client, "response", self.state)):
             self.assertIn("NEEDS-ACTION", await self.cloud.writes.get())
             self.assertIn("COMPLETED", await self.cloud.writes.get())
             self.assertFalse(self.state.pending())
@@ -255,7 +384,7 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.state.record("a", 2, 1, True, "", "")
         self.cloud.conflict = True
         with self.assertLogs("social") as logs:
-            self.assertEqual(await social.flush(self.cloud.client, "social", self.state), 1)
+            self.assertEqual(await social.flush(self.cloud.client, "response", self.state), 1)
         self.assertNotIn("private details", str(logs.output))
         self.db.close()
         self.db = sqlite3.connect(self.folder / "state.db")
@@ -278,35 +407,135 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(todo.value("PERCENT-COMPLETE"), "0")
         self.assertEqual(self.cloud.made, 1)
 
-    async def test_wrong_or_read_only_list(self):
-        cal = dict(name="Social", writable=False, href="/social/", components=["VTODO"])
-        nc = SimpleNamespace(calendars=AsyncMock(return_value=[cal]), make_calendar=AsyncMock())
+    async def test_list_is_found_after_a_rename_and_never_made_twice(self):
+        def cal(name, href, **extra):
+            return dict(dict(name=name, writable=True, href=href, components=["VTODO"]), **extra)
+        lists = [cal("Response List", "/social/"), cal("Work", "/work/")]
+        nc = SimpleNamespace(calendars=AsyncMock(return_value=lists), make_calendar=AsyncMock())
+        self.assertEqual(await social.destination(nc, "response", self.state), "/social/")
+        # Renamed again, while another list takes the old name.
+        lists[:] = [cal("Answers", "/social/"), cal("response", "/new/")]
+        self.assertEqual(await social.destination(nc, "response", self.state), "/social/")
+        # A different list in the settings is a different list.
+        lists.append(cal("Work", "/work/"))
+        self.assertEqual(await social.destination(nc, "Work", self.state), "/work/")
+        lists[:] = [cal("Response", "/response/", writable=False)]
         with self.assertRaises(ValueError):
-            await social.destination(nc, "social")
-        cal.update(writable=True, components=["VEVENT"])
-        nc.make_calendar.return_value = {"href": "/social-tasks/"}
-        self.assertEqual(await social.destination(nc, "social"), "/social-tasks/")
-        nc.make_calendar.assert_awaited_once_with("social", ("VTODO",), slug="social-tasks")
+            await social.destination(nc, "response", self.state)
+        nc.make_calendar.assert_not_awaited()
+        lists[:] = [cal("Response", "/response/", components=["VEVENT"])]
+        nc.make_calendar.return_value = {"href": "/response-tasks/"}
+        self.assertEqual(await social.destination(nc, "response", self.state), "/response-tasks/")
+        nc.make_calendar.assert_awaited_once_with("response", ("VTODO",), slug="response-tasks")
 
-    async def read_batch(self, get):
-        received = False
+    async def test_mail_is_checked_by_my_reply_and_returns_after_an_answer(self):
+        server = self.server()
+        server.add("INBOX", -90000, headers("before"))
+        server.add("INBOX", 1, headers("a", subject="=?utf-8?q?Soru_=C3=A7ok?="))
+        await self.read_mail(server)
+        self.assertEqual(self.cloud.todo().value("SUMMARY"), "Mail · reader@example.invalid · Soru çok")
+        self.assertEqual(self.cloud.todo().value("URL"), "mid:a@test")
+        # Written in any mail program, under any of my addresses.
+        server.add("Sent", 2, headers("mine", "a", author="alias@example.invalid"))
+        await self.read_mail(server)
+        self.assertEqual(self.cloud.todo().value("STATUS"), "COMPLETED")
+        server.add("INBOX", 3, headers("b", "a", "mine"))
+        await self.read_mail(server)
+        self.assertEqual(self.cloud.todo().value("STATUS"), "NEEDS-ACTION")
+        # Some programs only name the message they answer.
+        server.add("Sent", 4, headers("mine2", "b"))
+        await self.read_mail(server)
+        self.assertEqual(self.cloud.todo().value("STATUS"), "COMPLETED")
+        self.assertFalse(self.state.pending())
+        self.assertTrue(all(c.startswith(("CAPABILITY", "LOGIN", "LIST", "EXAMINE", "STATUS", "UID SEARCH", "UID FETCH"))
+                            and ("FETCH" not in c or "PEEK" in c) for c in server.commands), server.commands)
+        self.assertNotIn("SINCE", server.commands[-1] + server.commands[-2])
 
-        async def one_batch(path, **params):
-            nonlocal received
-            if path == "/sync":
-                if received:
-                    raise StopAsyncIteration
-                received = True
-            return await get(path, **params)
+    async def test_mail_i_start_is_listed_once_someone_answers(self):
+        server = self.server()
+        server.add("Sent", 1, headers("mine"))
+        server.add("INBOX", 1, headers("copy", author=BOX.upper()))
+        await self.read_mail(server)
+        self.assertFalse(self.cloud.items)
+        server.add("INBOX", 2, headers("b", "mine"))
+        await self.read_mail(server)
+        self.assertEqual(self.cloud.open(), {"mid:b@test"})
 
-        with self.assertRaises(StopAsyncIteration):
-            await mail.watch(SimpleNamespace(get=one_batch), self.state, MATRIX, ["desk"])
+    async def test_checked_by_hand_stays_checked_until_the_next_message(self):
+        server = self.server()
+        server.add("INBOX", 1, headers("a"))
+        await self.read_mail(server)
+        (href, (_, ics)), = self.cloud.items.items()
+        self.cloud.items[href] = ('"hand"', ics.replace("STATUS:NEEDS-ACTION", "STATUS:COMPLETED\r\nCOMPLETED:20270115T000000Z"))
+        # The server renumbers its folders, so every message is read again.
+        server.validity = 8
+        await self.read_mail(server)
+        self.assertFalse(self.cloud.open())
+        server.add("INBOX", 2, headers("b", "a"))
+        await self.read_mail(server)
+        self.assertEqual(len(self.cloud.open()), 1)
 
-    async def test_postmoogle_delivery_and_follow_up(self):
-        incoming = message("$first", 1)
-        sent = message("$receipt", 2, root="$first", author=BOX, notice=True)
-        follow = message("$next", 3, root="$first")
-        events, room, sender = [message("$prior", -1)], BOX, "@other:test"
+    async def test_automatic_mail_is_left_out_unless_wanted(self):
+        server = self.server(sent=None)
+        for when, extra in enumerate((
+                dict(List_Unsubscribe="<mailto:x@test>"), dict(Precedence="Bulk"), dict(Auto_Submitted="auto-replied"),
+                dict(author="Shop <no-reply@test>"), dict(author="noreply+12@test"), dict(author="mailer-daemon@test"),
+                dict(author="team.do-not-reply@test")), 1):
+            server.add("INBOX", when, headers(f"robot{when}", **extra))
+        server.add("INBOX", 20, headers("person", author="norepley@test", Auto_Submitted="no"))
+        with self.assertLogs("social") as logs:
+            await self.read_mail(server)
+        self.assertIn("no Sent folder", str(logs.output))
+        self.assertEqual(self.cloud.open(), {"mid:person@test"})
+        self.db.execute("DELETE FROM cursors WHERE source LIKE 'mail/%'")
+        with self.assertLogs("social"):
+            await self.read_mail(server, skip=False)
+        self.assertEqual(len(self.cloud.open()), 8)
+
+    async def test_mail_without_idle_or_with_a_refused_login(self):
+        server = self.server()
+        server.idle = False
+        box = mail.Mailbox(dict(ACCOUNT, port=server.port))
+        with patch.object(mail.time, "sleep") as sleep:
+            box.wait(60)
+        sleep.assert_called_once_with(60)
+        box.close()
+        server.refuse = True
+        with self.assertRaises(mail.MailLoginRefused) as caught:
+            mail.Mailbox(dict(ACCOUNT, port=server.port))
+        self.assertNotIn("private", str(caught.exception))
+        pauses = AsyncMock(side_effect=[None] * 8 + [asyncio.CancelledError])
+
+        async def follow():
+            raise mail.MailLoginRefused
+            yield
+
+        with patch.object(social.asyncio, "sleep", pauses), self.assertLogs("social") as logs, \
+                self.assertRaises(asyncio.CancelledError):
+            await social.reconnect("Mailbox 1", follow)
+        self.assertEqual(len(logs.output), 1)
+        self.assertEqual([call.args[0] for call in pauses.await_args_list], [5, 10, 20, 40, 80, 160, 320, 600, 600])
+
+    def test_mailbox_selection_and_links(self):
+        boxes = {"desk": ACCOUNT, "a": dict(ACCOUNT, address="me@one.test"), "b": dict(ACCOUNT, address="Me@two.test"),
+                 "hidden": {"address": "me@three.test"}}
+        self.assertEqual(set(mail.selected(boxes, ["DESK"])), {BOX})
+        self.assertEqual(set(mail.selected(boxes, ["me@two.test"])), {"me@two.test"})
+        self.assertEqual(set(mail.selected(boxes, ["me", "desk"])), {"me@one.test", "me@two.test", BOX})
+        with self.assertLogs("social") as logs:
+            self.assertEqual(set(mail.selected(boxes, ["typo", "desk"])), {BOX})
+        self.assertIn("typo", str(logs.output))
+        self.assertEqual(mail.link(dict(ACCOUNT, host="imap.gmail.com"), "<a+b/c@test>"),
+                         "https://mail.google.com/mail/#search/rfc822msgid:a%2Bb%2Fc@test")
+        ids = [f"<{n}@test>" for n in range(90)]
+        self.assertEqual(mail.message_ids(" ".join(ids)), ids[:1] + ids[-50:])
+
+    async def test_reply_from_matrix_checks_the_mail(self):
+        server = self.server()
+        server.add("INBOX", 1, headers("a"))
+        await self.read_mail(server)
+        sent = notice("$receipt", 2, "$mine", "<a@test>")
+        events, sender = [], "@other:test"
 
         async def get(path, **params):
             if path == "/account/whoami":
@@ -314,282 +543,334 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             if path == "/sync":
                 self.assertEqual(json.loads(params["filter"])["room"]["timeline"]["senders"], [MATRIX["bot"]])
                 return {"next_batch": "t", "rooms": {"join": {ROOM: {"timeline": {"events": events}}}}}
-            if path.endswith("/state/m.room.name"):
-                return {"name": room}
-            self.assertTrue(path.endswith("/event/%24sent"))
+            self.assertTrue(path.endswith("/event/%24mine"))
             return dict(type="m.room.message", sender=sender,
                         content={"m.relates_to": {"rel_type": "m.thread", "event_id": "$first"}})
 
         async def sync():
-            await self.read_batch(get)
+            self.state.save("matrix", "s")
+            watching = chat.watch(SimpleNamespace(get=get), self.state, MATRIX, self.state.answered)
+            await anext(watching)
+            await watching.aclose()
             await self.flush()
 
-        await sync()
-        self.assertFalse(self.cloud.items)
-        room = "other@example.invalid"
-        events = [incoming]
-        await sync()
-        self.assertFalse(self.cloud.items)
-        room = BOX
-        events = [dict(incoming, sender="@postmoogle:elsewhere"), message("$copy", 1, author=BOX.upper()),
-                  message("$other", 1, author="other@example.invalid"), incoming]
-        await sync()
-        self.assertEqual(self.cloud.todo().value("URL"), "https://matrix.to/#/!mail:test/$first")
-        self.assertNotIn("private body", str(self.cloud.items))
+        for wrong in (sent, dict(sent, content=dict(sent["content"], body="Email to reader has been queued")),
+                      dict(sent, sender="@postmoogle:elsewhere"), dict(sent, origin_server_ts=(NOW - 1) * 1000)):
+            events = [wrong]
+            await sync()
+            self.assertTrue(self.cloud.open())
+            sender = MATRIX["me"]
         events = [sent]
         await sync()
-        self.assertFalse(self.cloud.todo().get("COMPLETED"))
-        sender = MATRIX["me"]
-        events = [dict(sent, content=dict(sent["content"], body="Email has been queued"))]
-        await sync()
-        self.assertFalse(self.cloud.todo().get("COMPLETED"))
-        events = [sent]
-        await sync()
-        self.assertTrue(self.cloud.todo().get("COMPLETED"))
-        events = [follow, follow]
-        await sync()
-        self.assertEqual(self.cloud.todo().value("STATUS"), "NEEDS-ACTION")
-
-    async def test_envelope_recipient_identifies_mail_even_if_room_was_renamed(self):
-        delivery = message("$selected", 1)
-        delivery["content"][mail.FIELD + "rcptTo"] = BOX.upper()
-        other = message("$other", 1)
-        other["content"][mail.FIELD + "rcptTo"] = "other@example.invalid"
-        get = AsyncMock(side_effect=[
-            {"user_id": MATRIX["me"]},
-            {"next_batch": "t", "rooms": {"join": {ROOM: {"timeline": {"events": [other, delivery]}}}}},
-        ])
-        await self.read_batch(get)
-        self.assertEqual(get.await_count, 2)
-        await self.flush()
-        self.assertIn("$selected", self.cloud.todo().value("URL"))
-
-    async def test_mail_catchup_identity_and_ambiguous_alias(self):
-        self.assertEqual(mail.selected(MATRIX["mailboxes"], ["work"]), {BOX})
+        self.assertFalse(self.cloud.open())
+        server.add("INBOX", 3, headers("b", "a"))
+        await self.read_mail(server)
+        self.assertEqual(len(self.cloud.open()), 1)
         with self.assertRaises(ValueError):
-            mail.selected(dict(MATRIX["mailboxes"], extra="work@other.invalid"), ["work"])
-        self.state.save("matrix", "old")
-        chat = SimpleNamespace(get=AsyncMock(return_value={"user_id": "@other:test"}))
-        with self.assertRaises(ValueError):
-            await mail.watch(chat, self.state, MATRIX, ["work"])
-        chat.get.side_effect = [
-            {"user_id": MATRIX["me"]},
-            {"next_batch": "new", "rooms": {"join": {ROOM: {"timeline": {
-                "limited": True, "prev_batch": "gap", "events": []}}}}},
-            {"chunk": [message("$missed", 1)], "end": "old"}, {"name": BOX}]
-        await self.read_batch(chat.get)
-        self.assertEqual(self.state.cursor("matrix"), "new")
-        self.assertEqual(len(self.state.pending()), 1)
+            await anext(chat.watch(SimpleNamespace(get=AsyncMock(return_value={"user_id": "@other:test"})),
+                                   self.state, MATRIX, None))
 
-    async def test_upgrade_skips_old_mail_then_catches_up_after_restart(self):
-        self.state.save("matrix", "old-timer")
-        self.state.save("start", NOW - 3600)
-        self.state.record("mail/room/queued", (NOW-1)*1000, 0, False, "Old", "https://matrix.to/#/!room:test/$old")
-        self.db.execute("DELETE FROM cursors WHERE source='live_start_ms'")
+    async def test_matrix_replies_missed_while_away(self):
+        get = AsyncMock(return_value={"chunk": [{"event_id": "$missed"}], "end": "old"})
+        events = await chat.timeline(SimpleNamespace(get=get), "/rooms/x", {
+            "limited": True, "prev_batch": "gap", "events": []}, "old", {}, 0)
+        self.assertEqual(events, [{"event_id": "$missed"}])
+
+    async def test_upgrade_drops_waiting_matrix_mail(self):
+        self.state.record("mail/room/queued", NOW * 1000, 0, False, "Old", "https://matrix.to/#/!room:test/$old")
         self.state = social.State(self.db)
-        await self.flush()
-        self.assertFalse(self.cloud.items)
-        timeline = {"events": [message("$before", -1)]}
-        get = AsyncMock(side_effect=[
-            {"user_id": MATRIX["me"]},
-            {"next_batch": "after-upgrade", "rooms": {"join": {ROOM: {"timeline": timeline}}}},
-        ])
-        await self.read_batch(get)
         self.assertFalse(self.state.pending())
-        with patch("time.time", return_value=NOW + 100):
-            self.state = social.State(self.db)
-        timeline = {"events": [message("$offline", 2)]}
-        get = AsyncMock(side_effect=[
-            {"user_id": MATRIX["me"]},
-            {"next_batch": "caught-up", "rooms": {"join": {ROOM: {"timeline": timeline}}}},
-            {"name": BOX},
-        ])
-        await self.read_batch(get)
-        self.assertEqual(get.await_args_list[1].kwargs["since"], "after-upgrade")
-        self.assertEqual(self.state.cursor("matrix"), "caught-up")
-        self.assertIn("$offline", self.state.pending()[0]["url"])
+
+    async def test_coffee_messages_are_listed_once(self):
+        def support(ident, when, note, **extra):
+            return dict(dict(support_id=ident, support_note=note, supporter_name=None, payer_name="Reader",
+                             support_created_on=projects.iso(NOW + when).replace("T", " ").rstrip("Z")), **extra)
+        first = [support(4, 9, "Thanks!\nWill it run on X?"), support(3, 8, None)]
+        site = Site({
+            "/supporters": lambda page: {"last_page": 3, "data": [first, [support(2, 7, "Hi", supporter_name="Ada"),
+                support(1, -9 * 86400, "Old")], [support(0, -10 * 86400, "Older")]][page - 1]},
+            "/subscriptions": lambda page, status: {"data": [dict(
+                subscription_id=4, subscription_message="Joined", payer_name=None,
+                subscription_created_on=projects.iso(NOW).replace("T", " ").rstrip("Z"))]},
+        })
+        for _ in range(2):
+            await coffee.check(site, self.state)
+            await self.flush()
+        self.assertEqual({todo.value("SUMMARY") for todo in self.cloud.todos()}, {
+            "Buy Me a Coffee · Reader · Thanks! Will it run on X?", "Buy Me a Coffee · Ada · Hi",
+            "Buy Me a Coffee · Someone · Joined"})
+        await coffee.check(Site({"/supporters": lambda page: {"error": "No supporters"},
+                                 "/subscriptions": lambda **params: {}}), self.state)
+
+    @staticmethod
+    def notification(subject, reason, when=1, kind="Issue", ident=1):
+        return dict(id=str(ident), reason=reason, updated_at=projects.iso(NOW + when),
+                    repository=dict(id=7, full_name="owner/test"),
+                    subject=dict(title="A title", type=kind,
+                                 url=subject and "https://api.github.com/repos/owner/test/" + subject))
+
+    @staticmethod
+    def comment(ident, user, when, **extra):
+        return dict(id=ident, user=user, created_at=projects.iso(NOW + when), **extra)
+
+    async def github(self, data):
+        site = Site({"/user": ME, **data})
+        await projects.github(site, self.state, self.tasks)
+        await self.flush()
+        return site
 
     async def test_failed_builds_once_from_bridge_and_account_checks(self):
         reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.enterContext(reader)
         self.enterContext(writer)
-        queues = {"github": asyncio.Queue(), "gitlab": asyncio.Queue()}
+        wakes = [asyncio.Event(), asyncio.Event()]
         gl = dict(site="gitlab", host="gitlab.invalid", project="team/app", pipeline=34,
                   ref="topic", url="https://gitlab.invalid/team/app/-/pipelines/34")
         gh = dict(site="github", host="github.com", project="owner/app", run=12)
         other = dict(gl, project="external/app", pipeline=35, url="")
-        async with self.running(social.listen(reader, self.state, queues, gl["host"])):
-            for event in (gl, gh, gl, other, dict(site="all")):
-                writer.send(json.dumps(event).encode())
-            for queue in queues.values():
-                self.assertIsNone(await queue.get())
+        async with self.running(social.listen(reader, self.state, wakes)):
+            with self.assertLogs("social") as logs:
+                for event in (gl, gh, gl, other, dict(site="gitlab", host="gitlab.invalid", project="team/app"), []):
+                    writer.send(json.dumps(event).encode())
+                while not logs.output:
+                    await asyncio.sleep(0)
+            self.assertFalse(any(wake.is_set() for wake in wakes))
+            writer.send(b'{"site":"all"}')
+            for wake in wakes:
+                await wake.wait()
         await self.flush()
         self.assertEqual(len(self.cloud.items), 3)
         self.assertIn("https://gitlab.invalid/external/app/-/pipelines/35", str(self.cloud.items))
         when = projects.iso(NOW + 2)
-        run = dict(id=12, name="Tests", conclusion="failure", updated_at=when)
+        run = dict(id=12, name="Tests", conclusion="failure", updated_at=when, created_at=when)
         pipeline = dict(id=34, ref="topic", status="failed", updated_at=when, web_url=gl["url"])
-        api = SimpleNamespace(get=AsyncMock(side_effect=[
-            {"workflow_runs": [run, dict(run, id=13, conclusion="success"), dict(run, id=14, conclusion="cancelled"),
-                               dict(run, id=15, updated_at=projects.iso(NOW-1)), dict(run, id=16)]},
-            [pipeline, dict(pipeline, id=36, status="canceled"), dict(pipeline, id=37, status="success"),
-             dict(pipeline, id=38, updated_at=projects.iso(NOW-1)), dict(pipeline, id=39, web_url="")],
-        ]))
-        await projects.github_builds(api, self.state, {"full_name": "Owner/App", "id": 42}, NOW)
-        await projects.gitlab_builds(api, self.state, gl["host"], dict(id=8, path_with_namespace="team/app"), NOW)
-        self.assertEqual(api.get.await_args.args, ("/projects/8/pipelines",))
-        self.assertEqual(api.get.await_args.kwargs["status"], "failed")
+        repo = dict(id=42, full_name="Owner/App", owner=ME)
+        site = Site({
+            "/user": ME, "/user/repos": [repo, dict(repo, id=43, full_name="Owner/Old", archived=True),
+                                         dict(repo, id=44, full_name="Owner/Off"), dict(repo, id=45, full_name="Else/X", owner=OTHER)],
+            "/repos/Owner/Off/actions/runs": refused(404),
+            "/repos/Owner/App/actions/runs": {"workflow_runs": [
+                run, dict(run, id=13, conclusion="success"), dict(run, id=14, conclusion="cancelled"),
+                dict(run, id=15, updated_at=projects.iso(NOW - 1)), dict(run, id=16)]},
+            "/projects": [dict(id=8, path_with_namespace="team/app"), dict(id=9, path_with_namespace="x", jobs_enabled=False)],
+            "/projects/8/pipelines": [
+                pipeline, dict(pipeline, id=36, status="canceled"), dict(pipeline, id=37, status="success"),
+                dict(pipeline, id=38, updated_at=projects.iso(NOW - 1)), dict(pipeline, id=39, web_url="")],
+            # Built in the project that received it, where I'm not a member.
+            "/merge_requests": [dict(iid=5, project_id=70, references=dict(full="big/project!5"))],
+            "/projects/70/merge_requests/5/pipelines": [
+                pipeline, dict(pipeline, id=71, web_url="https://gitlab.invalid/big/project/-/pipelines/71"),
+                dict(pipeline, id=72, status="running")],
+        })
+        for _ in range(2):
+            await projects.github_builds(site, self.state, [])
+            await projects.gitlab_builds(site, self.state, gl["host"])
         self.assertEqual({row["url"] for row in self.state.pending()}, {
-            "https://github.com/Owner/App/actions/runs/16", "https://gitlab.invalid/team/app/-/pipelines/39"})
+            "https://github.com/Owner/App/actions/runs/16", "https://gitlab.invalid/team/app/-/pipelines/39",
+            "https://gitlab.invalid/big/project/-/pipelines/71"})
 
     async def test_long_running_workflow_fails_after_leaving_first_page(self):
         repo = dict(full_name="Owner/app", id=8)
         running = dict(id=7, conclusion=None, created_at=projects.iso(NOW))
         newer = dict(conclusion="success", created_at=projects.iso(NOW + 1))
         later = NOW + 2 * 86400
-        api = SimpleNamespace(get=AsyncMock(side_effect=[
-            {"workflow_runs": [running]},
-            {"workflow_runs": [dict(newer, id=i) for i in range(10, 110)]},
-            {"workflow_runs": [dict(running, conclusion="failure", updated_at=projects.iso(later))]},
-        ]))
-        await projects.github_builds(api, self.state, repo, NOW)
+        answers = [[running], [dict(newer, id=i) for i in range(10, 110)],
+                   [dict(running, conclusion="failure", updated_at=projects.iso(later))]]
+        site = Site({"/repos/Owner/app/actions/runs": lambda **params: {"workflow_runs": answers.pop(0)}})
+        await projects.github_project_builds(site, self.state, repo, NOW)
         self.assertFalse(self.state.pending())
-        await projects.github_builds(api, social.State(self.db), repo, later)
-        self.assertEqual(api.get.await_args.kwargs["page"], 2)
+        await projects.github_project_builds(site, social.State(self.db), repo, later)
+        self.assertEqual(site.calls[-1][1]["page"], 2)
         self.assertEqual(self.state.pending()[0]["url"], "https://github.com/Owner/app/actions/runs/7")
 
-    async def test_gitlab_check_and_private_project_at_end_of_round(self):
-        listed = dict(id=7, path_with_namespace="team/app", merge_requests_enabled=False)
-        private = dict(listed, id=8, path_with_namespace="team/private")
-        scans = []
-        first_round = asyncio.Event()
-        slow_issues = asyncio.Event()
-        queue = asyncio.Queue()
+    async def test_github_notification_reply_and_answer(self):
+        base = "/repos/owner/test/"
+        comments = [self.comment(1, OTHER, 2)]
+        data = {"/notifications": [self.notification("issues/5", "subscribed")],
+                base + "issues/5": dict(title="Question", user=OTHER, created_at=projects.iso(NOW + 1)),
+                base + "issues/5/comments": comments}
+        site = await self.github(data)
+        self.assertEqual(site.calls[1], ("/notifications", dict(page=1, per_page=50, all="true", since=projects.iso(NOW))))
+        self.assertEqual(self.cloud.todo().value("SUMMARY"), "GitHub · owner/test issue #5 · Question")
+        self.assertEqual(self.cloud.open(), {"https://github.com/owner/test/issues/5"})
+        # My own answer sends no notification. The open task finds it, even
+        # after I rename the account.
+        data["/notifications"] = []
+        comments.append(self.comment(2, dict(ME, login="Renamed"), 3))
+        await self.github(data)
+        self.assertFalse(self.cloud.open())
+        self.assertEqual(self.cloud.todo().value("STATUS"), "COMPLETED")
+        # A checked task needs no more reading.
+        site = await self.github(data)
+        self.assertEqual([path for path, _ in site.calls], ["/user", "/notifications"])
+        comments.append(self.comment(3, OTHER, 4))
+        data["/notifications"] = [self.notification("issues/5", "comment", 4)]
+        await self.github(data)
+        self.assertEqual(self.cloud.open(), {"https://github.com/owner/test/issues/5"})
+        self.assertEqual(len(self.cloud.items), 1)
 
-        async def get(path, **params):
-            if path == "/user":
-                return ME
-            if path == "/projects":
-                return [listed, private]
-            if path.endswith("/issues"):
-                if first_round.is_set() and path == "/projects/7/issues":
-                    await slow_issues.wait()
-                return []
-            scans.append(path)
-            if not first_round.is_set():
-                if path == "/projects/8/pipelines":
-                    first_round.set()
-                return []
-            return [dict(id=len(scans), status="failed", ref="main", updated_at=projects.iso(NOW + 2))]
+    async def test_github_open_task_is_read_only_when_it_changed(self):
+        base = "/repos/owner/test/"
+        self.state.record("github/7/5", 1, 0, False, "Old", "https://github.com/owner/test/issues/5")
+        await self.flush()
+        item = dict(title="Question", user=OTHER, created_at=projects.iso(NOW))
+        site = Site({"/user": ME, "/notifications": [], base + "issues/5": item, base + "issues/5/comments": refused(500)})
+        with self.assertRaises(aiohttp.ClientResponseError):
+            await projects.github(site, self.state, self.tasks)
+        # The failed read is repeated, though the issue is the same.
+        site.data[base + "issues/5/comments"] = []
+        for _ in range(3):
+            await projects.github(site, self.state, self.tasks)
+        self.assertEqual([path for path, _ in site.calls].count(base + "issues/5/comments"), 2)
 
-        async def discover(checks, checked):
-            await projects.gitlab(SimpleNamespace(get=get), self.state, "gitlab.invalid", checks, checked)
-
-        async with self.running(social.watch_projects("GitLab", queue, discover)):
-            await first_round.wait()
-            queue.put_nowait("team/app")
-            await self.state.changed.wait()
-            self.assertIn("team/app/-/pipelines/3", self.state.pending()[0]["url"])
-            self.state.changed.clear()
-            slow_issues.set()
-            queue.put_nowait(None)
-            await self.state.changed.wait()
-            self.assertEqual(scans, ["/projects/7/pipelines", "/projects/8/pipelines"] * 2)
-            self.assertIn("team/private/-/pipelines/4", self.state.pending()[1]["url"])
-
-    async def test_github_all_owners_issue_pull_review_and_order(self):
-        def repo(ident, owner, name="test"):
-            return dict(id=ident, full_name=f"{owner}/{name}", owner=dict(login=owner))
-        issue = dict(number=5, title="Question", user=OTHER, created_at=projects.iso(NOW + 1), comments=1)
-        pr = dict(issue, number=6, pull_request={}, comments=0, user=ME)
+    async def test_github_reviews_discussions_commits_and_old_mentions(self):
+        base = "/repos/owner/test/"
+        old = projects.iso(NOW - 40 * 86400)
+        review = dict(id=8, user=ME, submitted_at=projects.iso(NOW + 5), body="", state="APPROVED")
+        reviews = [dict(review, user=OTHER)]
         data = {
-            "/user": ME, "/users/team": {"type": "Organization"},
-            "/user/repos": [repo(1, "Owner"), repo(2, "Team"), repo(3, "Outsider")],
-            "/orgs/team/repos": [repo(2, "Team"), repo(4, "Team", "app")],
-            "/repos/Team/app/issues": [dict(pr, user=OTHER)],
-            "/repos/Team/app/pulls/6/comments": [], "/repos/Team/app/pulls/6/reviews": [],
-            "/repos/Owner/test/issues": [pr],
-            "/repos/Team/test/issues": [issue, dict(issue, number=7, comments=0, created_at=projects.iso(NOW-1))],
-            "/repos/Team/test/issues/5/comments": [], "/repos/Owner/test/pulls/6/comments": [],
-            "/repos/Owner/test/pulls/6/reviews": [],
+            "/notifications": [
+                self.notification("pulls/6", "review_requested"),
+                self.notification("discussions/7", "mention", kind="Discussion"),
+                self.notification("commits/abcdef0123", "author", kind="Commit"),
+                self.notification("issues/9", "mention"), self.notification("issues/10", "state_change"),
+                self.notification("issues/11", "mention"), self.notification("issues/12", "comment"),
+                self.notification(None, "ci_activity", kind="CheckSuite"),
+                self.notification("releases/3", "subscribed", kind="Release"),
+                self.notification(None, "invitation", kind="RepositoryInvitation", ident=44)],
+            base + "issues/6": dict(title="Change", user=OTHER, created_at=old), base + "issues/6/comments": [],
+            base + "pulls/6/comments": [], base + "pulls/6/reviews": reviews,
+            base + "discussions/7": dict(title="Idea", user=OTHER, created_at=old),
+            base + "discussions/7/comments": [self.comment(70, ME, -9), self.comment(71, OTHER, 1, parent_id=70)],
+            base + "commits/abcdef0123": dict(sha="abcdef0123"),
+            base + "commits/abcdef0123/comments": [self.comment(80, OTHER, 1)],
+            # Mentioned long ago and never answered, only closed, or answered already.
+            base + "issues/9": dict(title="Old", user=OTHER, created_at=old), base + "issues/9/comments": [],
+            base + "issues/10": dict(title="Closed", user=OTHER, created_at=old), base + "issues/10/comments": [],
+            base + "issues/11": dict(title="Answered", user=OTHER, created_at=old),
+            base + "issues/11/comments": [self.comment(90, ME, -80000)],
+            base + "issues/12": refused(404),
         }
-        for name in ("Owner/test", "Team/test", "Team/app"):
-            data[f"/repos/{name}/actions/runs"] = {"workflow_runs": []}
-        api = SimpleNamespace(get=AsyncMock(side_effect=lambda path, **params: data[path]))
+        await self.github(data)
+        pages = {"pull/6", "discussions/7", "commit/abcdef0123", "issues/9"}
+        self.assertEqual(self.cloud.open(), {"https://github.com/owner/test/" + page for page in pages}
+                         | {"https://github.com/owner/test"})
+        # Approving without a message answers the request.
+        reviews.append(review)
+        data["/notifications"] = []
+        await self.github(data)
+        self.assertNotIn("https://github.com/owner/test/pull/6", self.cloud.open())
 
-        async def sync():
-            await projects.github(api, self.state, ["owner", "TEAM"])
-            await self.flush()
+    async def test_late_notification_and_broken_conversation(self):
+        base = "/repos/owner/test/"
+        self.state.save("github/notifications", NOW + 5000)
+        data = {"/notifications": [self.notification("issues/1", "comment"), self.notification("issues/2", "comment", 5000)],
+                base + "issues/1": refused(500),
+                base + "issues/2": dict(title="Late", user=ME, created_at=projects.iso(NOW)),
+                base + "issues/2/comments": [self.comment(1, OTHER, 1000)]}
+        with self.assertRaises(aiohttp.ClientResponseError):
+            await self.github(data)
+        await self.flush()
+        self.assertEqual(self.cloud.open(), {"https://github.com/owner/test/issues/2"})
+        # Nothing is skipped until every conversation was read.
+        self.assertEqual(self.state.cursor("github/notifications"), str(NOW + 5000))
 
-        await sync()
-        self.assertEqual(len(self.cloud.items), 2)
-        self.assertIn("https://github.com/Team/app/pull/6", str(self.cloud.items))
-        self.assertIn("https://github.com/Team/test/issues/5", str(self.cloud.items))
-        data["/repos/Team/test/issues/5/comments"] = [
-            dict(id=25, user=dict(ME, login="Renamed"), created_at=projects.iso(NOW + 4)),
-            dict(id=24, user=OTHER, created_at=projects.iso(NOW + 2))]
-        data["/repos/Owner/test/pulls/6/comments"] = [
-            dict(id=32, user=OTHER, created_at=projects.iso(NOW + 3))]
-        await sync()
-        self.assertEqual(len(self.cloud.items), 3)
-        self.assertEqual(str(self.cloud.items).count("STATUS:COMPLETED"), 1)
-        data["/repos/Owner/test/pulls/6/reviews"] = [
-            dict(id=8, user=ME, submitted_at=projects.iso(NOW + 5), body="Answered")]
-        await sync()
-        self.assertEqual(str(self.cloud.items).count("STATUS:COMPLETED"), 2)
-        data["/repos/Team/test/issues/5/comments"].append(
-            dict(id=26, user=OTHER, created_at=projects.iso(NOW + 5)))
-        await sync()
-        self.assertEqual(str(self.cloud.items).count("STATUS:NEEDS-ACTION"), 2)
-
-    async def test_gitlab_group_issues_and_merge_requests_have_distinct_tasks(self):
-        project = dict(id=9, path_with_namespace="team/subgroup/app")
-        item = dict(iid=2, title="Fix it", created_at=projects.iso(NOW + 1), author=OTHER)
+    async def test_gitlab_projects_mentions_and_own_requests(self):
+        host = "gitlab.invalid"
+        def item(number, project, name, mark="#", when=1, author=OTHER, **extra):
+            return dict(iid=number, project_id=project, title="Fix it", created_at=projects.iso(NOW + when),
+                        updated_at=projects.iso(NOW + when), author=author, references=dict(full=f"{name}{mark}{number}"), **extra)
+        mine = item(3, 70, "big/project", "!", -500, ME)
+        asked = item(4, 70, "big/project", "#", -500)
         notes = []
+        todo = dict(target_type="Issue", action_name="mentioned", created_at=projects.iso(NOW + 1), target=asked,
+                    project=dict(path_with_namespace="big/project"))
+        data = {
+            "/user": ME, "/projects": [dict(id=9, path_with_namespace="team/sub/app"),
+                                       dict(id=10, path_with_namespace="team/quiet", issues_enabled=False,
+                                            merge_requests_access_level="disabled")],
+            "/projects/9/issues": [item(2, 9, "team/sub/app")], "/projects/9/issues/2/notes": [],
+            "/projects/9/merge_requests": [item(2, 9, "team/sub/app", "!")], "/projects/9/merge_requests/2/notes": notes,
+            "/issues": [], "/merge_requests": lambda scope, **params: [mine] if scope == "created_by_me" else [],
+            "/projects/70/merge_requests/3/notes": [dict(id=31, author=OTHER, created_at=projects.iso(NOW + 1))],
+            "/todos": [todo, dict(todo, action_name="build_failed"), dict(todo, created_at=projects.iso(NOW - 9000), target=None)],
+            "/projects/70/issues/4/notes": [],
+        }
+        site = Site(data)
 
-        async def get(path, **params):
-            if path == "/user":
-                return ME
-            if path == "/projects":
-                self.assertEqual(params["membership"], "true")
-                return [project]
-            if path.endswith("/pipelines"):
-                return []
-            if path.endswith("/notes"):
-                return notes if "/merge_requests/" in path else []
-            self.assertEqual(params["scope"], "all")
-            return [item]
-
-        async def sync():
-            await projects.gitlab(SimpleNamespace(get=get), self.state, "gitlab.invalid")
+        async def check():
+            await projects.gitlab(site, self.state, host, self.tasks)
             await self.flush()
 
-        await sync()
-        self.assertEqual(len(self.cloud.items), 2)
-        self.assertIn("https://gitlab.invalid/team/subgroup/app/-/merge_requests/2", str(self.cloud.items))
+        await check()
+        app, big = f"https://{host}/team/sub/app/-/", f"https://{host}/big/project/-/"
+        self.assertEqual(self.cloud.open(), {app + "issues/2", app + "merge_requests/2",
+                                             big + "merge_requests/3", big + "issues/4"})
+        self.assertIn("scope", site.calls[2][1])
         notes.insert(0, dict(id=12, author=ME, created_at=projects.iso(NOW + 2)))
         notes.insert(0, dict(id=13, author=OTHER, created_at=projects.iso(NOW + 3), system=True))
-        await sync()
-        self.assertEqual(str(self.cloud.items).count("STATUS:COMPLETED"), 1)
+        # I answered the mention, which also cleared GitLab's to-do.
+        data["/todos"] = []
+        data["/projects/70/issues/4/notes"].append(dict(id=41, author=ME, created_at=projects.iso(NOW + 4)))
+        for number, kind, answer in ((4, "issues", dict(asked, updated_at=projects.iso(NOW + 4))), (3, "merge_requests", mine)):
+            data[f"/projects/big%2Fproject/{kind}/{number}"] = answer
+        for kind in ("issues", "merge_requests"):
+            data[f"/projects/team%2Fsub%2Fapp/{kind}/2"] = data[f"/projects/9/{kind}"][0]
+        await check()
+        self.assertEqual(self.cloud.open(), {app + "issues/2", big + "merge_requests/3"})
         notes.insert(0, dict(id=14, author=OTHER, created_at=projects.iso(NOW + 4)))
-        await sync()
-        self.assertEqual(str(self.cloud.items).count("STATUS:NEEDS-ACTION"), 2)
+        await check()
+        self.assertIn(app + "merge_requests/2", self.cloud.open())
+        self.assertEqual(len(self.cloud.items), 4)
 
-    async def test_comment_on_old_pull_request_in_a_fork(self):
-        repo = dict(id=99, full_name="owner/fork", owner=ME, has_issues=False)
-        pr = dict(number=4, title="Change", user=ME, created_at=projects.iso(NOW - 100),
-                  updated_at=projects.iso(NOW + 1))
-        data = {
-            "/user": ME, "/user/repos": [repo],
-            "/repos/owner/fork/actions/runs": {"workflow_runs": []},
-            "/repos/owner/fork/pulls": [pr, dict(pr, number=3, updated_at=projects.iso(NOW - 3))],
-            "/repos/owner/fork/issues/4/comments": [dict(id=1, user=OTHER, created_at=projects.iso(NOW+1))],
-            "/repos/owner/fork/pulls/4/comments": [], "/repos/owner/fork/pulls/4/reviews": [],
-        }
-        api = SimpleNamespace(get=AsyncMock(side_effect=lambda path, **params: data[path]))
-        await projects.github(api, self.state, [])
-        await self.flush()
-        self.assertEqual(self.cloud.todo().value("URL"), "https://github.com/owner/fork/pull/4")
+    async def test_checks_wait_for_limits_and_report_each_problem_once(self):
+        problems = [refused(429, **{"Retry-After": "900"}), refused(429, **{"Retry-After": "900"}), None, refused(502)]
+        waits, wake = [], asyncio.Event()
+
+        async def check():
+            wake.set()
+            if not problems:
+                raise asyncio.CancelledError
+            problem = problems.pop(0)
+            if problem:
+                raise problem
+
+        with patch.object(social.asyncio, "sleep", AsyncMock(side_effect=waits.append)), \
+                self.assertLogs("social") as logs, self.assertRaises(asyncio.CancelledError):
+            await social.every(60, "GitHub", check, wake)
+        self.assertEqual(waits, [900, 900, 0])
+        self.assertEqual([line.split(":", 2)[2] for line in logs.output], [
+            "GitHub failed (HTTP 429), will retry", "GitHub works again", "GitHub failed (HTTP 502), will retry"])
+        reset = refused(403, **{"X-RateLimit-Remaining": "0", "X-RateLimit-Reset": str(NOW + 70)})
+        self.assertEqual(projects.retry_after(reset), 70)
+        self.assertEqual(projects.retry_after(ConnectionError()), 0)
+
+    async def test_reader_keeps_the_token_home_and_reuses_unchanged_answers(self):
+        base, seen = "https://api.invalid", []
+        answers = [(301, {"Location": base + "/repositories/7"}, None), (200, {"ETag": '"one"'}, {"id": 1, "big": 2}),
+                   (304, {}, None), (302, {"Location": "https://elsewhere.invalid/"}, None), (403, {}, None)]
+
+        @asynccontextmanager
+        async def get(url, *, headers, **kwargs):
+            seen.append((url, headers.get("If-None-Match")))
+            status, extra, data = answers.pop(0)
+            yield SimpleNamespace(status=status, headers=extra, json=AsyncMock(return_value=data), request_info=None,
+                                  text=AsyncMock(return_value="You exceeded a secondary RATE LIMIT"))
+
+        def failure(info, history, *, status, headers):
+            return refused(status, **headers)
+
+        reader = social.Reader(SimpleNamespace(get=get), base, {"Authorization": "x"})
+        keep = lambda data: {"id": data["id"]}
+        self.assertEqual(await reader.cached("/a", keep), ({"id": 1}, True))
+        self.assertEqual(await reader.cached("/a", keep), ({"id": 1}, False))
+        self.assertEqual(seen, [(base + "/a", None), (base + "/repositories/7", None), (base + "/a", '"one"')])
+        with patch.object(social.aiohttp, "ClientResponseError", side_effect=failure):
+            for status in (302, 429):
+                with self.assertRaises(Exception) as caught:
+                    await reader.get("/a")
+                self.assertEqual(caught.exception.status, status)
+        self.assertTrue(all(url.startswith(base) for url, _ in seen))
 
     async def test_paging(self):
         api = SimpleNamespace(get=AsyncMock(side_effect=[list(range(100)), [100]]))
@@ -597,25 +878,42 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(api.get.await_args.kwargs["page"], 2)
 
     def test_private_account_selection(self):
-        accounts = dict(gitItem="hub", primaryItem="server-owner", mailboxes={"work": "mail-work"},
+        accounts = dict(gitItem="hub", primaryItem="server-owner",
+                        mailboxes={"work": "mail-work", "spare": "mail-spare", "Desk": "mail-desk"},
                         legacyNames={"server-owner": "matrix-server-owner", "mail-work": "matrix-mail-work"})
+        login = dict(imapHost="imap.invalid", imapPort=143, imapSsl=False)
         items = {
             "matrix-system-accounts": {"settings": json.dumps(accounts)},
             "matrix-system-services": {"settings": json.dumps({"githubOwners": ["Owner", "team"]})},
             "matrix-host-local": {"ip": "127.0.0.1"}, "matrix-key-tailscale": {"tailnet": "example.invalid"},
             "matrix-server-owner": {"user": "owner", "password": "unused"},
-            "matrix-mail-work": {"mail": BOX, "password": "excluded"},
+            "matrix-mail-work": dict(login, mail=BOX, password="excluded", key="app-password"),
+            "mail-spare": dict(login, mail="spare@example.invalid", password="excluded"),
+            "mail-desk": dict(login, mail="Me@example.invalid", password="plain", imapSsl=True),
             "matrix-server-admin": {"user": "admin", "password": "excluded"},
             "hub": {"key": "unused"}, "gitlab.com": {"host": "gitlab.invalid", "key": "unused"},
         }
-        result = subprocess.check_output([
-            "jq", "-e", "--arg", "host", "local", "--arg", "port", "8001", "--arg", "matrixPort", "8008",
-            "--arg", "bot", "test", "-f", ROOT / "matrix/system/social/accounts.jq",
-        ], input=json.dumps({"items": items}).encode())
-        config = json.loads(result)
-        self.assertNotIn(b"excluded", result)
+
+        def select(*follow):
+            result = subprocess.check_output([
+                "jq", "-e", "--arg", "host", "local", "--arg", "port", "8001", "--arg", "matrixPort", "8008",
+                "--argjson", "follow", json.dumps(follow), "--arg", "bot", "test",
+                "-f", ROOT / "matrix/system/social/accounts.jq",
+            ], input=json.dumps({"items": items}).encode())
+            self.assertNotIn(b"excluded", result)
+            return json.loads(result)
+
+        config = select("WORK", "me")
         self.assertEqual(config["github"]["owners"], ["Owner", "team"])
-        self.assertEqual(config["matrix"]["mailboxes"], {"work": BOX})
+        self.assertEqual(config["mailboxes"], {
+            "work": dict(address=BOX, host="imap.invalid", port=143, ssl=False, password="app-password"),
+            "spare": dict(address="spare@example.invalid"),
+            "Desk": dict(address="Me@example.invalid", host="imap.invalid", port=143, ssl=True, password="plain")})
+        self.assertEqual(set(mail.selected(config["mailboxes"], ["WORK", "me"])), {BOX, "me@example.invalid"})
+        self.assertEqual(set(mail.selected(select(BOX)["mailboxes"], [BOX])), {BOX})
+        self.assertIsNone(config["buymeacoffee"])
+        items["buymeacoffee.com"] = {"key": "coffee"}
+        self.assertEqual(select("work")["buymeacoffee"], {"token": "coffee"})
         self.assertEqual(config["matrix"]["me"], "@admin:local.example.invalid")
         self.assertEqual(config["nextcloud"]["user"], "owner")
         dav.Nextcloud(None, **config["nextcloud"])

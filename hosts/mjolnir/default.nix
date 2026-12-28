@@ -149,7 +149,7 @@ in
     # any machine that imports modules/system/apps/openshell (it fetches the
     # client certificate from here by itself).
     ../../modules/server/openshell
-    ../../matrix/system/social         # conversations awaiting a reply in Nextcloud Tasks
+    ../../matrix/system/social         # messages that need an answer, in Nextcloud Tasks
     # T3 Code (desktop app, phone app, browser) driving Claude Code and
     # Codex, in its own OpenShell sandbox "t3": http://<this machine>:3773 on
     # the tailnet.
@@ -643,7 +643,7 @@ in
   };
   services.social = {
     mailboxes = [ "by-architect" ];
-    listName = "social";
+    listName = "response";
   };
   services.vaultwarden.bitwardenSync.user = user;
   # Where they listen and are reached: this machine's Tailscale address (its vault note).
