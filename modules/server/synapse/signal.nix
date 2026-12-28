@@ -24,8 +24,14 @@ in
   options.services.synapse.bridges.signal = {
     image = lib.mkOption {
       type = lib.types.str;
-      default = "dock.mau.dev/mautrix/signal:v26.08";
-      description = "Container image, from mautrix's own registry (dock.mau.dev).";
+      default = "dock.mau.dev/mautrix/signal:v26.12";
+      description = ''
+        Container image, from mautrix's own registry (dock.mau.dev).
+
+        Needs v26.11 or newer: Signal's server now wants the size of a file
+        before its upload, and older bridges fail to send pictures and files
+        ("failed to reupload media").
+      '';
     };
 
     watchdog = lib.mkOption {
