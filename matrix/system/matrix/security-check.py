@@ -13,6 +13,8 @@ from pathlib import Path
 CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
 DERIVER = re.compile(r"[a-z0-9]{32}-(.+?)-([0-9].*)\.drv")
 CURRENT = Path("/run/current-system")
+# What no update fixes yet, for `matrix security shield packages` and the monitor.
+OPEN = Path.home() / ".local/state/matrix/security-open.json"
 
 
 def download(url):
@@ -114,7 +116,63 @@ def inventory(system):
     return packages
 
 
+def open_problems():
+    """The kept problems, by system. A damaged file is started over."""
+    try:
+        return json.loads(OPEN.read_text())["systems"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def keep(systems):
+    # The list is for people. Failing to write it must not stop an update.
+    try:
+        newest = sorted(systems.items(), key=lambda item: item[1]["checked"])[-3:]
+        OPEN.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        tmp = OPEN.with_suffix(".tmp")
+        tmp.write_text(json.dumps(dict(systems=dict(newest))))
+        tmp.replace(OPEN)
+    except OSError as error:
+        print(f"Could not keep the open problems ({error}).", file=sys.stderr)
+
+
+def remember(system, findings, details):
+    """Keep a system's problems, each with the day it was first seen.
+
+    By system, because an update is checked before the switch to it.
+    """
+    systems, now = open_problems(), int(time.time())
+    since, held = {}, set()
+    for path, entry in systems.items():
+        for problem in entry["problems"]:
+            key = problem["name"], problem["cve"]
+            since[key] = min(problem["since"], since.get(key, now))
+            if problem["held"] and path == str(system):
+                held.add(key)
+    problems = []
+    for name, version, ident in findings:
+        score, text = details.get(ident, (None, ""))
+        problems.append(dict(name=name, version=version, cve=ident, score=score, text=text,
+                             since=since.get((name, ident), now), held=(name, ident) in held))
+    systems[str(system)] = dict(checked=now, problems=problems)
+    keep(systems)
+
+
+def hold(system, fixes):
+    """Mark the problems a refused update would have fixed. The others have no fix."""
+    systems = open_problems()
+    for problem in systems.get(system, dict(problems=[]))["problems"]:
+        problem["held"] = (problem["name"], problem["cve"]) in fixes
+    keep(systems)
+
+
+def plain(text):
+    # An advisory's words end up in a terminal: one line, no control characters.
+    return "".join(c for c in " ".join(str(text).split()) if c.isprintable())[:300]
+
+
 def advisories(system, packages, early):
+    """The matches in a system, and the score and words of each report."""
     # vulnix returns 2 for both findings and certain failures. Require
     # a complete, consistent JSON report before making any decision.
     result = subprocess.run(["vulnix", "--closure", "--json", str(system)],
@@ -125,13 +183,16 @@ def advisories(system, packages, early):
         raise ValueError(f"vulnix returned no usable report (exit {result.returncode})") from error
     if not isinstance(rows, list) or result.returncode != (2 if rows else 0):
         raise ValueError(f"vulnix scan failed (exit {result.returncode})")
-    findings = set()
+    findings, details = set(), {}
     for row in rows:
         ids = row["affected_by"]
         if not isinstance(ids, list) or not ids or not all(CVE.fullmatch(i) for i in ids):
             raise ValueError("invalid vulnix report")
+        scores, texts = row.get("cvssv3_basescore") or {}, row.get("description") or {}
         for ident in ids:
             findings.add((row["pname"], row["version"], ident))
+            score = scores.get(ident)
+            details[ident] = (score if isinstance(score, (int, float)) else None, plain(texts.get(ident, "")))
     by_name = {}
     for ident, bounds in early.items():
         for name, start, end in bounds:
@@ -141,7 +202,7 @@ def advisories(system, packages, early):
             value = number(version)
             if value and start <= value < end:
                 findings.add((name, version, ident))
-    return sorted(findings)
+    return sorted(findings), details
 
 
 def scan(work):
@@ -149,7 +210,8 @@ def scan(work):
     system = CURRENT.resolve(strict=True)
     packages = inventory(system)
     early = recent_ranges()
-    findings = advisories(system, packages, early)
+    findings, details = advisories(system, packages, early)
+    remember(system, findings, details)
     if not findings:
         print("No matching security reports.")
         return
@@ -183,7 +245,7 @@ def verify(work):
         raise ValueError("NixOS release changes require a manual upgrade")
     packages = inventory(system)
     early = json.loads((work / "ranges.json").read_text())
-    after = advisories(system, packages, early)
+    after, details = advisories(system, packages, early)
     remaining = {(name, ident) for name, _, ident in after}
     previous = {(name, ident) for name, _, ident in before["findings"]}
     old = {tuple(pkg) for pkg in before["old"].values()}
@@ -192,7 +254,7 @@ def verify(work):
     for name, version in packages.values():
         versions.setdefault(name, set()).add(version)
     fixed = []
-    fixed_names = set()
+    fixed_names, fixes = set(), set()
     for name, version, ident in before["findings"]:
         # Lost metadata or another vulnerable copy must not count as a fix.
         if (name, ident) in remaining or (name, version) not in old or (name, version) in unchanged:
@@ -207,6 +269,8 @@ def verify(work):
             continue
         fixed.append(f"{name} {version} -> {', '.join(sorted(replacements))}  {ident}")
         fixed_names.add(name)
+        fixes.add((name, ident))
+    hold(before["system"], fixes if remaining - previous else set())
     if not fixed:
         print("No matching security fixes in the candidate. Leaving the system unchanged.")
         return
@@ -217,6 +281,7 @@ def verify(work):
         return
     print("Security reports cleared by the candidate:", *fixed, sep="\n  ")
     print(f"{len(remaining)} package and advisory matches remain.")
+    remember(system, after, details)
     # Only names matched to real store derivations can reach the journal.
     (work / "approved").write_text(", ".join(sorted(fixed_names)))
 

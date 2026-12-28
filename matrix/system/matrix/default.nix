@@ -598,6 +598,7 @@ let
 
     paths = [
       { name = "builds"; path = "~/.local/state/matrix/builds"; desc = "The last three builds and updates, plus three security checks"; }
+      { name = "no fix yet"; path = "~/.local/state/matrix/security-open.json"; desc = "Packages with a known security problem that no update fixes yet"; }
       { name = "logs"; path = cfg.logger.directory; desc = "File copies matrix-logger keeps, one <name>.json per target"; }
       { name = "live state"; path = "$XDG_RUNTIME_DIR/matrix/fct"; desc = "Operations running right now, read by `matrix status current`"; }
       { name = "hosts"; path = "the vault notes matrix-host-<name>"; desc = "Which hosts to fan out to"; }

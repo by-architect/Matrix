@@ -28,7 +28,8 @@
 #      knock`; the firewall's record of them is switched on here), sessions, sudo, the VPN (`shield vpn`) and Tor (`shield
 #      tor`); `shield system` how safe the machine itself is (disk
 #      encryption, Secure Boot, how old its system is, a reboot it waits for,
-#      passwordless sudo, accounts, the antivirus).
+#      passwordless sudo, accounts, the antivirus); `shield packages` the
+#      packages with a known security problem and no fix yet.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/security-manager ];
 { config, pkgs, lib, ... }:
@@ -483,6 +484,7 @@ let
         items = [
           { action = "general"; desc = "One summary: firewall, open ports, SSH, logins, VPN, Tor, tailnet, watchers"; }
           { action = "system"; desc = "The machine itself: disk encryption, Secure Boot, system age, reboot, sudo, accounts, antivirus"; }
+          { action = "packages"; desc = "Packages with a known security problem that no update fixes yet"; }
           { action = "port"; desc = "Every listening port: what it is bound to, and whether the firewall lets it in"; }
           { action = "login"; desc = "SSH login attempts by source: accepted, failed, unknown users, probes"; }
           { action = "knock"; desc = "Who was turned away by the firewall or the tailnet's rules, and at which ports"; }
@@ -760,6 +762,8 @@ in
           TOR_CLI="${torCli}"
           TAILSCALE_BIN="${tailscaleBin}"
           LOGIN_LOG_FILE="${loginLogFile}"
+          # What the security update (matrix/system/matrix) found and could not fix.
+          SECURITY_OPEN_FILE="''${SECURITY_OPEN_FILE_OVERRIDE:-''${HOME:-}/.local/state/matrix/security-open.json}"
         '';
 
         text = import ./security-manager-script.nix { };

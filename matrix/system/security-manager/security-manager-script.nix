@@ -990,6 +990,93 @@
     table_end
   }
 
+  # --- packages -------------------------------------------------------------
+
+  # The running system's packages with a known security problem that no update
+  # fixes yet, worst first, as the last security update left them
+  # (matrix/system/matrix/security-check.py):
+  #
+  #   { checked, current, run: { ok, at, why },
+  #     packages: [{ name, version, score, held, since, problems: [{ cve, score, text }] }] }
+  #
+  #   checked   when, or null before the first check
+  #   current   false when the system was switched since
+  #   run       how the last security update ended. One that fails installs
+  #             nothing, so fixes that are out stay out
+  #   held      a fix is out, but its update was refused: it would bring a new
+  #             problem
+  packages_json() {
+    local saved system log="" f at=0 ok=true why=""
+    saved="$(jq -c . "$SECURITY_OPEN_FILE" 2>/dev/null || true)"
+    system="$(readlink -f /run/current-system 2>/dev/null || true)"
+    for f in "$HOME/.local/state/matrix/builds"/security-*.log; do
+      [ -r "$f.status" ] && log="$f"
+    done
+    if [ -n "$log" ]; then
+      at="$(stat -c %Y "$log" 2>/dev/null || echo 0)"
+      case "$(cat "$log.status" 2>/dev/null || true)" in
+        0 | 130) ;; # 130: stopped by hand
+        *)
+          ok=false
+          why="$(grep -vE '^(matrix security-update .* finished \(exit [0-9]+\)|[[:space:]]*)$' "$log" | tail -n 1 | tr -d '\000-\037' || true)" ;;
+      esac
+    fi
+    jq -n -c --argjson saved "''${saved:-null}" --arg system "$system" --argjson at "$at" --argjson ok "$ok" --arg why "$why" '
+      (($saved // {}).systems // {}) as $systems
+      | ($systems[$system] // ([$systems[]] | max_by(.checked))) as $entry
+      | {
+          checked: ($entry.checked // null),
+          current: ($systems | has($system)),
+          run: (if $at == 0 then null else { ok: $ok, at: $at, why: $why } end),
+          packages: ([$entry.problems[]?]
+            | group_by([.name, .version])
+            | map({
+                name: .[0].name, version: .[0].version,
+                score: (map(.score // 0) | max), held: all(.[]; .held), since: (map(.since) | min),
+                problems: (sort_by([-(.score // 0), .cve]) | map({ cve, score, text }))
+              })
+            | sort_by([-.score, .name, .version]))
+        }'
+  }
+
+  # `matrix security shield packages [--json]`
+  cmd_shield_packages() {
+    shield_options packages "$@" || return 1
+    local facts checked name version score problems since held role
+    facts="$(packages_json)"
+    if [ "$SHIELD_JSON_OUT" -eq 1 ]; then jq . <<< "$facts"; return 0; fi
+
+    checked="$(jq -r '.checked // 0' <<< "$facts")"
+    table_begin "no fix yet on $CURRENT_HOST"
+    table_columns package version severity problems known fix
+    table_align l l r l l l
+    if [ "$checked" = 0 ]; then
+      table_empty "not checked yet (matrix security-update looks every hour)" muted
+    else
+      table_empty "no known problem" success
+    fi
+    while IFS="$US" read -r name version score problems since held; do
+      [ -n "$name" ] || continue
+      role=muted
+      case "$score" in
+        10* | [789]*) role=error ;;
+        [456]*) role=warning ;;
+        0) score="?" ;;
+      esac
+      table_row "$name" "$version" "$(cell "$role" "$score")" "$problems" "$(relative_time "@$since")" \
+        "$(if [ "$held" = true ]; then cell warning "held back"; else cell muted "none yet"; fi)"
+    done < <(jq -r '.packages[] | [.name, .version, (.score | tostring),
+        ([.problems[:3][].cve] | join(", ")) + (if (.problems | length) > 3 then " +\((.problems | length) - 3)" else "" end),
+        (.since | tostring), (.held | tostring)] | join("\u001f")' <<< "$facts")
+    table_end
+
+    if [ "$(jq -r '.run != null and (.run.ok | not)' <<< "$facts")" = true ]; then
+      printf '%s\n' "$(cell warning "the last security update failed: $(jq -r '.run.why' <<< "$facts")")"
+    fi
+    [ "$checked" = 0 ] || note "checked $(relative_time "@$checked"); a fix is installed by itself once Nixpkgs has it"
+    return 0
+  }
+
   # --- general --------------------------------------------------------------
 
   # Is a unit running? "active", "inactive", "failed"… or "missing".
@@ -1232,7 +1319,7 @@
     fi
 
     table_end
-    note "more: matrix security shield port | login | knock | sessions | sudo | system | vpn | tor"
+    note "more: matrix security shield port | login | knock | sessions | sudo | system | packages | vpn | tor"
   }
 
   # ====================================================================
@@ -1474,6 +1561,7 @@
         sessions) shift; cmd_shield_sessions "$@" ;;
         sudo) shift; cmd_shield_sudo "$@" ;;
         system) shift; cmd_shield_system "$@" ;;
+        packages) shift; cmd_shield_packages "$@" ;;
         *) fail "unknown command: shield $1"; echo >&2; help_output shield >&2; exit 1 ;;
       esac
       ;;

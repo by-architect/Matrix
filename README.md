@@ -218,6 +218,7 @@ All three NixOS hosts (mjolnir, nebuchadnezzar and osiris) enable automatic secu
 | Last scheduled run | `journalctl --user -u matrix-security-update.service -n 80` |
 | Which hosts started installing security fixes and for which packages | `matrix log security-update` |
 | Check now or follow a running job | `matrix security-update` |
+| Packages with a known problem and no fix yet | `matrix security shield packages`, or the Security tab of `matrix monitor` |
 
 The three most recent checks have their own `~/.local/state/matrix/builds/security-*.log` files. During an automatic update, `matrix build` and `matrix update` both follow that same log. Run the original command again after the job finishes if you still need it.
 
@@ -225,6 +226,8 @@ The three most recent checks have their own `~/.local/state/matrix/builds/securi
 2. When it finds a match, Matrix pulls `main` in `~/Matrix` and tries `nix flake update nixpkgs nixpkgs-unstable` in a temporary copy. It stops on local edits, unpublished commits or changes to other inputs. It skips revisions already running and avoids rebuilding a rejected candidate while the inputs and findings stay the same.
 3. Matrix refreshes the vault, builds the proposed system and checks it again. At least one affected package must change and lose a reported problem. A new package and vulnerability match blocks the update. A failed scan or build stops the job.
 4. Matrix commits and pushes only the tested `flake.lock` change, pulls it into `~/Matrix` and switches the local system. A failed push or a different revision on `main` stops the switch. If another host has already published the fix, Matrix can apply it without another commit. Just before the switch, the **Matrix** room gets the host and the names of the packages whose security reports cleared. The message announces the start. The build log shows whether the switch succeeded.
+
+Matrix keeps the problems it could not fix in `~/.local/state/matrix/security-open.json`, with their severity and the day each was first seen. They leave the list once a fix is installed. A fix that is out but whose update would bring a new problem shows as held back.
 
 Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart.
 

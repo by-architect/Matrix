@@ -581,6 +581,46 @@ class MatrixBuild(unittest.TestCase):
         self.assertIn("No matching security fixes", self.call("security-update", VERSION="1.0"))
         self.assertNotIn("git push", (self.local / "calls").read_text())
 
+    def test_problems_without_a_fix_are_kept_for_the_monitor(self):
+        self.security_fixture()
+        before, after, candidate = (self.root / name for name in ("before", "after", "candidate"))
+        report = json.loads(before.read_text())
+        report[0].update(cvssv3_basescore={"CVE-2026-10000": 9.8}, description={"CVE-2026-10000": "Bad\x1b[31m\nthing"})
+        before.write_text(json.dumps(report))
+        kept = self.local / ".local/state/matrix/security-open.json"
+        running = str((self.local / "current-system").resolve())
+        systems = lambda: json.loads(kept.read_text())["systems"]
+
+        # The newest packages still have the problem.
+        after.write_text(before.read_text().replace("1.0", "2.0"))
+        self.assertIn("No matching security fixes", self.call("security-update", VERIFY_RC="2"))
+        [problem] = systems()[running]["problems"]
+        self.assertGreater(problem.pop("since"), 0)
+        self.assertEqual(problem, dict(name="sample", version="1.0", cve="CVE-2026-10000", score=9.8,
+                                       text="Bad[31m thing", held=False))
+        # The day it was first seen stays, and a damaged file starts over.
+        saved = systems()
+        saved[running]["problems"][0]["since"] = 1000
+        kept.write_text(json.dumps(dict(systems=saved)))
+        self.call("security-update", VERIFY_RC="2")
+        self.assertEqual(systems()[running]["problems"][0]["since"], 1000)
+
+        # A fix is out, in an update that would bring a new problem.
+        after.write_text(before.read_text().replace("10000", "33333"))
+        candidate.write_text(candidate.read_text().replace('"new"', '"next"'))
+        self.assertIn("introduces new", self.call("security-update", VERIFY_RC="2"))
+        self.assertTrue(systems()[running]["problems"][0]["held"])
+        self.assertIn("Waiting for changes", self.call("security-update", VERIFY_RC="2"))
+        self.assertTrue(systems()[running]["problems"][0]["held"], "the hourly check keeps the mark")
+
+        # The fixed system has a list of its own before the switch to it.
+        after.write_text("[]")
+        candidate.write_text(candidate.read_text().replace('"next"', '"last"'))
+        kept.write_text("damaged")
+        self.call("security-update")
+        [fixed] = set(systems()) - {running}
+        self.assertEqual(systems()[fixed]["problems"], [])
+
     def test_security_update_applies_existing_fix_and_does_not_republish(self):
         self.security_fixture()
         before = self.root / "before"
