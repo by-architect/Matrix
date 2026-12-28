@@ -170,7 +170,7 @@ MATRIX_OUT="$(nix build --impure --no-link --print-out-paths --expr "
       modules = [
         $REPO_ROOT/matrix/system/matrix/default.nix
         # A real hostName, because the module reads this host's data from its
-        # vault note matrix-host-<hostName> — the NixOS default of \"nixos\" has no
+        # vault note host-<hostName> — the NixOS default of \"nixos\" has no
         # such note and the module fails to evaluate.
         { networking.hostName = \"nebuchadnezzar\"; }
       ];

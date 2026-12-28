@@ -857,7 +857,7 @@ impl App {
     fn cycle_machine(&mut self, step: isize) {
         let n = self.machines.len();
         if n < 2 {
-            self.say(Level::Info, "no other machines (their vault notes matrix-host-<name> list them)");
+            self.say(Level::Info, "no other machines (their vault notes host-<name> list them)");
             return;
         }
         let from = match self.ring {

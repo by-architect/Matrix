@@ -42,7 +42,7 @@ let
   currentHost = config.networking.hostName;
   # Who this machine belongs to, from the option every host sets.
   net = (import ../../helpers/network-helper.nix { }).forHost config.networking.hostName;   # every machine's address; net.self is this one
-  # The main user, from this machine's vault note matrix-host-<name>.
+  # The main user, from this machine's vault note host-<name>.
   userConfig = { userName = net.self.user; homeDirectory = net.self.home; };
 
   # Every watcher shares one event emitter. The per-type payload arrives as
@@ -278,7 +278,7 @@ let
   # Host discovery: only hosts this flake actually builds, so the device
   # inventory can be read from each of them over SSH.
   hostsDir = ../../../hosts;
-  # Every machine's data, from its vault note matrix-host-<name> (../../helpers/host-data.nix).
+  # Every machine's data, from its vault note host-<name> (../../helpers/host-data.nix).
   hostData = import ../../helpers/host-data.nix { };
   # This machine and the ones it may reach (its
   # matrix.machine.access), never one on the open internet ("public": true, like

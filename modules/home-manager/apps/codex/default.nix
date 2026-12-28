@@ -155,7 +155,7 @@ in
       programs.codex.cliproxyapi.apiKey is empty, so Codex was not pointed
       at CLIProxyAPI. Set it in the host file from the vault:
 
-        programs.codex.cliproxyapi.apiKey = vault."matrix-key-cliproxyapi".password;
+        programs.codex.cliproxyapi.apiKey = vault."key-server-cliproxyapi".key;
     '';
   };
 }

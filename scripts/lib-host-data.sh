@@ -3,7 +3,7 @@
 # Loaded (source), not run.
 #
 # How it works:
-#   1. A machine's data is its vault note matrix-host-<name>: description, user, fullName, ip, sshPort, public,
+#   1. A machine's data is its vault note host-<name>: description, user, fullName, ip, sshPort, public,
 #      adbKey, adbPort, hostKeyPub, interface, ipv4, ipv6 (setup-vault-hosts.sh in the project's scripts made
 #      them). matrix/helpers/host-data.nix reads them from the vault's copy
 #      (${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}, which nx-vault pull fetches), for every machine with
@@ -25,9 +25,9 @@
 # The cache contains the real name only. Stop before using an ambiguous or missing key.
 vault_ssh_field() {
   jq -er --arg key "$1" --arg field "$2" '
-    [.items["matrix-ssh-" + $key], .items["ssh-" + $key]] | map(select(. != null))
+    [.items["ssh-" + $key], .items["matrix-ssh-" + $key]] | map(select(. != null))
     | if length == 1 and (.[0]._duplicates == null) then .[0][$field] | strings | select(length > 0)
-      else error("Expected one matrix-ssh-" + $key + " item") end
+      else error("Expected one ssh-" + $key + " item") end
   ' "${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}"
 }
 
@@ -35,11 +35,11 @@ host_data_dir() {
   local repo="$1" parent="${2:-}" json names name dir
   if ! json="$(nix-instantiate --store dummy:// --eval --strict --json \
       --argstr file "$repo/matrix/helpers/host-data.nix" -E '{ file }: import (/. + file) { }')"; then
-    echo "Could not read the machines' data (their vault notes matrix-host-<name>) with $repo/matrix/helpers/host-data.nix; the reason is above." >&2
+    echo "Could not read the machines' data (their vault notes host-<name>) with $repo/matrix/helpers/host-data.nix; the reason is above." >&2
     return 1
   fi
   if ! names="$(jq -r 'keys[]' <<< "$json")" || [ -z "$names" ]; then
-    echo "The vault's copy has no note matrix-host-<name> for any machine in $repo/hosts (setup-vault-hosts.sh makes them)." >&2
+    echo "The vault's copy has no note host-<name> for any machine in $repo/hosts (setup-vault-hosts.sh makes them)." >&2
     return 1
   fi
   if [ -n "$parent" ]; then dir="$(mktemp -d "$parent/hosts.XXXXXX")"; else dir="$(mktemp -d)"; fi || return 1

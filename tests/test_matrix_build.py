@@ -288,7 +288,7 @@ class MatrixBuild(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "fixture.json"
             vault.write_text(json.dumps({"version": 3, "items": {
-                f"matrix-host-{host}": {"user": user, "public": host == "osiris"}
+                f"host-{host}": {"user": user, "public": host == "osiris"}
                 for host, user in cls.users.items()
             }}))
             cls.rules = json.loads(sp.check_output([*nix, "--json", "-E", RULES], cwd=MODULE,

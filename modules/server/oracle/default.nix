@@ -315,7 +315,7 @@ in
           key, so no report would ever be written. Set it in the host file
           from the vault:
 
-            services.cliproxyapi.apiKey = vault."matrix-key-cliproxyapi".password;
+            services.cliproxyapi.apiKey = vault."key-server-cliproxyapi".key;
         '';
       }
     ] ++ map (t: {

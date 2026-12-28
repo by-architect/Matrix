@@ -132,7 +132,7 @@ in
     users = lib.mkOption {
       type = lib.types.listOf lib.types.str;
       default = [ me.user ];
-      defaultText = lib.literalExpression "[ <the main user, from its vault note matrix-host-<name>> ]";
+      defaultText = lib.literalExpression "[ <the main user, from its vault note host-<name>> ]";
       description = "Users who may connect and disconnect without sudo (the group matrix-vpn).";
     };
 

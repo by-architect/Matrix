@@ -134,7 +134,7 @@ in
           services.cliproxyapi needs the key its clients send
           (Authorization: Bearer <key>), from the vault, in the host file:
 
-            services.cliproxyapi.apiKey = vault."matrix-key-cliproxyapi".password;
+            services.cliproxyapi.apiKey = vault."key-server-cliproxyapi".key;
 
           Without one, anyone on the tailnet or in a container would spend
           the subscription.
@@ -165,7 +165,7 @@ in
       no login (Claude, ChatGPT/Codex) can be added to it. Set one in the host
       file from the vault:
 
-        services.cliproxyapi.managementKey = vault."matrix-key-cliproxyapi_management".password;
+        services.cliproxyapi.managementKey = vault."key-server-cliproxyapi-management".key;
     '';
 
     systemd.services.matrix-server-cliproxyapi-check = lib.mkIf cfg.selfCheck {

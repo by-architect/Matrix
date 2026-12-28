@@ -87,7 +87,7 @@ in
     environment = lib.mkOption {
       type = lib.types.attrsOf lib.types.str;
       default = { };
-      example = lib.literalExpression ''{ YOUTUBE_KEY = vault."matrix-key-rsshub_youtube".key; }'';
+      example = lib.literalExpression ''{ YOUTUBE_KEY = vault."key-server-rsshub-youtube".key; }'';
       description = ''
         More settings for RSSHub, as environment variables.
 

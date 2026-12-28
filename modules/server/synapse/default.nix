@@ -281,7 +281,7 @@ in
       });
       default = [ ];
       example = lib.literalExpression ''
-        [ { login = "musicbot"; password = vault."matrix-music".password; } ]
+        [ { login = "musicbot"; password = vault."server-synapse-bot-music".key; } ]
       '';
       description = ''
         Extra accounts to create on first start, for bots on other machines.

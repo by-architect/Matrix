@@ -26,8 +26,8 @@ download_apk() (
   # Scope the vault login to gh. A builder with its own gh login works too.
   vault=${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}
   if [[ -z ${GH_TOKEN:-}${GITHUB_TOKEN:-} && -r $vault ]]; then
-    if token=$(jq -er '(.items["matrix-system-accounts"].settings | fromjson | .gitItem) as $id
-        | .items[$id].key | strings | select(length > 0)' "$vault" 2>/dev/null); then
+    if token=$(jq -er '((.items["config-accounts"] // .items["matrix-system-accounts"]).settings | fromjson | .gitItem) as $id
+        | (.items["key-github"] // .items[$id]).key | strings | select(length > 0)' "$vault" 2>/dev/null); then
       export GH_TOKEN="$token"
     fi
   fi

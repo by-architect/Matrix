@@ -91,7 +91,7 @@ in
         ../matrix/system/storage-watch
       ];
 
-      # The modules read the main user from the vault note matrix-host-<hostName>
+      # The modules read the main user from the vault note host-<hostName>
       # (matrix/helpers/network-helper.nix), so the run needs the vault's copy.
       networking.hostName = "mjolnir";
       users.users.riley = { isNormalUser = true; uid = 1001; };

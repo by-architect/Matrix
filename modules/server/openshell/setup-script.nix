@@ -166,10 +166,9 @@
       # even before the first nx-vault pull.
       # shellcheck disable=SC2016 # $item is a jq variable.
       if value="$(runuser -u "$user_name" -- jq -er --arg item "$item" \
-          '(if $item == "matrix-system-accounts" then
-              (.items[$item].settings | fromjson | .gitItem)
-            else $item end) as $selector
-           | .items[$selector].key | strings | select(length > 0)' /run/matrix-vault/vault.json 2>/dev/null)"; then
+          '((.items["config-accounts"] // .items["matrix-system-accounts"]).settings // "{}"
+              | fromjson | .gitItem // "github.com") as $git
+           | (.items[$item] // .items[{"key-github": $git, "key-gitlab": "gitlab.com"}[$item] // $item]).key | strings | select(length > 0)' /run/matrix-vault/vault.json 2>/dev/null)"; then
         export "$key_variable=$value"
         unset value
         setup_provider "$provider" "$profile_id" "$key_variable"

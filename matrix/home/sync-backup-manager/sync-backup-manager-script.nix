@@ -148,7 +148,7 @@
     target="$(jq -r --arg h "$host" '.hosts[$h].ssh // empty | "\(.user)@\(.ip)"' <<< "$REGISTRY_JSON")"
     port="$(jq -r --arg h "$host" '.hosts[$h].ssh.port // 22' <<< "$REGISTRY_JSON")"
     if [ -z "$target" ]; then
-      fail "$host has no SSH address (no vault note matrix-host-$host), so nothing can be run there from here"
+      fail "$host has no SSH address (no vault note host-$host), so nothing can be run there from here"
       return 1
     fi
     local -a opts=(-o ConnectTimeout=10 -o BatchMode=yes -o StrictHostKeyChecking=accept-new -p "$port")

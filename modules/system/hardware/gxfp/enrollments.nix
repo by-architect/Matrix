@@ -2,12 +2,12 @@
 #
 # How it works:
 #   1. fprintd keeps saved fingers in /var/lib/fprint; a reinstall loses them.
-#   2. A copy lives in the vault, the item matrix-system-fingerprint-enrollments (a base64
+#   2. A copy lives in the vault, the item config-fingerprint-enrollments (a base64
 #      tarball per user, as a field of its name), which the host file names
 #      (hardware.gxfp.enrollments.<user>). It is put back before fprintd
 #      starts, only for a user with no saved fingers yet.
 #   3. After adding or removing a finger, refresh that copy (and the sensor's
-#      key, matrix-key-fingerprint_psk) in the vault, asking nothing more than sudo:
+#      key, key-fingerprint-psk) in the vault, asking nothing more than sudo:
 #        matrix vault create-key fingerprint
 #      A sensor with no key yet gets a new one (32 random bytes), which the
 #      next build sends it (provision.nix).
@@ -73,12 +73,12 @@ let
       # The tarball is long: put splits it over several fields of the item, which a build joins again.
       if [ -s "$tarball" ]; then
         base64 -w0 "$tarball" | jq -Rs --arg psk "$psk_hex" --arg user "$user" '{items: [
-          {name: "matrix-key-fingerprint_psk", fields: {key: $psk, generate: "matrix vault create-key fingerprint"}},
-          {name: "matrix-system-fingerprint-enrollments", fields: ({($user): .} + {expiry: "never", generate: "matrix vault create-key fingerprint"})}
+          {name: "key-fingerprint-psk", fields: {key: $psk, generate: "matrix vault create-key fingerprint"}},
+          {name: "config-fingerprint-enrollments", fields: ({($user): .} + {expiry: "never", generate: "matrix vault create-key fingerprint"})}
         ]}'
       else
         jq -n --arg psk "$psk_hex" '{items: [
-          {name: "matrix-key-fingerprint_psk", fields: {key: $psk, generate: "matrix vault create-key fingerprint"}}
+          {name: "key-fingerprint-psk", fields: {key: $psk, generate: "matrix vault create-key fingerprint"}}
         ]}'
       fi
     '';
@@ -98,7 +98,7 @@ in
     type = lib.types.attrsOf lib.types.str;
     default = { };
     description = ''
-      Each user's enrolled fingers, as the base64 tarball the vault item matrix-system-fingerprint-enrollments keeps.
+      Each user's enrolled fingers, as the base64 tarball the vault item config-fingerprint-enrollments keeps.
 
       By user name. Private: set it in the host file from the vault.
     '';

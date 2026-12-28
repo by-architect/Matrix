@@ -45,7 +45,7 @@ let
   ];
 
   hostsDir = ../../../hosts;
-  # Every machine's data, from its vault note matrix-host-<name> (../../helpers/host-data.nix).
+  # Every machine's data, from its vault note host-<name> (../../helpers/host-data.nix).
   hostData = import ../../helpers/host-data.nix { };
   # What kind of machine each one is: matrix.machine in its host file (../../helpers/machines.nix).
   machines = import ../../helpers/machines.nix { };
@@ -607,7 +607,7 @@ let
       { name = "no fix yet"; path = "~/.local/state/matrix/security-open.json"; desc = "Packages with a known security problem that no update fixes yet"; }
       { name = "logs"; path = cfg.logger.directory; desc = "File copies matrix-logger keeps, one <name>.json per target"; }
       { name = "live state"; path = "$XDG_RUNTIME_DIR/matrix/fct"; desc = "Operations running right now, read by `matrix status current`"; }
-      { name = "hosts"; path = "the vault notes matrix-host-<name>"; desc = "Which hosts to fan out to"; }
+      { name = "hosts"; path = "the vault notes host-<name>"; desc = "Which hosts to fan out to"; }
       { name = "journal"; path = "journalctl -t matrix-*"; desc = "Where journal-backed kinds are read from"; }
       { name = "log files"; path = "${logPathsJson}"; desc = "name -> JSON file, for the file-backed kinds"; }
     ];

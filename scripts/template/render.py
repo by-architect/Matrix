@@ -181,7 +181,8 @@ def private_strings(value):
         yield value
 
 
-for name in ("matrix-system-accounts", "matrix-system-services", "matrix-desktop-settings"):
+for name in ("config-accounts", "config-services", "config-desktop",
+             "matrix-system-accounts", "matrix-system-services", "matrix-desktop-settings"):
     if name not in vault_items:
         continue
     try:
@@ -192,16 +193,16 @@ for name in ("matrix-system-accounts", "matrix-system-services", "matrix-desktop
         sys.exit(f"Check {name}.settings before generating public templates.")
     collect(private, secrets)
     secrets.update(s for s in private_strings(private) if any(c.isdigit() for c in s))
-    if name == "matrix-system-accounts":
+    if name in ("config-accounts", "matrix-system-accounts"):
         secrets.update(private.get("mailboxes", {}))
         secrets.update(private.get("legacyNames", {}))
         secrets.update(private.get(k, "") for k in ("primary", "secondary", "musicBot"))
 
-# The machines' data: their vault notes matrix-host-<name> (setup-vault-hosts.sh made them), each machine's user
+# The machines' data: their vault notes host-<name> (setup-vault-hosts.sh made them), each machine's user
 # and address.
 for item_name, item in vault_items.items():
-    if item_name.startswith("matrix-host-") and isinstance(item, dict):
-        hosts[item_name[len("matrix-host-"):]] = {"user": {"name": item.get("user")}, "ssh": {"ip": item.get("ip")}}
+    if item_name.startswith(("host-", "matrix-host-")) and isinstance(item, dict):
+        hosts[item_name.removeprefix("matrix-").removeprefix("host-")] = {"user": {"name": item.get("user")}, "ssh": {"ip": item.get("ip")}}
 
 # A blank or tiny value (an empty key, a port number) would match everything.
 secrets = {s for s in secrets if len(s) >= 4}
@@ -435,7 +436,7 @@ EVERY_MACHINE_SETTINGS = r'''
   # services.matrix.cleanAbovePercent = 94;
 
   # The main user: its name and password from the vault (the item
-  # matrix-login-<name>), its full name from its vault note matrix-host-<name>. A plain password
+  # host-<name>), its full name from its vault note host-<name>. A plain password
   # lands in /nix/store as it is, where every program on the machine can
   # read it: fine on a machine only you use. A machine on the open internet
   # takes hashedPassword instead (`mkpasswd -m yescrypt`).
@@ -449,7 +450,7 @@ EVERY_MACHINE_SETTINGS = r'''
     # Its services run without a login: user services start at boot and
     # survive logout, like system services.
     linger = true;
-    password = vault."matrix-login-<name>".password;
+    password = vault."host-<name>".password;
     # uid = 1001;   (a fixed user id, when a drive's mount options need one)
   };
   programs.zsh.enable = true;   # the user's shell, enabled system-wide too
@@ -528,7 +529,7 @@ def host_template():
         "#",
         "# How to use it:",
         "#   1. Copy this file to hosts/<name>/default.nix, and make its vault note",
-        "#      matrix-host-<name> (setup-vault-hosts.sh, or in Bitwarden with the fields",
+        "#      host-<name> (setup-vault-hosts.sh, or in Bitwarden with the fields",
         "#      of the others). The flake finds the new folder by itself.",
         "#   2. Uncomment the imports this machine uses: an imported module is on,",
         "#      and brings what it needs with it.",
@@ -542,10 +543,10 @@ def host_template():
         "",
         "let",
         '  net = (import ../../matrix/helpers/network-helper.nix { }).forHost "<name>";',
-        '  user = vault."matrix-login-<name>".user;   # the main user: the name of its login item in the vault',
+        '  user = vault."host-<name>".user;   # the main user: the user of this machine's vault item',
         '  home = "/home/${user}";',
         "  vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (nx-vault list)",
-        '  me = vault."matrix-host-<name>";   # this machine\'s data: its vault note (setup-vault-hosts.sh makes it)',
+        '  me = vault."host-<name>";   # this machine\'s data: its vault note (setup-vault-hosts.sh makes it)',
         "  hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes",
         '  homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine\'s home, from its vault note',
         "in",
@@ -563,7 +564,7 @@ def host_template():
     o += [
         "  ];",
         "",
-        '  networking.hostName = "<name>";                         # also picks its vault note matrix-host-<name>',
+        '  networking.hostName = "<name>";                         # also picks its vault note host-<name>',
         "",
     ]
     o += EVERY_MACHINE_SETTINGS

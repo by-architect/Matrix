@@ -9,7 +9,7 @@
 # Run directly: ./tests/drive-automount-vm-test.sh
 # (needs `nix`, KVM to finish in a few minutes, and the vault's copy, which
 # nx-vault pull fetches: the modules read mjolnir's user from its vault note
-# matrix-host-mjolnir; the VM's log scrolls by)
+# host-mjolnir; the VM's log scrolls by)
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

@@ -32,7 +32,7 @@ in
 let
   # This host's pairs and backups come from its host file (matrix.machine.sync) through typed options, so
   # a typo fails the build. matrix reads the same list through pairsFile below.
-  # Every machine's data, from its vault note matrix-host-<name> (../../helpers/host-data.nix).
+  # Every machine's data, from its vault note host-<name> (../../helpers/host-data.nix).
   hostData = import ../../helpers/host-data.nix { };
   readHost = name: hostData.${name};
 

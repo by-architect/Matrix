@@ -5,7 +5,7 @@
 # This file says what this machine runs: every module imported below is on,
 # and the settings after the imports change only what this machine wants
 # different from a module's defaults. "Every machine" below holds what all
-# the machines have (the main user from the vault's matrix-login-mjolnir, Istanbul
+# the machines have (the main user from the vault's host-mjolnir, Istanbul
 # time, English with Turkish date/number formats, Turkish keyboard,
 # systemd-boot, home-manager); hosts/TEMPLATE.nix starts a new machine with
 # the same.
@@ -17,9 +17,9 @@
 
 let
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "mjolnir";
-  user = vault."matrix-login-mjolnir".user;   # the main user: the name of its login item in the vault
+  user = vault."host-mjolnir".user;   # the main user: the user of this machine's vault item
   home = "/home/${user}";
-  me = vault."matrix-host-mjolnir";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
+  me = vault."host-mjolnir";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (matrix vault list)
   homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine's home, from its vault note
@@ -32,7 +32,7 @@ let
       smtp = { host = v.smtpHost; port = v.smtpPort; starttls = v.smtpStarttls; username = v.mail; inherit password; };
     };
   mailboxes = builtins.mapAttrs (_: mailbox) private.accounts.mailboxes;
-  admin = vault."matrix-server-admin".user;   # the home server's admin account
+  admin = vault."login-server-admin".user;   # the home server's admin account
   # The Mega disk (/mnt/cloud-mega, and rclone.conf): these Mega logins as one disk.
   megaDisk = [{
     title = "mega";
@@ -169,7 +169,7 @@ in
     # on 8013, tailnet only.
     ../../matrix/system/voice
     # The Bitwarden apps' server, tailnet only: https://<this machine's
-    # tailnet name>/vault, next to Synapse on 443. Accounts: matrix-vaultwarden-users
+    # tailnet name>/vault, next to Synapse on 443. Accounts: login-server-vaultwarden-users
     # in the vault (scripts/setup-server-vaultwarden-users.sh makes them).
     ../../modules/server/vaultwarden
 
@@ -434,8 +434,8 @@ in
   # ── Every machine ───────────────────────────────────────────────────────
   # What all the machines have; hosts/TEMPLATE.nix starts a new one with it.
 
-  # The main user: its name and password from the vault (matrix-login-mjolnir),
-  # its full name from its vault note matrix-host-mjolnir. A plain password lands in
+  # The main user: its name and password from the vault (host-mjolnir),
+  # its full name from its vault note host-mjolnir. A plain password lands in
   # /nix/store as it is, where every program on the machine can read it: fine
   # on a machine only you use (osiris, on the open internet, takes a hash
   # instead).
@@ -449,7 +449,7 @@ in
     # Its services run without a login: user services start at boot and
     # survive logout, like system services.
     linger = true;
-    password = vault."matrix-login-mjolnir".password;
+    password = vault."host-mjolnir".password;
     # Fixed, because the backup drive's owner is a number in its mount
     # options (see drive-owner below). This is what `id -u` shows today.
     uid = 1001;
@@ -712,10 +712,10 @@ in
   services.rsshub.port = 8007;
   # Instagram answers RSSHub's /instagram/... routes with 401 unless it is
   # logged in: the cookie of a logged-in browser session (the whole Cookie
-  # header) goes in the vault as the item matrix-rsshub-settings, field instagramCookie. Without it those
+  # header) goes in the vault as the item config-server-rsshub, field instagramCookie. Without it those
   # feeds stay empty and karakeep-rss says so.
-  services.rsshub.environment = lib.optionalAttrs ((vault."matrix-rsshub-settings".instagramCookie or "") != "") {
-    IG_COOKIE = vault."matrix-rsshub-settings".instagramCookie;
+  services.rsshub.environment = lib.optionalAttrs ((vault."config-server-rsshub".instagramCookie or "") != "") {
+    IG_COOKIE = vault."config-server-rsshub".instagramCookie;
   };
 
   services.metabase = {
@@ -873,7 +873,7 @@ in
 
     # Accounts made for bots that run elsewhere.
     extraUsers = [
-      { login = private.accounts.musicBot; password = vault."matrix-music".password; }
+      { login = private.accounts.musicBot; password = vault."server-synapse-bot-music".key; }
     ];
 
     # Room Analyzer is off, so the bridge no longer invites it to new SMS rooms.
@@ -1001,62 +1001,62 @@ in
   # in home-manager.users below.
 
   # This machine: how it joins the tailnet, and the main SSH key pair.
-  programs.tailscale.authKey = vault."matrix-key-tailscale".key;
-  services.ssh.privateKey = vault."matrix-ssh-main".key;
-  services.ssh.publicKey = vault."matrix-ssh-main".pub;
+  programs.tailscale.authKey = vault."key-tailscale".key;
+  services.ssh.privateKey = vault."ssh-main".key;
+  services.ssh.publicKey = vault."ssh-main".pub;
   # The Mega disk, /mnt/cloud-mega (megaDisk and cloud above), its files the main user's.
   services.cloud-mounts = { sections = cloud.remotes; disks = cloud.disks; inherit user; };
 
   # Synapse, its database, and the home server's admin account (admin, above).
-  services.synapse.registrationSharedSecret = vault."matrix-key-synapse_registration".key;
-  services.synapse.macaroonSecretKey = vault."matrix-key-synapse_macaroon".key;
-  services.synapse.formSecret = vault."matrix-key-synapse_form".key;
-  services.synapse.database.user = vault."matrix-postgres-synapse".user;
-  services.synapse.database.password = vault."matrix-postgres-synapse".password;
-  services.synapse.database.name = vault."matrix-postgres-synapse".db;
+  services.synapse.registrationSharedSecret = vault."key-server-synapse-registration".key;
+  services.synapse.macaroonSecretKey = vault."key-server-synapse-macaroon".key;
+  services.synapse.formSecret = vault."key-server-synapse-form".key;
+  services.synapse.database.user = vault."login-server-synapse-postgres".user;
+  services.synapse.database.password = vault."login-server-synapse-postgres".password;
+  services.synapse.database.name = vault."login-server-synapse-postgres".db;
   services.synapse.admin.username = admin;
-  services.synapse.admin.password = vault."matrix-server-admin".password;
+  services.synapse.admin.password = vault."login-server-admin".password;
   # The bots' Matrix passwords.
-  services.synapse.bridges.postmoogle.password = vault."matrix-postmoogle".password;
-  services.synapse.bridges.postmoogle.dataSecret = vault."matrix-key-postmoogle_data".key;
-  # services.synapse.roomAnalyzer.password = vault."matrix-room-analyzer".password;
-  # services.oracle.password = vault."matrix-oracle".password;
-  services.synapse.bridges.matrix.password = vault."matrix-bridge".password;
-  services.synapse.bridges.github.password = vault."matrix-github".password;
-  services.synapse.bridges.artificialAnalysis.password = vault."matrix-aimodels".password;
+  services.synapse.bridges.postmoogle.password = vault."server-synapse-bridge-postmoogle".key;
+  services.synapse.bridges.postmoogle.dataSecret = vault."server-synapse-bridge-postmoogle-data".key;
+  # services.synapse.roomAnalyzer.password = vault."service-room-analyzer".key;
+  # services.oracle.password = vault."key-server-oracle".key;
+  services.synapse.bridges.matrix.password = vault."server-synapse-bridge-matrix".key;
+  services.synapse.bridges.github.password = vault."server-synapse-bridge-github".key;
+  services.synapse.bridges.artificialAnalysis.password = vault."server-synapse-bridge-aimodels".key;
   # The bridges' own keys: GitHub and GitLab, Artificial Analysis, and the appservices.
   services.synapse.bridges.github.token = private.github.key;
-  services.synapse.bridges.github.gitlab.token = vault."gitlab.com".key;
-  services.synapse.bridges.github.gitlab.host = vault."gitlab.com".host;
-  services.synapse.bridges.artificialAnalysis.apiKey = vault."artificialanalysis.ai".key;
+  services.synapse.bridges.github.gitlab.token = vault."key-gitlab".key;
+  services.synapse.bridges.github.gitlab.host = vault."key-gitlab".host;
+  services.synapse.bridges.artificialAnalysis.apiKey = vault."key-artificialanalysis".key;
   services.synapse.bridges.sms.appservice = {
-    id = vault."matrix-key-appservice_sms_kdeconnect".id;
-    asToken = vault."matrix-key-appservice_sms_kdeconnect".key;
-    hsToken = vault."matrix-key-appservice_sms_kdeconnect".hsToken;
+    id = vault."server-synapse-bridge-sms_kdeconnect".id;
+    asToken = vault."server-synapse-bridge-sms_kdeconnect".key;
+    hsToken = vault."server-synapse-bridge-sms_kdeconnect".hsToken;
   };
 
   # Nextcloud database, administrator and calendar access.
-  services.nextcloud.database.user = vault."matrix-postgres-nextcloud".user;
-  services.nextcloud.database.password = vault."matrix-postgres-nextcloud".password;
-  services.nextcloud.database.name = vault."matrix-postgres-nextcloud".db;
+  services.nextcloud.database.user = vault."login-server-nextcloud-postgres".user;
+  services.nextcloud.database.password = vault."login-server-nextcloud-postgres".password;
+  services.nextcloud.database.name = vault."login-server-nextcloud-postgres".db;
   services.nextcloud.admin.username = admin;
-  services.nextcloud.admin.password = vault."matrix-server-admin".password;
+  services.nextcloud.admin.password = vault."login-server-admin".password;
   services.nextcloud.agentTools.username = private.primary.user;
   services.nextcloud.agentTools.password = private.primary.password;
-  services.assistant.password = vault."matrix-nextcloud-agent".password;
+  services.assistant.password = vault."key-server-nextcloud-agent".key;
 
   # The agent tools' GitHub, Karakeep, CLIProxyAPI, Vaultwarden. (AnythingLLM's,
   # off since 2026-11-23: services.anythingllm.jwtSecret/sigKey/sigSalt/apiKey/
-  # openrouterApiKey = vault."matrix-key-anythingllm_jwt"/"matrix-key-anythingllm_sig_key"/
-  # "matrix-key-anythingllm_sig_salt"/"matrix-key-anythingllm_api"/"openrouter.ai".key.)
+  # openrouterApiKey = vault."key-server-anythingllm-jwt"/"key-server-anythingllm-sig_key"/
+  # "key-server-anythingllm-sig_salt"/"key-server-anythingllm-api"/"key-openrouter".key.)
   services.agentTools.github.token = private.github.key;
-  services.karakeep.nextauthSecret = vault."matrix-key-karakeep_nextauth".key;
-  services.karakeep.meiliMasterKey = vault."matrix-key-karakeep_meili".key;
-  services.karakeep.apiKey = vault."matrix-key-karakeep_api".key;
-  services.cliproxyapi.apiKey = vault."matrix-key-cliproxyapi".password;   # what CLIProxyAPI's clients send
-  services.cliproxyapi.managementKey = vault."matrix-key-cliproxyapi_management".password;   # its web panel's password (:8017/management.html)
-  services.vaultwarden.adminToken = vault."matrix-vaultwarden-admin".hash;
-  services.vaultwarden.publicDomain = vault."matrix-vaultwarden-admin".domain;
+  services.karakeep.nextauthSecret = vault."key-server-karakeep-nextauth".key;
+  services.karakeep.meiliMasterKey = vault."key-server-karakeep-meili".key;
+  services.karakeep.apiKey = vault."key-server-karakeep-api".key;
+  services.cliproxyapi.apiKey = vault."key-server-cliproxyapi".key;   # what CLIProxyAPI's clients send
+  services.cliproxyapi.managementKey = vault."key-server-cliproxyapi-management".key;   # its web panel's password (:8017/management.html)
+  services.vaultwarden.adminToken = vault."config-server-vaultwarden-admin".hash;
+  services.vaultwarden.publicDomain = vault."config-server-vaultwarden-admin".domain;
 
   # ── The user (home-manager) ─────────────────────────────────────────────
   home-manager.users.${user} = {
@@ -1118,8 +1118,8 @@ in
     ];
 
     # Host keys accepted by hand on any machine: in the vault (the item
-    # matrix-ssh-known-hosts, its field hosts), where known-hosts-import files them.
-    programs.ssh.acceptedHosts = vault.json "matrix-ssh-known-hosts" "hosts";
+    # ssh-known_hosts, its field hosts), where known-hosts-import files them.
+    programs.ssh.acceptedHosts = vault.json "ssh-known_hosts" "hosts";
 
     # The projects live on the big data disk here, not in ~/Projects: pm,
     # pmc, the tmux project keys and the agent tools all look there.
@@ -1172,26 +1172,26 @@ in
     # ── Secrets, from the vault (this user's) ─────────────────────────────
     # The main SSH key pair, who may log in and the known host keys; its
     # public half also checks signed commits (git).
-    programs.ssh.privateKey = vault."matrix-ssh-main".key;
-    programs.ssh.publicKey = vault."matrix-ssh-main".pub;
-    programs.ssh.authorizedKeys = vault."matrix-ssh-main".authorizedKeys;
-    programs.ssh.knownHosts = vault."matrix-ssh-main".knownHosts;
-    programs.ssh.knownHostsOld = vault."matrix-ssh-main".knownHostsOld;
-    programs.git.allowedSigningKey = vault."matrix-ssh-main".pub;
-    programs.glab.token = vault."gitlab.com".key;
-    programs.glab.host = vault."gitlab.com".host;
-    programs.codex.cliproxyapi.apiKey = vault."matrix-key-cliproxyapi".password;   # CLIProxyAPI's client key, for Codex
+    programs.ssh.privateKey = vault."ssh-main".key;
+    programs.ssh.publicKey = vault."ssh-main".pub;
+    programs.ssh.authorizedKeys = vault."ssh-main".authorizedKeys;
+    programs.ssh.knownHosts = vault."ssh-main".knownHosts;
+    programs.ssh.knownHostsOld = vault."ssh-main".knownHostsOld;
+    programs.git.allowedSigningKey = vault."ssh-main".pub;
+    programs.glab.token = vault."key-gitlab".key;
+    programs.glab.host = vault."key-gitlab".host;
+    programs.codex.cliproxyapi.apiKey = vault."key-server-cliproxyapi".key;   # CLIProxyAPI's client key, for Codex
     # Syncthing: this machine's identity, and the devices it pairs with, by their id.
-    services.syncthing.deviceKey = vault."matrix-syncthing-mjolnir".key;
-    services.syncthing.deviceCert = vault."matrix-syncthing-mjolnir".cert;
+    services.syncthing.deviceKey = vault."service-syncthing-mjolnir".key;
+    services.syncthing.deviceCert = vault."service-syncthing-mjolnir".cert;
     services.syncthing.deviceIds = {
-      logos = vault."matrix-syncthing-logos".id;
-      mjolnir = vault."matrix-syncthing-mjolnir".id;
-      nebuchadnezzar = vault."matrix-syncthing-nebuchadnezzar".id;
+      logos = vault."service-syncthing-logos".id;
+      mjolnir = vault."service-syncthing-mjolnir".id;
+      nebuchadnezzar = vault."service-syncthing-nebuchadnezzar".id;
     };
     programs.rclone.sections = cloud.remotes;   # rclone.conf for the Mega disk
-    services.storage-manager.music.arl = vault."deezer.android.app".key;   # sm music's Deezer login
-    services.storage-manager.music.room.password = vault."matrix-music".password;   # the music room's bot
+    services.storage-manager.music.arl = vault."key-deezer".key;   # sm music's Deezer login
+    services.storage-manager.music.room.password = vault."server-synapse-bot-music".key;   # the music room's bot
   };
 
   # The NixOS release first installed here. Never change it.

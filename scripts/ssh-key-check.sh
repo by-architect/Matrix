@@ -2,7 +2,7 @@
 # ssh-key-check.sh — can every machine log in to every other one with its key alone?
 #
 # How it works:
-#   1. Reads every machine from its vault note matrix-host-<name> (address, user, port).
+#   1. Reads every machine from its vault note host-<name> (address, user, port).
 #   2. From this machine, logs in to each one with the key only: password
 #      and keyboard-interactive switched off, a fresh connection (no shared
 #      one reused), and the main key ~/.ssh/id_rsa. Prints ok or why not.
@@ -13,7 +13,7 @@
 #   4. --all: also from each NixOS machine that answered, to every other
 #      machine, the same way (what `matrix`, ssh-link and backups need), as
 #      far as it may reach (6. below).
-#   5. --agent: also the agent tools' own key (the vault's matrix-ssh-agent item),
+#   5. --agent: also the agent tools' own key (the vault's ssh-agent item),
 #      which may only start matrix-agent-host: it must answer that program's
 #      JSON, and nothing else.
 #   6. Access (matrix.machine.access in each host file): a machine logs in
@@ -41,7 +41,7 @@ done
 command -v jq >/dev/null || { echo "jq is needed" >&2; exit 2; }
 [ -r "$key" ] || { echo "no key at $key" >&2; exit 2; }
 
-# Every machine's data, from its vault note matrix-host-<name>: one <name>.json each in hosts_dir.
+# Every machine's data, from its vault note host-<name>: one <name>.json each in hosts_dir.
 source "$repo/scripts/lib-host-data.sh"
 hosts_dir="$(host_data_dir "$repo")" || exit 2
 trap 'rm -rf "$hosts_dir"' EXIT
@@ -153,12 +153,12 @@ fi
 if [ "$agent" = 1 ]; then
   agent_key="$(mktemp)"
   trap 'rm -rf "$hosts_dir" "$access_file" "$agent_key"' EXIT
-  # The agent's key: the vault's matrix-ssh-agent item, from the copy every build
+  # The agent's key: the vault's ssh-agent item, from the copy every build
   # fetches (nx-vault pull).
   vault_copy="${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}"
   if ! vault_ssh_field agent key > "$agent_key" 2>/dev/null \
      || ! agent_host="$(vault_ssh_field agent host)"; then
-    echo "Check matrix-ssh-agent in the vault's copy ($vault_copy; nx-vault pull fetches it)." >&2
+    echo "Check ssh-agent in the vault's copy ($vault_copy; nx-vault pull fetches it)." >&2
     failures=$((failures + 1))
   else
     chmod 600 "$agent_key"

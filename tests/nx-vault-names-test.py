@@ -64,6 +64,14 @@ class VaultNames(unittest.TestCase):
         self.ciphers[item_id] = cipher
         return item_id
 
+    def fields(self, **values):
+        return [f for name, value in values.items() for f in v.field_entries(name, value, name == "key", v.SymKey(b"b" * 64))]
+
+    def add_login(self, name, user, password, folder="project", **fields):
+        key = v.SymKey(b"b" * 64)
+        return self.add(name, folder, type=1, secureNote=None, fields=self.fields(**fields),
+                        login={"username": v.encrypt(user, key), "password": v.encrypt(password, key)})
+
     def request(self, method, url, json_body=None, **kwargs):
         self.assertTrue(url.startswith(SERVER + "/"), "unexpected backup connection")
         if url.endswith("/connect/token"):
@@ -83,6 +91,13 @@ class VaultNames(unittest.TestCase):
             if item_id != self.ignore:
                 self.ciphers[item_id] = dict(json_body, id=item_id, revisionDate="2026-01-01T00:00:00Z")
             return 200, {"id": item_id}
+        if url.endswith("/delete") and method == "PUT":
+            item_id = url.split("/")[-2]
+            if item_id == self.reject:
+                return 409, {}
+            self.writes.append(item_id)
+            self.ciphers[item_id]["deletedDate"] = "today"
+            return 200, {}
         item_id = url.split("/")[-1]
         self.assertIn(item_id, self.ciphers, "unexpected item creation")
         cipher = self.ciphers[item_id]
@@ -115,19 +130,19 @@ class VaultNames(unittest.TestCase):
 
     def settings(self):
         return json.dumps({
-            "matrix-system-accounts": {
+            "config-accounts": {
                 "mailboxes": {"work": "mail.example"}, "relay": "work",
                 "cloudItems": ["cloud.example/test"], "gitItem": "git.example/test",
                 "gitMailItem": "mail.example", "playItem": "store.example",
                 "primary": "owner", "secondary": "guest", "primaryItem": "matrix-server-owner",
                 "secondaryItem": "matrix-server-guest", "legacyNames": {"server-owner": "matrix-server-owner"},
                 "musicBot": "music", "smsObserver": "@bot"},
-            "matrix-system-services": {
+            "config-services": {
                 "card": "ABCD-1234", "secondaryRoot": "/mnt/sample",
                 "extraGitUrl": "https://example.org/other", "githubOwners": ["example"], "repos": [],
                 "follow": [], "feedGroups": {}, "lists": [], "calendars": ["work"], "assistantRooms": [],
                 "roomIds": ["!sample"], "phoneUser": "test", "notifyUrl": "https://example.org/notify"},
-            "matrix-desktop-settings": {
+            "config-desktop": {
                 "settings.json": {"label": "hidden sample" * 350},
                 "plugin_settings.json": {"sshManager": {"hosts": [{"host": "192.0.2.1"}]}}},
         })
@@ -149,14 +164,14 @@ class VaultNames(unittest.TestCase):
         self.cli("import-settings", "--apply", stdin=self.settings())
         self.assertEqual(len(self.writes), 3)
         self.assertTrue(self.preview())
-        self.assertIn("server-owner -> matrix-server-owner", self.message)
+        self.assertIn("server-owner -> login-server-owner", self.message)
         self.assertEqual(evaluate('let v = import ./matrix/helpers/vault.nix {}; in v."matrix-server-owner".name',
                                   self.cache), "server-owner")
 
     def test_private_import_refuses_invalid_data_backup_and_conflicts(self):
         self.cli("import-settings", "--apply", stdin="{}", fail=True)
         self.http.assert_not_called()
-        self.add("matrix-desktop-settings")
+        self.add("config-desktop")
         self.cli("import-settings", "--apply", stdin=self.settings(), fail=True)
         self.assertIn("Conflict", self.message)
         self.assertFalse(self.writes)
@@ -182,9 +197,9 @@ class VaultNames(unittest.TestCase):
         for legacy in ({}, {"gitUrl": "https://example.org/old"}):
             services = {"extraGitUrl": "https://example.org/flutter", **legacy}
             v.write_private(v.COPY_FILE, {"version": 3, "items": {
-                "matrix-login-mjolnir": {"user": "server"},
-                "matrix-login-nebuchadnezzar": {"user": "laptop"},
-                "matrix-system-services": {"settings": json.dumps(services)},
+                "host-mjolnir": {"user": "server"},
+                "host-nebuchadnezzar": {"user": "laptop"},
+                "config-services": {"settings": json.dumps(services)},
             }})
             expr = """
               let
@@ -306,10 +321,10 @@ class VaultNames(unittest.TestCase):
 
     def test_preview_apply_and_repeat(self):
         wifi = self.add("wifi")
-        ssh = self.add("ssh-main", type=5, fields=None, secureNote=None,
+        ssh = self.add("matrix-ssh-main", type=5, fields=None, secureNote=None,
                        sshKey={"publicKey": v.encrypt("sample", v.SymKey(b"b" * 64))})
-        self.add("matrix-host-logos")
-        self.add("matrix-key-tailscale")
+        self.add("host-logos")
+        self.add("key-tailscale", fields=self.fields(key="sample", expiry="never"))
         self.add("personal.example", type=1)
         self.add("simplelogin", folder=None)
         self.add("ssh-agent", organizationId="team")
@@ -318,7 +333,7 @@ class VaultNames(unittest.TestCase):
         before = copy.deepcopy(self.ciphers)
         code = self.preview()
         self.assertRegex(code, "^[0-9a-f]{16}$")
-        self.assertIn("wifi -> matrix-system-wifi", self.message)
+        self.assertIn("wifi -> config-wifi", self.message)
         self.assertNotIn("personal.example", self.message)
         self.assertFalse(self.cache.exists())
         self.assertFalse(self.writes)
@@ -329,11 +344,78 @@ class VaultNames(unittest.TestCase):
                 if field not in ("name", "revisionDate"):
                     self.assertEqual(self.ciphers[item_id][field], value)
         data = json.loads(self.cache.read_text())
-        self.assertEqual(data["items"]["matrix-system-wifi"]["_id"], wifi)
-        self.assertEqual(data["items"]["matrix-ssh-main"]["_id"], ssh)
+        self.assertEqual(data["items"]["config-wifi"]["_id"], wifi)
+        self.assertEqual(data["items"]["ssh-main"]["_id"], ssh)
         self.assertEqual(self.cache.stat().st_mode & 0o777, 0o600)
         self.assertEqual(self.preview(), "")
         self.assertEqual(len(self.writes), 2)
+
+    def mixed_vault(self):
+        self.bot = self.add_login("matrix-aimodels", "bot", "bot-secret", generate="hex:64", expiry="never")
+        self.host = self.add("matrix-host-mjolnir", fields=self.fields(user="neo", ip="192.0.2.1"))
+        self.old_login = self.add_login("matrix-login-mjolnir", "neo", "machine-secret")
+        self.site = self.add_login("gitlab.com", "me", "site-secret", folder=None,
+                                   key="api-secret", host="gitlab.com", expiry="2027-09-26", generate="https://gitlab.com")
+        self.loose = self.add("rsshub access key", folder=None, notes=v.encrypt("loose-secret", v.SymKey(b"b" * 64)), fields=[])
+
+    def check_mixed_vault(self):
+        items = json.loads(self.cache.read_text())["items"]
+        bot = items["server-synapse-bridge-aimodels"]
+        self.assertEqual((bot["key"], bot["expire"], bot["generate"], bot["_id"]),
+                         ("bot-secret", "never", "hex:64", self.bot))
+        self.assertNotIn("password", bot)
+        self.assertEqual((items["host-mjolnir"]["password"], items["host-mjolnir"]["ip"], items["host-mjolnir"]["_id"]),
+                         ("machine-secret", "192.0.2.1", self.host))
+        self.assertNotIn("matrix-login-mjolnir", items)
+        self.assertTrue(self.ciphers[self.old_login]["deletedDate"])
+        key = items["key-gitlab"]
+        self.assertEqual((key["key"], key["host"], key["expire"], key["generate"], key["folder"]),
+                         ("api-secret", "gitlab.com", "2027-09-26", "https://gitlab.com", "Matrix"))
+        site = items["gitlab.com"]
+        self.assertEqual((site["password"], site["expire"], site["_id"]), ("site-secret", "never", self.site))
+        self.assertFalse({"key", "generate", "folder"} & site.keys())
+        loose = items["key-server-rsshub"]
+        self.assertEqual((loose["key"], loose["expire"], loose["folder"]), ("loose-secret", "unknown", "Matrix"))
+        self.assertNotIn("notes", loose)
+        self.assertEqual(self.preview(), "")
+
+    def test_secrets_become_keys_and_machine_logins_join_their_host(self):
+        self.mixed_vault()
+        lookups = """let v = import ./matrix/helpers/vault.nix {}; in builtins.toJSON [
+            v."server-synapse-bridge-aimodels".key v."matrix-aimodels".password v."host-mjolnir".password
+            v."matrix-host-mjolnir".ip v."key-gitlab".key v."key-gitlab".host v."key-gitlab".expire ]"""
+        self.cli("pull")
+        before = evaluate(lookups, self.cache)
+        self.assertEqual(json.loads(before)[:3], ["bot-secret", "bot-secret", "machine-secret"])
+        self.cli("organize", "--apply", self.preview())
+        self.assertNotIn("secret", self.message)
+        self.check_mixed_vault()
+        self.assertEqual(evaluate(lookups, self.cache), before)
+
+    def test_nothing_is_taken_away_before_its_copy_is_verified(self):
+        self.mixed_vault()
+        self.ignore = self.host
+        self.cli("organize", "--apply", self.preview(), fail=True)
+        self.assertNotIn(self.site, self.writes)
+        self.assertNotIn(self.old_login, self.writes)
+        self.ignore, self.reject = None, self.old_login
+        self.cli("organize", "--apply", self.preview(), fail=True)
+        self.assertNotIn("deletedDate", self.ciphers[self.old_login])
+        self.reject = None
+        self.cli("organize", "--apply", self.preview())
+        self.check_mixed_vault()
+
+    def test_different_copies_of_a_secret_stop_it(self):
+        self.mixed_vault()
+        self.add("key-gitlab", fields=self.fields(key="other", expiry="never"))
+        self.cli("organize", fail=True)
+        self.assertIn("key-gitlab", self.message)
+        self.ciphers.clear()
+        self.add("host-mjolnir", fields=self.fields(user="neo", password="other"))
+        self.add_login("login-mjolnir", "neo", "machine-secret")
+        self.cli("organize", fail=True)
+        self.assertIn("host-mjolnir (password)", self.message)
+        self.assertFalse(self.writes)
 
     def test_conflicts_block_every_write(self):
         for first, second in [("wifi", "wifi"), ("ssh-main", "matrix-ssh-main"), ("claude_api", "claude-api")]:
@@ -358,12 +440,12 @@ class VaultNames(unittest.TestCase):
         self.assertFalse(self.writes)
 
     def test_partial_failure_then_retry(self):
-        first = self.add("claude-oauth")
-        second = self.add("wifi")
+        first = self.add("wifi")
+        second = self.add("claude-oauth", fields=self.fields(key="sample"))
         self.reject = second
         self.cli("organize", "--apply", self.preview(), fail=True)
         self.assertEqual(self.writes, [first])
-        self.assertIn("matrix-key-claude_oauth", json.loads(self.cache.read_text())["items"])
+        self.assertIn("config-wifi", json.loads(self.cache.read_text())["items"])
         self.reject = None
         self.cli("organize", "--apply", self.preview())
         self.assertEqual(self.writes, [first, second])
@@ -386,18 +468,18 @@ class VaultNames(unittest.TestCase):
 
     def test_set_and_put_find_the_existing_id(self):
         item = self.add("wifi")
-        self.cli("set", "matrix-system-wifi", "networks", stdin="{}")
+        self.cli("set", "config-wifi", "networks", stdin="{}")
         self.cli("organize", "--apply", self.preview())
         self.cli("put", stdin=json.dumps({"items": [{"name": "wifi", "fields": {"networks": "[]"}}]}))
         self.assertEqual(self.writes, [item] * 3)
-        self.assertEqual(json.loads(self.cache.read_text())["items"]["matrix-system-wifi"]["networks"], "[]")
+        self.assertEqual(json.loads(self.cache.read_text())["items"]["config-wifi"]["networks"], "[]")
         self.add("wifi")
-        self.cli("set", "matrix-system-wifi", "networks", stdin="{}", fail=True)
+        self.cli("set", "config-wifi", "networks", stdin="{}", fail=True)
         self.assertEqual(len(self.writes), 3)
 
     def test_no_implicit_write_to_a_personal_item(self):
         self.add("t3code", folder=None, type=1)
-        self.cli("put", stdin=json.dumps({"items": [{"name": "matrix-key-t3code_pairing"}]}), fail=True)
+        self.cli("put", stdin=json.dumps({"items": [{"name": "key-server-t3code-pairing"}]}), fail=True)
         self.assertFalse(self.writes)
 
     def test_mapping_and_account_lists(self):
@@ -406,16 +488,17 @@ class VaultNames(unittest.TestCase):
         self.add("claude_api")
         self.add("claude-oauth")
         self.assertTrue(self.preview())
-        self.assertIn("claude_api -> matrix-key-claude_api", self.message)
-        self.assertIn("claude-oauth -> matrix-key-claude_oauth", self.message)
+        self.assertIn("claude_api -> key-claude-api", self.message)
+        self.assertIn("claude-oauth -> key-claude-oauth", self.message)
         self.assertIn("Kept vaultwardenUsers", self.message)
-        self.assertTrue(all(name.startswith("matrix-") for name in v.MATRIX_NAMES.values()))
+        self.assertTrue(all(v.PREFIXES.fullmatch(name) for name in v.MATRIX_NAMES.values()))
+        self.assertFalse(any(name.startswith("matrix-") for name in v.MATRIX_NAMES.values()))
         self.assertFalse(set(v.MATRIX_NAMES.values()) & v.MATRIX_NAMES.keys())
         for old, new in v.MATRIX_NAMES.items():
             self.assertEqual(v.named_items([], old), (new, []))
 
     def test_nix_reads_both_generations_without_duplicating_the_cache(self):
-        for old, new in (("wifi", "matrix-system-wifi"), ("matrix-system-wifi", "wifi")):
+        for old, new in (("wifi", "config-wifi"), ("config-wifi", "wifi")):
             v.write_private(v.COPY_FILE, {"version": 3, "items": {
                 old: {"networks": '{"test":42}'}, "ssh-main": {"pub": "sample"}}})
             expr = f'let v = import ./matrix/helpers/vault.nix {{}}; in builtins.toJSON ' \
@@ -440,7 +523,7 @@ class VaultNames(unittest.TestCase):
              assert (host "samsung").services.ssh.ownHostKey == "phone";
              "ok"
         """
-        for sample in [items, {v.MATRIX_NAMES[k]: value for k, value in items.items()}]:
+        for sample in [items, {v.MATRIX_NAMES.get(k, k): value for k, value in items.items()}]:
             v.write_private(v.COPY_FILE, {"version": 3, "items": sample})
             self.assertEqual(evaluate(expr, self.cache), "ok")
 
@@ -452,9 +535,9 @@ class VaultNames(unittest.TestCase):
             "wifi": {"networks": '{"old-network":{}}'}, "known-hosts": {"hosts": '["old-host key"]'}}})
         for script, args, item, expected in [
             ("./matrix/home/ssh/known-hosts-import.nix", [work / "known", work / "managed"],
-             "matrix-ssh-known-hosts", {"old-host key", "new-host key"}),
+             "ssh-known_hosts", {"old-host key", "new-host key"}),
             ("./modules/system/apps/network/wifi/wifi-script.nix", ["import", work, "sample", "user"],
-             "matrix-system-wifi", {"old-network", "new-network"}),
+             "config-wifi", {"old-network", "new-network"}),
         ]:
             with self.subTest(item=item):
                 body = evaluate(f"import {script} {{ pkgs.writeText = _: text: text; }}")

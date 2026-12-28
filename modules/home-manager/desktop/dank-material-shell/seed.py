@@ -39,12 +39,13 @@ def seed(defaults, directory, cache):
     private = {}
     if any(path.name in ("settings.json", "plugin_settings.json") for path in missing):
         try:
-            note = json.loads(cache.read_text())["items"]["matrix-desktop-settings"]
+            items = json.loads(cache.read_text())["items"]
+            note = items.get("config-desktop") or items["matrix-desktop-settings"]
             private = json.loads(note["settings"])
             if not all(isinstance(private[name], dict) for name in ("settings.json", "plugin_settings.json")):
                 raise ValueError
         except (OSError, ValueError, TypeError, KeyError):
-            raise SystemExit("Desktop settings unavailable. Import matrix-desktop-settings and run matrix vault pull.") from None
+            raise SystemExit("Desktop settings unavailable. Import config-desktop and run matrix vault pull.") from None
 
     for source in missing:
         settings = json.loads(source.read_text())

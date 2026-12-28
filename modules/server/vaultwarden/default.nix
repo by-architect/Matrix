@@ -20,7 +20,7 @@
 #      (the bare address), nginx answers nothing.
 #   3. No one can sign up. An account starts as an invitation on the admin
 #      page; then that address creates its account. There is no mail, so an
-#      invitation sends nothing. The accounts in the vault (matrix-vaultwarden-users)
+#      invitation sends nothing. The accounts in the vault (login-server-vaultwarden-users)
 #      are made that way by ~/Projects/MatrixProject/scripts/setup-server-vaultwarden-users.sh.
 #   4. The admin page: on the tailnet, at <url>/admin, for your own devices,
 #      behind the admin token. On a domain it is not on the internet: nginx

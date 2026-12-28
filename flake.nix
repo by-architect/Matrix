@@ -80,7 +80,7 @@
 
       # Every module gets hostName, the machine's folder name, as home-manager's
       # modules do: a module shared by the phone and the NixOS machines reads
-      # its vault note matrix-host-<name> and its matrix.machine with it, without a
+      # its vault note host-<name> and its matrix.machine with it, without a
       # loop through config.networking.hostName.
       # Home Manager is imported as on the NixOS machines: Nixup runs its NixOS
       # module, so a phone has home-manager.users.<user> like they do.

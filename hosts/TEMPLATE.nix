@@ -2,7 +2,7 @@
 #
 # How to use it:
 #   1. Copy this file to hosts/<name>/default.nix, and make its vault note
-#      matrix-host-<name> (setup-vault-hosts.sh, or in Bitwarden with the fields
+#      host-<name> (setup-vault-hosts.sh, or in Bitwarden with the fields
 #      of the others). The flake finds the new folder by itself.
 #   2. Uncomment the imports this machine uses: an imported module is on,
 #      and brings what it needs with it.
@@ -16,10 +16,10 @@
 
 let
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "<name>";
-  user = vault."matrix-login-<name>".user;   # the main user: the name of its login item in the vault
+  user = vault."host-<name>".user;   # the main user: the user of this machine's vault item
   home = "/home/${user}";
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (nx-vault list)
-  me = vault."matrix-host-<name>";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
+  me = vault."host-<name>";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
   homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine's home, from its vault note
 in
@@ -134,7 +134,7 @@ in
     # ../../modules/server/wazuh                          # A security monitor (SIEM) for the logs of your machines
   ];
 
-  networking.hostName = "<name>";                         # also picks its vault note matrix-host-<name>
+  networking.hostName = "<name>";                         # also picks its vault note host-<name>
 
   # ── Every machine ───────────────────────────────────────────────────────
   # What all the machines have.
@@ -176,7 +176,7 @@ in
   # services.matrix.cleanAbovePercent = 94;
 
   # The main user: its name and password from the vault (the item
-  # matrix-login-<name>), its full name from its vault note matrix-host-<name>. A plain password
+  # host-<name>), its full name from its vault note host-<name>. A plain password
   # lands in /nix/store as it is, where every program on the machine can
   # read it: fine on a machine only you use. A machine on the open internet
   # takes hashedPassword instead (`mkpasswd -m yescrypt`).
@@ -190,7 +190,7 @@ in
     # Its services run without a login: user services start at boot and
     # survive logout, like system services.
     linger = true;
-    password = vault."matrix-login-<name>".password;
+    password = vault."host-<name>".password;
     # uid = 1001;   (a fixed user id, when a drive's mount options need one)
   };
   programs.zsh.enable = true;   # the user's shell, enabled system-wide too
@@ -372,7 +372,7 @@ in
 
   # ---- matrix/system/openvpn -------------------------------------------
   # programs.matrix-vpn.stateDir = "/var/lib/matrix/openvpn";  # Where the kept configs are
-  # programs.matrix-vpn.users = [ <the main user, from its vault note matrix-host-<name>> ];  # Users who may connect and disconnect without sudo (the group matrix-vpn)
+  # programs.matrix-vpn.users = [ <the main user, from its vault note host-<name>> ];  # Users who may connect and disconnect without sudo (the group matrix-vpn)
 
   # ---- matrix/system/security-manager ----------------------------------
   # services.security-manager.bootBackfill = 10;          # How many past boots to record on the watcher's first run
@@ -398,7 +398,7 @@ in
   # services.ssh.mounts.enable = true;                    # Mount each reachable machine's home folder at /mnt/ssh-<name>
   # services.ssh.ownHostKey = null;                       # A host key of its own, for a machine whose group has no key pair (a test…
   # services.ssh.passwordLogin = false;                   # Allow logging in over SSH with a password, not only a key
-  # services.ssh.port = <sshPort in this machine's vault note matrix-host-<name>>;  # Port the SSH server listens on
+  # services.ssh.port = <sshPort in this machine's vault note host-<name>>;  # Port the SSH server listens on
   # services.ssh.privateKey = …;                          # The private half of this machine's key pair: its host key (and on a phone,…
   # services.ssh.publicKey = …;                           # The public half of that key pair
   # services.ssh.tailnetOnly = true;                      # Open the SSH port on the tailnet (tailscale0) only
@@ -425,7 +425,7 @@ in
   # programs.matrix-tor.priority = 5150;                  # Priority of the rule that sends Tor's own connections to that table;…
   # programs.matrix-tor.stateDir = "/var/lib/matrix/tor";  # Where the switch and the order are kept; the group matrix-vpn may write to…
   # programs.matrix-tor.table = 9040;                     # Routing table that holds the Wi-Fi's or cable's way out for Tor's own…
-  # programs.matrix-tor.users = [ <the main user, from its vault note matrix-host-<name>> ];  # Users who may switch Tor without sudo (the group matrix-vpn) and talk to…
+  # programs.matrix-tor.users = [ <the main user, from its vault note host-<name>> ];  # Users who may switch Tor without sudo (the group matrix-vpn) and talk to…
 
   # ---- matrix/system/voice ---------------------------------------------
   # services.voice.address = <this host's Tailscale address>;  # Address it listens on: the tailnet one, so nothing on the home network…
@@ -489,7 +489,7 @@ in
   # ---- modules/system/apps/network/wifi --------------------------------
   # programs.wifi.networks = { };                         # The Wi-Fi networks to add where this machine has no profile for them, by…
   # programs.wifi.user = …;                               # The user nx-vault runs as, to file the networks NetworkManager saves into…
-  # programs.wifi.vaultItem = "matrix-system-wifi";       # The vault item the networks NetworkManager saves are filed into
+  # programs.wifi.vaultItem = "config-wifi";       # The vault item the networks NetworkManager saves are filed into
 
   # ---- modules/system/apps/openshell -----------------------------------
   # programs.openshell.port = 8016;                       # Port of the server's gateway: services.openshell.port there

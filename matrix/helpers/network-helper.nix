@@ -2,7 +2,7 @@
 # machines may reach which (matrix.machine.access in each host file).
 #
 # How it works:
-#   1. Reads each machine's vault note matrix-host-<name> (NixOS machines and the phones), through
+#   1. Reads each machine's vault note host-<name> (NixOS machines and the phones), through
 #      ./host-data.nix.
 #   2. Gives each machine one clear record:
 #        ip       its Tailscale address (100.x.y.z) — the address to use
@@ -19,7 +19,7 @@
 #                 consumableNetwork, sync), from its host file (machines.nix)
 #        description  its "description" ("Main Server"), or ""
 #        access   the machines it may reach: "all", or a list of names (7 below)
-#        sshKey   the key pair it logs in with, the vault's matrix-ssh-<sshKey>: "main" when it
+#        sshKey   the key pair it logs in with, the vault's ssh-<sshKey>: "main" when it
 #                 reaches all, its own name otherwise; keyPair: that pair, or null
 #        tailscale  "member" (logged in as you: it reaches all) or "guest" (tagged tag:<name>)
 #        adbKey   its adb's public key (adb.publicKey), or null
@@ -27,11 +27,11 @@
 #      machine only) and anyAddress (0.0.0.0, every network card).
 #   4. hostKeys: each machine's SSH host key ("<type> <key>"), for
 #      known_hosts. A machine whose key pair is in the vault (the item
-#      matrix-ssh-<sshKey>: matrix-ssh-main for the machines that reach all) uses that
+#      ssh-<sshKey>: ssh-main for the machines that reach all) uses that
 #      key, on NixOS and on a Nixup phone alike (see matrix/system/ssh.nix);
 #      one with a host key of its own (ssh.hostKeyPub in its file, a test
 #      phone's) is known by that; another one keeps the key already recorded
-#      for its address in matrix-ssh-main's known hosts, so a new port does not make
+#      for its address in ssh-main's known hosts, so a new port does not make
 #      it a stranger.
 #
 #   5. forHost <name>: all of the above plus `self`, that machine's own
@@ -39,9 +39,9 @@
 #      and `peers`.
 #
 #   6. A machine on the open internet (public: true in its vault note
-#      matrix-host-<name>, like osiris) is left out of `hosts`, and
+#      host-<name>, like osiris) is left out of `hosts`, and
 #      reaches none. Every list of trusted machines is built from `hosts` (who
-#      may log in over SSH, whose host key is matrix-ssh-main's, the /mnt/ssh-*
+#      may log in over SSH, whose host key is ssh-main's, the /mnt/ssh-*
 #      mounts, what matrix watches, Syncthing's devices), so nothing broken
 #      on that machine reaches the others through them. It still gets its
 #      own record as `self`, and `publicHosts` lists them for whoever needs to
@@ -89,19 +89,19 @@ let
   # the tailnet's name, and each machine's SSH key pair.
   vault = import ./vault.nix { };
   lines = text: builtins.filter (l: builtins.isString l && l != "") (builtins.split "\n" text);
-  # A key pair: the vault's item matrix-ssh-<sshKey>, as lines, the shape
+  # A key pair: the vault's item ssh-<sshKey>, as lines, the shape
   # the code below reads: id_rsa (only to tell there is one), id_rsa_pub,
   # authorized_keys and known_hosts. null when the vault has none.
   keyPairOf = key:
-    let v = vault.items."matrix-ssh-${key}" or vault.items."ssh-${key}" or null; in
+    let v = vault.items."ssh-${key}" or vault.items."matrix-ssh-${key}" or null; in
     if v == null || !(v ? key) then null
     else { id_rsa = lines v.key; id_rsa_pub = lines v.pub; }
       // (if v ? authorizedKeys then { authorized_keys = lines v.authorizedKeys; } else { })
       // (if v ? knownHosts then { known_hosts = lines v.knownHosts; } else { });
 
-  # The tailnet's DNS suffix, e.g. "tail1234.ts.net": the vault's matrix-key-tailscale
+  # The tailnet's DNS suffix, e.g. "tail1234.ts.net": the vault's key-tailscale
   # item, field tailnet. Shared by every host.
-  tailnet = vault."matrix-key-tailscale".tailnet or "";
+  tailnet = vault."key-tailscale".tailnet or "";
 
   # Only the attributes whose names pass `keep`, as lib.filterAttrs (this
   # file takes no lib, so any file can import it).
@@ -109,7 +109,7 @@ let
     (builtins.filter (name: keep name attrs.${name}) (builtins.attrNames attrs)));
   joinNames = names: builtins.concatStringsSep ", " names;
 
-  # Every machine's data, from its vault note matrix-host-<name> (./host-data.nix), by its name.
+  # Every machine's data, from its vault note host-<name> (./host-data.nix), by its name.
   hostData = import ./host-data.nix { };
   publicNames = builtins.filter (name: hostData.${name}.public or false) (builtins.attrNames hostData);
 
@@ -126,7 +126,7 @@ let
     else if builtins.isList access then
       let unknown = builtins.filter (other: !(hostData ? ${other})) access; in
       if unknown == [ ] then access
-      else throw "${where}: ${name} may reach ${joinNames unknown}, which has no host file added to git (the flake build needs it), or no note matrix-host-<name> in the vault (setup-vault-hosts.sh makes one)."
+      else throw "${where}: ${name} may reach ${joinNames unknown}, which has no host file added to git (the flake build needs it), or no note host-<name> in the vault (setup-vault-hosts.sh makes one)."
     else throw "${where}: access is \"all\", \"none\" or a list of machines, not ${builtins.toJSON access}.";
 
   record = name:
@@ -151,8 +151,8 @@ let
       description = h.description or "";
       # The machines it may reach: "all", or a list of names (7 above).
       access = accessOf name;
-      # The key pair it logs in with and is known by, the vault's matrix-ssh-<sshKey>: matrix-ssh-main for a machine that
-      # reaches all, one of its own (matrix-ssh-<name>) for any other, so it never holds the key every machine
+      # The key pair it logs in with and is known by, the vault's ssh-<sshKey>: ssh-main for a machine that
+      # reaches all, one of its own (ssh-<name>) for any other, so it never holds the key every machine
       # trusts. null when the vault has none (a machine that reaches none needs none).
       sshKey = if accessOf name == "all" then "main" else name;
       keyPair = keyPairOf (if accessOf name == "all" then "main" else name);
@@ -236,7 +236,7 @@ let
 in
 net // {
   # The same, with `self`: the record of the machine named (its own
-  # vault note matrix-host-<name>), and its links by access (7 above).
+  # vault note host-<name>), and its links by access (7 above).
   forHost = name: net // {
     self = allHosts.${name} or { };
     reachable = pick (other: _: canReach name other) hosts;

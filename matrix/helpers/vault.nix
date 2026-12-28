@@ -63,28 +63,83 @@ let
     then throw "vault: ${toString value._duplicates} items in the vault are called \"${name}\": rename all but one, or take them all as vault.blocks.\"${name}\"."
     else if old then joinPieces value
     else value;
-  # A machine can rebuild before, during or after the rename, even from an older backup.
-  # Leave the actual cache, expiry list and browser logins alone. Resolve aliases only at lookup time.
-  # The private alias list preserves older mail and server login names during migration.
+  # Item names start with what the item is: host- login- ssh- server- service- key- config-. A machine can
+  # rebuild before, during or after the rename, even from an older backup, so every older name still finds its
+  # item here. The cache itself, the expiry list and the browser's logins keep the real names.
   sharedNames = import ../system/nx-vault/vault-script.nix { namesOnly = true; };
-  accountSettings = data.items."matrix-system-accounts".settings or "{}";
-  privateNames = (builtins.fromJSON accountSettings).legacyNames or { };
-  allowed = name:
-    builtins.match "(mail|server)-[A-Za-z0-9_-]+" name != null
-    && builtins.match "matrix-(mail|server)-[a-z0-9_-]+" privateNames.${name} != null
-    && !(sharedNames ? ${name}) && !(builtins.elem privateNames.${name} (builtins.attrValues sharedNames));
-  names = sharedNames // builtins.listToAttrs (map (name: { inherit name; value = privateNames.${name}; })
-    (builtins.filter allowed (builtins.attrNames privateNames)));
+  accountSettings = data.items."config-accounts".settings or data.items."matrix-system-accounts".settings or "{}";
+  givenNames = (builtins.fromJSON accountSettings).legacyNames or { };
+  # The private alias list keeps the older mail and server login names, which are not in this repository.
+  privateNames = builtins.listToAttrs (map (name: { inherit name; value = givenNames.${name}; })
+    (builtins.filter (name:
+      builtins.match "(mail|server)-[A-Za-z0-9_-]+" name != null
+      && builtins.match "(matrix|login)-(mail|server)-[a-z0-9_-]+" givenNames.${name} != null
+      && !(sharedNames ? ${name}) && !(sharedNames ? ${givenNames.${name}})) (builtins.attrNames givenNames)));
+  canonical = name:
+    let
+      given = privateNames.${name} or name;
+      shared = sharedNames.${given} or given;
+      part = builtins.match "matrix-(host|server|mail)-(.+)" shared;
+      kind = builtins.head part;
+    in
+    if part == null then shared
+    else (if kind == "host" then "host-" else "login-${kind}-") + builtins.elemAt part 1;
   withNames = raw:
     let
-      groups = builtins.groupBy (n: names.${n} or n) (builtins.attrNames raw);
+      groups = builtins.groupBy canonical (builtins.attrNames raw);
       resolve = name: matches:
         if builtins.length matches == 1 then raw.${builtins.head matches}
         else throw "vault: conflicting names for ${name}. Check the old and new items in Vaultwarden.";
       currentNames = builtins.mapAttrs resolve groups;
-      aliases = builtins.filter (n: currentNames ? ${names.${n}}) (builtins.attrNames names);
-    in currentNames // builtins.listToAttrs (map (n: { name = n; value = currentNames.${names.${n}}; }) aliases);
-  items = withNames (builtins.mapAttrs item (data.items or { }));
+      olderNames = name:
+        let
+          host = builtins.match "host-(.+)" name;
+          login = builtins.match "login-((server|mail)-.+)" name;
+        in
+        if host != null then [ "matrix-${name}" ]
+        else if login != null then [ "matrix-${builtins.head login}" ]
+        else [ ];
+      aliases = builtins.filter (n: canonical n != n && currentNames ? ${canonical n})
+        (builtins.attrNames sharedNames ++ builtins.attrNames privateNames
+          ++ builtins.concatMap olderNames (builtins.attrNames currentNames));
+    in currentNames // builtins.listToAttrs (map (n: { name = n; value = currentNames.${canonical n}; }) aliases);
+
+  # A secret made for a server, a service or an app is the item's key. One still kept as a login's password reads
+  # the same, and a login item called key-… or server-… gives its key as password too.
+  withKey = name: value:
+    if builtins.match "(key|server|service)-.*" (canonical name) == null then value
+    else if value ? key then { password = value.key; } // value
+    else if value ? password then value // { key = value.password; }
+    else value;
+  # A machine's own login is in its item host-<name>. Until it is moved there it is the item login-<name>.
+  withLogin = raw: name: value:
+    let
+      host = builtins.match "host-(.+)" (canonical name);
+      machine = builtins.head host;
+      login = raw."matrix-login-${machine}" or raw."login-${machine}" or { };
+      moved = builtins.listToAttrs (map (n: { name = n; value = login.${n}; })
+        (builtins.filter (n: login ? ${n}) [ "user" "password" "hashedPassword" ]));
+    in
+    if host == null then value else moved // value;
+  # Keys with an item of their own. Until they are moved there they are fields of the website's login.
+  ownKeys = {
+    "key-github" = (builtins.fromJSON accountSettings).gitItem or "github.com";
+    "key-gitlab" = "gitlab.com";
+    "key-openrouter" = "openrouter.ai";
+    "key-artificialanalysis" = "artificialanalysis.ai";
+    "key-deezer" = "deezer.android.app";
+  };
+  withOwnKeys = raw:
+    let
+      missing = builtins.filter (n: !(raw ? ${n}) && raw ? ${ownKeys.${n}}) (builtins.attrNames ownKeys);
+      keyOf = n:
+        let login = raw.${ownKeys.${n}}; in
+        builtins.listToAttrs (map (f: { name = f; value = login.${f}; })
+          (builtins.filter (f: login ? ${f}) [ "key" "host" "expire" "generate" ])) // { name = n; };
+    in
+    builtins.listToAttrs (map (n: { name = n; value = keyOf n; }) missing) // raw;
+  opened = builtins.mapAttrs item (data.items or { });
+  items = withNames (withOwnKeys (builtins.mapAttrs (name: value: withLogin opened name (withKey name value)) opened));
 
   helpers = {
     inherit items;

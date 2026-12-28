@@ -58,7 +58,7 @@ except (OSError, ValueError) as error:
     print(f"known-hosts: cannot read the vault's copy {VAULT_COPY}: {error}")
     sys.exit(1)
 items = copy["items"]
-names = ("matrix-ssh-known-hosts", "known-hosts")
+names = ("ssh-known_hosts", "matrix-ssh-known-hosts", "known-hosts")
 matches = [items[n] for n in (names if item in names else (item,)) if n in items]
 if len(matches) > 1 or any("_duplicates" in entry for entry in matches):
     sys.exit("known-hosts: conflicting vault items. Resolve them before saving keys.")

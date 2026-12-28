@@ -61,8 +61,8 @@ class IssueComments(unittest.IsolatedAsyncioTestCase):
             sample = Path(folder) / "settings.json"
             for accounts in (["Example", "Team"], []):
                 sample.write_text(json.dumps({"version": 3, "items": {
-                    "matrix-system-services": {"settings": json.dumps({"githubOwners": accounts})},
-                    "matrix-system-accounts": {"settings": json.dumps({"gitItem": "example.invalid"})},
+                    "config-services": {"settings": json.dumps({"githubOwners": accounts})},
+                    "config-accounts": {"settings": json.dumps({"gitItem": "example.invalid"})},
                     "example.invalid": {"user": "Example"},
                 }}))
                 self.assertEqual(evaluate(expr, sample), accounts or ["Example"])

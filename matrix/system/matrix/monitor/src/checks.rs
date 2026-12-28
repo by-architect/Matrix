@@ -534,7 +534,7 @@ mod tests {
     #[test]
     fn secrets_are_only_in_their_own_panel() {
         let vault = vec![
-            row("warn", "secret", "matrix-key-tailscale", "expiry unknown — find out"),
+            row("warn", "secret", "key-tailscale", "expiry unknown — find out"),
             row("pass", "secret", "gitlab.com", "271 days left, until 2027-09-26"),
             row("fail", "secret", "pairing", "EXPIRED 28 days ago, on 2026-11-30"),
             row("pass", "secret", "tailscale key expiry", "expiry disabled for this node"),
@@ -547,7 +547,7 @@ mod tests {
         }
         let (list, never) = secrets(&st);
         let got: Vec<(&str, Option<i64>)> = list.iter().map(|s| (s.name.as_str(), s.days)).collect();
-        assert_eq!(got, [("matrix-key-tailscale", None), ("gitlab.com", Some(271)), ("pairing", Some(-28)), ("tailscale key (logos)", Some(-1))]);
+        assert_eq!(got, [("key-tailscale", None), ("gitlab.com", Some(271)), ("pairing", Some(-28)), ("tailscale key (logos)", Some(-1))]);
         assert_eq!(never, 348, "the vault's, and both PCs' own keys");
     }
 }

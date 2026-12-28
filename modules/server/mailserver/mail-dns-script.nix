@@ -272,7 +272,7 @@
   }
 
   if [ -n "$PLACEHOLDERS" ]; then
-    echo "Placeholders: $PLACEHOLDERS. Put the real domains into the vault item matrix-mail-server (make-mail-account.sh, in the project's scripts folder, does it) and rebuild; until then these records are only an example." >&2
+    echo "Placeholders: $PLACEHOLDERS. Put the real domains into the vault item config-server-mail (make-mail-account.sh, in the project's scripts folder, does it) and rebuild; until then these records are only an example." >&2
     echo
   fi
 

@@ -35,7 +35,7 @@ let
     else "https://${cfg.serverDnsName}:${toString cfg.port}";
 
   # `matrix vault create-key t3` (keyMaker): a one-time pairing link for T3 Code (modules/server/t3code), made by
-  # T3 Code in its sandbox on the server, through this gateway, and put into the vault as the login matrix-key-t3code_pairing; its link
+  # T3 Code in its sandbox on the server, through this gateway, and put into the vault as the login key-server-t3code-pairing; its link
   # opens on the device that should be paired (Bitwarden's launch button, or the QR code printed here).
   t3BaseUrl = "http://${cfg.serverDnsName}:${toString cfg.t3code.port}";
   t3Maker = pkgs.writeShellApplication {
@@ -64,14 +64,14 @@ let
         echo "T3 Code pairing link (one device, until ''${expires%%T*}):"
         echo "  $url"
         qrencode -t ANSIUTF8 "$url"
-        echo "Open it on the device: from the vault (the login matrix-key-t3code_pairing), or scan the code with the phone app."
+        echo "Open it on the device: from the vault (the login key-server-t3code-pairing), or scan the code with the phone app."
       } >&2
 
       jq -n --arg label "$label" --arg credential "$credential" --arg url "$url" --arg base "$base_url" \
         --arg expiry "''${expires%%T*}" '{items: [{
-          name: "matrix-key-t3code_pairing", kind: "login", user: $label, password: $credential, urls: [$url, $base],
+          name: "key-server-t3code-pairing", kind: "login", user: $label, urls: [$url, $base],
           notes: "A one-time T3 Code pairing link: open it on the device to pair (or paste it into Add environment). matrix vault create-key t3 makes a new one.",
-          fields: {expiry: $expiry, generate: "matrix vault create-key t3"}
+          fields: {key: $credential, expiry: $expiry, generate: "matrix vault create-key t3"}
         }]}'
     '';
   };
@@ -141,7 +141,7 @@ in
       type = lib.types.attrs;
       readOnly = true;
       default = {
-        description = "A one-time T3 Code pairing link (7 days), as the login matrix-key-t3code_pairing: open it on the device to pair";
+        description = "A one-time T3 Code pairing link (7 days), as the login key-server-t3code-pairing: open it on the device to pair";
         program = t3Maker;
       };
       defaultText = lib.literalExpression ''{ description = "A one-time T3 Code pairing link …"; program = <matrix-vault-key-t3>; }'';

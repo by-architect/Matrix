@@ -3,12 +3,12 @@
 # How it works:
 #   1. On each rebuild, copies the key pair, authorized_keys and known_hosts
 #      (the options below, from the vault) into ~/.ssh. Copies, not links, so
-#      the file permissions are right. The key pair is the vault's matrix-ssh-main for
-#      a machine that reaches all (matrix.machine.access), matrix-ssh-<its name> for
+#      the file permissions are right. The key pair is the vault's ssh-main for
+#      a machine that reaches all (matrix.machine.access), ssh-<its name> for
 #      any other: a machine that reaches none (a test phone) has none, so it
 #      gets no key to log in anywhere. authorized_keys is the keys of the
 #      machines that may reach this one. A machine on the open internet
-#      (osiris), trusted by none, keeps matrix-ssh-main's, as before.
+#      (osiris), trusted by none, keeps ssh-main's, as before.
 #   2. Shares one connection per host for 10 minutes, and notices a dead
 #      connection within about 30 seconds. On machines with ssh-link
 #      (matrix/system/ssh-link), that shared connection to each
@@ -20,15 +20,15 @@
 #      known by its address on the local network.
 #   4. A host key accepted by hand (`ssh` asked, you said yes) survives the
 #      next rebuild, and known-hosts-import files it into the vault (the item
-#      matrix-ssh-known-hosts, its field hosts) as soon as it is accepted: every machine
+#      ssh-known_hosts, its field hosts) as soon as it is accepted: every machine
 #      trusts the host after its next rebuild, as the host files hand those
-#      keys back here (programs.ssh.acceptedHosts = vault.json "matrix-ssh-known-hosts"
+#      keys back here (programs.ssh.acceptedHosts = vault.json "ssh-known_hosts"
 #      "hosts";). The vault is fetched first, so a key another machine filed
 #      meanwhile stays; off the tailnet the import tries again.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/matrix/home/ssh ];
-#              with the key pair and the known hosts: programs.ssh = { privateKey = vault."matrix-ssh-main".key;
-#              publicKey = vault."matrix-ssh-main".pub; knownHosts = …; knownHostsOld = …; };
+#              with the key pair and the known hosts: programs.ssh = { privateKey = vault."ssh-main".key;
+#              publicKey = vault."ssh-main".pub; knownHosts = …; knownHostsOld = …; };
 # Settings:    privateKey, publicKey, authorizedKeys (a public machine), knownHosts,
 #              knownHostsOld and acceptedHosts (the keys accepted by hand), in the host file
 #              from the vault
@@ -39,8 +39,8 @@ let
   # A text from the vault: one string, or a list of lines.
   text = lib.types.either lib.types.str (lib.types.listOf lib.types.str);
 
-  # Whether this machine is a trusted one, and whether it has a key pair (1. above): matrix-ssh-main when it reaches all,
-  # its own otherwise, none when the vault has none; a public machine keeps matrix-ssh-main's. The pair itself is
+  # Whether this machine is a trusted one, and whether it has a key pair (1. above): ssh-main when it reaches all,
+  # its own otherwise, none when the vault has none; a public machine keeps ssh-main's. The pair itself is
   # privateKey and publicKey.
   inGroup = (net.self ? access) && !(net.self.public or false);
   hasKeyPair = !inGroup || net.self.keyPair != null;
@@ -133,8 +133,8 @@ in
       Host keys accepted by hand on any machine, as known_hosts lines.
 
       The known-hosts-import unit files them into the vault (the item
-      matrix-ssh-known-hosts, its field hosts); a host reads them back from there:
-      vault.json "matrix-ssh-known-hosts" "hosts".
+      ssh-known_hosts, its field hosts); a host reads them back from there:
+      vault.json "ssh-known_hosts" "hosts".
     '';
   };
 
@@ -183,7 +183,7 @@ in
       Install.WantedBy = [ "default.target" ];
       Service = {
         Type = "oneshot";
-        ExecStart = "${pkgs.python3}/bin/python3 ${knownHostsImport} %h/.ssh/known_hosts %h/.ssh/known_hosts.managed matrix-ssh-known-hosts hosts";
+        ExecStart = "${pkgs.python3}/bin/python3 ${knownHostsImport} %h/.ssh/known_hosts %h/.ssh/known_hosts.managed ssh-known_hosts hosts";
         Restart = "on-failure";
         RestartSec = "2min";
       };

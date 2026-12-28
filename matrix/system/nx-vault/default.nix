@@ -104,7 +104,7 @@ let
         exit 1
       fi
       jq -n --arg token "$token" --arg expiry "$(date -d '+365 days' +%Y-%m-%d)" '{items: [{
-        name: "matrix-key-claude_oauth",
+        name: "key-claude-oauth",
         fields: {key: $token, expiry: $expiry, generate: "matrix vault create-key claude"}
       }]}'
     '';

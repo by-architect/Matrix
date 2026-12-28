@@ -293,28 +293,39 @@ check "check-password --from-vault: the password of the vault's own login item, 
 echo "== Renaming existing Matrix items in place =="
 wifi_id="$(make A '{"type":2,"name":"wifi","folderId":"'"$folder"'","secureNote":{"type":0},"notes":"keep this","favorite":true,"fields":[{"name":"networks","value":"{}","type":1}]}')"
 login_id="$(make A '{"type":1,"name":"login-mjolnir","folderId":"'"$folder"'","login":{"username":"sample","password":"test","uris":[{"uri":"https://example.org"}]}}')"
+make A '{"type":2,"name":"matrix-host-mjolnir","folderId":"'"$folder"'","secureNote":{"type":0},"fields":[{"name":"ip","value":"192.0.2.1","type":0}]}' > /dev/null
+make A '{"type":1,"name":"matrix-aimodels","folderId":"'"$folder"'","login":{"username":"bot","password":"botpw"},"fields":[{"name":"generate","value":"hex:64","type":0}]}' > /dev/null
+make A '{"type":1,"name":"gitlab.com","login":{"username":"me","password":"sitepw"},"fields":[{"name":"API key","value":"glkey","type":1},{"name":"Expires","value":"2027-09-26","type":0}]}' > /dev/null
 preview="$(nxv organize --plan-id)"
 check "preview offers an approval code" test -n "$preview"
 check "a different preview cannot run" fails_with "preview has changed" organize --apply expired
 check "rename the note, login and SSH key and verify them" nxv organize --apply "$preview"
 check "the local copy has the new name only" copy \
-  "'wifi' not in c['items'] and c['items']['matrix-system-wifi']['_id'] == '$wifi_id'"
+  "'wifi' not in c['items'] and c['items']['config-wifi']['_id'] == '$wifi_id'"
 second="$(nxv organize --plan-id)"
 check "nothing to do on the second run" test -z "$second"
 bwin A sync >/dev/null
 bwin A get item "$wifi_id" > "$WORK/bw-renamed.json"
-bwin A get item "$login_id" > "$WORK/bw-account.json"
-bwin A get item matrix-ssh-main > "$WORK/bw-key.json"
-check "bw sees the renamed login with its original credentials and address" "$PY" -c "
-import json; i = json.load(open('$WORK/bw-account.json'))
-assert i['name'] == 'matrix-login-mjolnir' and i['login']['username'] == 'sample'
-assert i['login']['password'] == 'test' and i['login']['uris'][0]['uri'] == 'https://example.org'"
-check "bw sees the renamed SSH key with its original id and key pair" "$PY" -c "
-import json; a = json.load(open('$WORK/bw-ssh-main.json')); b = json.load(open('$WORK/bw-key.json'))
-assert a['id'] == b['id'] and a['sshKey'] == b['sshKey']"
+bwin A get item host-mjolnir > "$WORK/bw-host.json"
+bwin A get item server-synapse-bridge-aimodels > "$WORK/bw-bot.json"
+bwin A get item key-gitlab > "$WORK/bw-key.json"
+bwin A get item gitlab.com > "$WORK/bw-site.json"
+bwin A list items --trash > "$WORK/bw-trash.json"
+check "bw sees the machine's login in its host item, and the old login in the trash" "$PY" -c "
+import json; i = json.load(open('$WORK/bw-host.json')); f = {x['name']: x['value'] for x in i['fields']}
+assert f['user'] == 'sample' and f['password'] == 'test' and f['ip'] == '192.0.2.1'
+assert '$login_id' in [t['id'] for t in json.load(open('$WORK/bw-trash.json'))]"
+check "bw sees the bot's secret as its key, with an expiry" "$PY" -c "
+import json; i = json.load(open('$WORK/bw-bot.json')); f = {x['name']: x['value'] for x in i['fields']}
+assert f['key'] == 'botpw' and f['expiry'] == 'unknown' and f['generate'] == 'hex:64' and not i['login'].get('password')"
+check "bw sees the website's API key in an item of its own" "$PY" -c "
+import json; k = json.load(open('$WORK/bw-key.json')); s = json.load(open('$WORK/bw-site.json'))
+f = {x['name']: x['value'] for x in k['fields']}
+assert f['key'] == 'glkey' and f['expiry'] == '2027-09-26' and k['folderId'] == '$folder'
+assert s['login']['password'] == 'sitepw' and 'API key' not in [x['name'] for x in s['fields']]"
 check "bw sees the same note, folder, favorite and hidden field under the new name" "$PY" -c "
 import json; i = json.load(open('$WORK/bw-renamed.json'))
-assert i['name'] == 'matrix-system-wifi' and i['folderId'] == '$folder' and i['favorite']
+assert i['name'] == 'config-wifi' and i['folderId'] == '$folder' and i['favorite']
 assert i['notes'] == 'keep this' and i['fields'][0]['value'] == '{}' and i['fields'][0]['type'] == 1"
 
 echo "== vault.nix reads the copy =="

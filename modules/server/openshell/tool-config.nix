@@ -28,14 +28,14 @@ in
       binary = "gh";
       keyVariable = "GH_TOKEN";
       host = "api.github.com";
-      item = "matrix-system-accounts";  # setup-script looks up its gitItem at runtime
+      item = "key-github";
       header = "authorization";
     };
     matrix-gitlab = {
       binary = "glab";
       keyVariable = "GITLAB_TOKEN";
       host = home.programs.glab.host or "gitlab.com";
-      item = "gitlab.com";
+      item = "key-gitlab";
       header = "private-token";
     };
   };

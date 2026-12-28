@@ -157,7 +157,7 @@ in
         services.agent asks CLIProxyAPI, which refuses a request without its
         key. Set it in the host file from the vault:
 
-          services.cliproxyapi.apiKey = vault."matrix-key-cliproxyapi".password;
+          services.cliproxyapi.apiKey = vault."key-server-cliproxyapi".key;
       '';
     }
   ];

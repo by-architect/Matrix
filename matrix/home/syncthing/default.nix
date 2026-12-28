@@ -43,7 +43,7 @@
 { config, pkgs, lib, hostName, ... }:
 let
   cfg = config.services.syncthing;
-  # This machine's data (its user), from its vault note matrix-host-<name> (../../helpers/host-data.nix).
+  # This machine's data (its user), from its vault note host-<name> (../../helpers/host-data.nix).
   hostData = (import ../../helpers/host-data.nix { }).${hostName} or { };
   # Every machine's matrix.machine, from its host file (../../helpers/machines.nix): this one's kind (a phone
   # configured by Seraph, whether it may sync over mobile data) and folders, and the folders of the others.

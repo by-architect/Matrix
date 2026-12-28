@@ -9,7 +9,7 @@
 # domain only you use links all your aliases together.
 # Besides those: boot, network, SSH, the user with zsh.
 #
-# It is not one of the trusted machines. Its vault note matrix-host-osiris says
+# It is not one of the trusted machines. Its vault note host-osiris says
 # "public": true, so network-helper leaves it out of every other machine's
 # lists: none of them lets it log in over SSH, mounts it or watches it. It
 # imports none of the modules that put shared secrets into /nix/store, which
@@ -20,16 +20,16 @@
 # Install (wipes the disk):  ~/Projects/MatrixProject/scripts/setup-server-nixos.sh
 # Update it from the laptop: ~/Projects/MatrixProject/scripts/publish-server-release.sh
 #
-# The addresses and the network card come from its vault note matrix-host-osiris
+# The addresses and the network card come from its vault note host-osiris
 # ("network"); the Hetzner firewall in front of it lets in SSH from home
 # only, ping, and from everywhere: 25, 465 and 993 (mail), 80 and 443
 # (certificates, Vaultwarden, webmail, the mail apps' setup).
 
 let
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "osiris";
-  user = vault."matrix-login-osiris".user;   # the main user: the name of its login item in the vault
+  user = vault."host-osiris".user;   # the main user: the user of this machine's vault item
   home = "/home/${user}";
-  me = vault."matrix-host-osiris";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
+  me = vault."host-osiris";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
   # Its internet card and public addresses, from its vault note.
   network = { inherit (me) interface ipv4 ipv6; };
@@ -37,10 +37,10 @@ let
   # reads it too.
   sshPort = me.sshPort or 22;
 
-  # Public keys only: who may log in. Never matrix-ssh-main's private key.
+  # Public keys only: who may log in. Never ssh-main's private key.
   configConverter = import ../../matrix/helpers/config-converter.nix { inherit lib; };
   authorizedKeys = pkgs.writeText "authorized_keys"
-    (configConverter.asText vault."matrix-ssh-main".authorizedKeys);
+    (configConverter.asText vault."ssh-main".authorizedKeys);
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (matrix vault list)
   private = import ../../matrix/helpers/private-settings.nix { inherit vault; };
 in
@@ -91,7 +91,7 @@ in
     # (<simplelogin.domain in the vault>) is yours alone, so it links them
     # all together; aliases on a shared domain (DuckDuckGo, SimpleLogin's own
     # service) do not. On, they reach your mailbox through the mail server
-    # above; accounts: matrix-simplelogin-users in the vault
+    # above; accounts: login-server-simplelogin-users in the vault
     # (publish-server-release.sh makes them).
     # ../../modules/server/simplelogin
   ];
@@ -112,8 +112,8 @@ in
   # No Android phones over USB here, no desktop keyboard, and NetworkManager
   # is off (Network, below).
 
-  # The main user: its name from the vault (matrix-login-osiris), its full name from
-  # its vault note matrix-host-osiris. Only its password's hash comes from the vault
+  # The main user: its name from the vault (host-osiris), its full name from
+  # its vault note host-osiris. Only its password's hash comes from the vault
   # and reaches the store: this machine is on the open internet.
   users.users.${user} = {
     isNormalUser = true;
@@ -124,7 +124,7 @@ in
     # Its services run without a login: user services start at boot and
     # survive logout, like system services.
     linger = true;
-    hashedPassword = vault."matrix-login-osiris".hashedPassword;
+    hashedPassword = vault."host-osiris".hashedPassword;
     openssh.authorizedKeys.keyFiles = [ authorizedKeys ];   # who may log in (SSH, below)
   };
   services.sudo.user = user;   # Matrix grants its own switch and cleanup commands separately
@@ -280,10 +280,10 @@ in
 
   # The mail server's domains, addresses (each with its password's hash, never
   # the password), aliases and forwards are private, so they are in the vault:
-  # the item matrix-mail-server, its field settings, which make-mail-account.sh (in
+  # the item config-server-mail, its field settings, which make-mail-account.sh (in
   # the project's scripts folder) writes.
   services.mailserver =
-    let mail = vault.json "matrix-mail-server" "settings"; in
+    let mail = vault.json "config-server-mail" "settings"; in
     {
       domains = mail.domains or [ ];
       accounts = mail.accounts or { };
@@ -319,7 +319,7 @@ in
 
   # This machine: how it joins the tailnet. (Its user's password hash is the
   # user's own setting, under "Every machine".)
-  programs.tailscale.authKey = vault."matrix-key-tailscale".key;
+  programs.tailscale.authKey = vault."key-tailscale".key;
 
   # ── The user (home-manager) ─────────────────────────────────────────────
   home-manager.users.${user} = {
@@ -351,25 +351,25 @@ in
     programs.git.settings.user = private.gitUser;
 
     # Host keys accepted by hand on any machine: in the vault (the item
-    # matrix-ssh-known-hosts, its field hosts), where known-hosts-import files them.
-    programs.ssh.acceptedHosts = vault.json "matrix-ssh-known-hosts" "hosts";
+    # ssh-known_hosts, its field hosts), where known-hosts-import files them.
+    programs.ssh.acceptedHosts = vault.json "ssh-known_hosts" "hosts";
 
     # ── Secrets, from the vault (this user's) ─────────────────────────────
     # The main key pair: its ~/.ssh gets it from the ssh app, as on every
     # machine of no group (matrix/home/ssh, 1.); who may log in
     # and the known host keys; its public half also checks signed commits (git).
-    programs.ssh.privateKey = vault."matrix-ssh-main".key;
-    programs.ssh.publicKey = vault."matrix-ssh-main".pub;
-    programs.ssh.authorizedKeys = vault."matrix-ssh-main".authorizedKeys;
-    programs.ssh.knownHosts = vault."matrix-ssh-main".knownHosts;
-    programs.ssh.knownHostsOld = vault."matrix-ssh-main".knownHostsOld;
-    programs.git.allowedSigningKey = vault."matrix-ssh-main".pub;
-    programs.glab.token = vault."gitlab.com".key;
-    programs.glab.host = vault."gitlab.com".host;
+    programs.ssh.privateKey = vault."ssh-main".key;
+    programs.ssh.publicKey = vault."ssh-main".pub;
+    programs.ssh.authorizedKeys = vault."ssh-main".authorizedKeys;
+    programs.ssh.knownHosts = vault."ssh-main".knownHosts;
+    programs.ssh.knownHostsOld = vault."ssh-main".knownHostsOld;
+    programs.git.allowedSigningKey = vault."ssh-main".pub;
+    programs.glab.token = vault."key-gitlab".key;
+    programs.glab.host = vault."key-gitlab".host;
     # Syncthing: this machine's identity, and the devices it pairs with, by their id.
-    services.syncthing.deviceKey = vault."matrix-syncthing-osiris".key;
-    services.syncthing.deviceCert = vault."matrix-syncthing-osiris".cert;
-    services.syncthing.deviceIds.osiris = vault."matrix-syncthing-osiris".id;
+    services.syncthing.deviceKey = vault."service-syncthing-osiris".key;
+    services.syncthing.deviceCert = vault."service-syncthing-osiris".cert;
+    services.syncthing.deviceIds.osiris = vault."service-syncthing-osiris".id;
   };
 
   # The NixOS release first installed here. Never change it.

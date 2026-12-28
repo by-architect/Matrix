@@ -9,7 +9,7 @@
 # 1 to 3 and 7 still install what the agent needs in Termux.
 #
 # How it works:
-#   1. Reaches the phone on its new port (its vault note matrix-host-<phone>),
+#   1. Reaches the phone on its new port (its vault note host-<phone>),
 #      or on the old one (8022, or --port), and makes sure the main key logs
 #      in; if it does not yet, asks for the Termux password once and adds it.
 #   2. Installs jq and termux-api there (the agent's phone actions need them)
@@ -21,7 +21,7 @@
 #   4. Prepares a new sshd_config: the new port, listening on the phone's
 #      Tailscale address only, keys only (no passwords, no
 #      keyboard-interactive, no root), and only the machines (their vault
-#      notes matrix-host-<name>) may log in.
+#      notes host-<name>) may log in.
 #   5. Switches to it in a way that cannot lock you out: a script on the
 #      phone swaps the config and restarts sshd, then waits 90 seconds for
 #      this laptop to log in on the new port with the key. Only that login
@@ -50,12 +50,12 @@ while [ $# -gt 0 ]; do
 done
 
 command -v jq >/dev/null || { echo "jq is needed here" >&2; exit 1; }
-# Every machine's data, from its vault note matrix-host-<name>: one <name>.json each in hosts_dir.
+# Every machine's data, from its vault note host-<name>: one <name>.json each in hosts_dir.
 source "$repo/scripts/lib-host-data.sh"
 hosts_dir="$(host_data_dir "$repo")" || exit 1
 trap 'rm -rf "$hosts_dir"' EXIT
 host_file="$hosts_dir/$host.json"
-[ -f "$host_file" ] || { echo "no vault note matrix-host-$host for a machine in hosts/ (the vault's copy: $vault_copy)" >&2; exit 1; }
+[ -f "$host_file" ] || { echo "no vault note host-$host for a machine in hosts/ (the vault's copy: $vault_copy)" >&2; exit 1; }
 
 user="$(jq -r '.user.name' "$host_file")"
 ip="$(jq -r '.ssh.ip' "$host_file")"
@@ -64,7 +64,7 @@ agent_pub="$(vault_ssh_field agent pub)"
 agent_host="$(vault_ssh_field agent host)"
 main_keys="$(vault_ssh_field main authorizedKeys)"
 agent_ip="$(jq -r '.ssh.ip' "$hosts_dir/$agent_host.json" 2>/dev/null || true)"
-[ -n "$agent_pub" ] && [ -n "$agent_ip" ] || { echo "Check matrix-ssh-agent (pub, host) in $vault_copy (nx-vault pull)" >&2; exit 1; }
+[ -n "$agent_pub" ] && [ -n "$agent_ip" ] || { echo "Check ssh-agent (pub, host) in $vault_copy (nx-vault pull)" >&2; exit 1; }
 
 # Every machine with a vault note may log in to the phone, by its tailnet
 # address. Any user name: Termux has one user and takes whatever name is

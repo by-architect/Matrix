@@ -5,7 +5,7 @@
 #      actions — status (battery, network, logins, …), files, power, USB
 #      drives, conversions, projects, logs, backups, music — each one
 #      switched on or off under `actions`. It runs as the main user.
-#   2. Lets the agent's own SSH key in (the vault's matrix-ssh-agent item) with
+#   2. Lets the agent's own SSH key in (the vault's ssh-agent item) with
 #      restrict,from="<the machine the agent runs on>",command="<that program>":
 #      the key opens no shell, forwards nothing, and runs nothing else. What
 #      it sends is a request the program checks against its own list.
@@ -17,18 +17,18 @@
 #      which scripts/logos-setup.sh installs there.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/agent-host ];
-# Settings:    the key pair: the vault's matrix-ssh-agent item (its pub and host;
+# Settings:    the key pair: the vault's ssh-agent item (its pub and host;
 #              the agent tools hold its private half); try it by hand: matrix-agent-host info '{"what":"summary"}'
 { config, pkgs, lib, ... }:
 
 let
   cfg = config.services.agent-host;
-  # The main user, from this machine's vault note matrix-host-<name>.
+  # The main user, from this machine's vault note host-<name>.
   userConfig = { userName = net.self.user; homeDirectory = net.self.home; };
   net = (import ../../helpers/network-helper.nix { }).forHost config.networking.hostName;   # every machine's address; net.self is this one
-  # The agent's key, the vault's matrix-ssh-agent item (matrix/helpers/vault.nix): its public half and the
+  # The agent's key, the vault's ssh-agent item (matrix/helpers/vault.nix): its public half and the
   # machine it runs on, nothing secret.
-  agentKey = (import ../../helpers/vault.nix { }).items."matrix-ssh-agent" or null;
+  agentKey = (import ../../helpers/vault.nix { }).items."ssh-agent" or null;
   agentPub = if agentKey == null then "" else agentKey.pub or "";
   agentHost = if agentKey == null then "" else agentKey.host or "";
 
@@ -164,15 +164,15 @@ in
         assertion = agentKey != null && agentPub != "";
         message = ''
           services.agent-host needs the agent's SSH key in the vault: an SSH
-          key item called matrix-ssh-agent (its private and public key), with a field
+          key item called ssh-agent (its private and public key), with a field
           host naming the machine that runs the agent tools.
         '';
       }
       {
         assertion = fromAddresses != [ ];
         message = ''
-          services.agent-host: the host field of the vault's matrix-ssh-agent item is
-          "${agentHost}", which has no vault note matrix-host-<name>, or which
+          services.agent-host: the host field of the vault's ssh-agent item is
+          "${agentHost}", which has no vault note host-<name>, or which
           may not reach this machine (matrix.machine.access in its host file), so there is
           no address the agent's key could be allowed from.
         '';

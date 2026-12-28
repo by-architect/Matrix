@@ -5,7 +5,7 @@
 # This file says what this machine runs: every module imported below is on,
 # and the settings after the imports change only what this machine wants
 # different from a module's defaults. "Every machine" below holds what all
-# the machines have (the main user from the vault's matrix-login-nebuchadnezzar,
+# the machines have (the main user from the vault's host-nebuchadnezzar,
 # Istanbul time, English with Turkish date/number formats, Turkish keyboard,
 # systemd-boot, home-manager); hosts/TEMPLATE.nix starts a new machine with
 # the same.
@@ -19,9 +19,9 @@
 
 let
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "nebuchadnezzar";
-  user = vault."matrix-login-nebuchadnezzar".user;   # the main user: the name of its login item in the vault
+  user = vault."host-nebuchadnezzar".user;   # the main user: the user of this machine's vault item
   home = "/home/${user}";
-  me = vault."matrix-host-nebuchadnezzar";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
+  me = vault."host-nebuchadnezzar";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (matrix vault list)
   homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine's home, from its vault note
@@ -266,8 +266,8 @@ in
   # The firewall's ports and the base tools are in their sections below.
 
   # The main user: its name and password from the vault
-  # (matrix-login-nebuchadnezzar), its full name from
-  # its vault note matrix-host-nebuchadnezzar. A plain password lands in /nix/store
+  # (host-nebuchadnezzar), its full name from
+  # its vault note host-nebuchadnezzar. A plain password lands in /nix/store
   # as it is, where every program on the machine can read it: fine on a
   # machine only you use.
   users.users.${user} = {
@@ -280,7 +280,7 @@ in
     # Its services run without a login: user services start at boot and
     # survive logout, like system services.
     linger = true;
-    password = vault."matrix-login-nebuchadnezzar".password;
+    password = vault."host-nebuchadnezzar".password;
   };
   programs.zsh.enable = true;   # the user's shell, enabled system-wide too
 
@@ -361,8 +361,8 @@ in
   # ── Settings of the modules above ──────────────────────────────────────
   # Passwordless sudo for these sets of commands. The sets are private (what
   # runs as root without a password), so they are in the vault: the item
-  # matrix-system-sudo-rules, its field sets.
-  services.sudo.sets = vault.json "matrix-system-sudo-rules" "sets";
+  # config-sudo_rules, its field sets.
+  services.sudo.sets = vault.json "config-sudo_rules" "sets";
   services.sudo.rules = [ "nix" ];
   services.sudo.user = user;   # whose rules they are
 
@@ -383,7 +383,7 @@ in
     inherit user;
     address = net.self.ip;
     dnsName = net.self.dns;
-    proxyKey = vault."matrix-key-cliproxyapi".password;
+    proxyKey = vault."key-server-cliproxyapi".key;
     proxyPort = 8017;
     selfCheck = false;  # starting the laptop offline must still work
     shells = [
@@ -421,9 +421,9 @@ in
   programs.nx-vault.keyMakers.t3 = config.programs.openshell.keyMaker;
   programs.nx-vault.keyMakers.fingerprint = config.hardware.gxfp.keyMaker;
   # The Wi-Fi networks every machine has joined, with their passwords: in the
-  # vault (the item matrix-system-wifi, its field networks), where this machine files the
+  # vault (the item config-wifi, its field networks), where this machine files the
   # ones NetworkManager saves. The ones it has no profile for are added.
-  programs.wifi.networks = vault.json "matrix-system-wifi" "networks";
+  programs.wifi.networks = vault.json "config-wifi" "networks";
   programs.wifi.user = user;          # files them into the vault as the main user
 
   programs.autologin.user = user;     # logged straight into Hyprland at boot
@@ -498,14 +498,14 @@ in
   # in home-manager.users below.
 
   # This machine: how it joins the tailnet, and the main SSH key pair.
-  programs.tailscale.authKey = vault."matrix-key-tailscale".key;
-  services.ssh.privateKey = vault."matrix-ssh-main".key;
-  services.ssh.publicKey = vault."matrix-ssh-main".pub;
+  programs.tailscale.authKey = vault."key-tailscale".key;
+  services.ssh.privateKey = vault."ssh-main".key;
+  services.ssh.publicKey = vault."ssh-main".pub;
   # The Mega disk, /mnt/cloud-mega (megaDisk and cloud above), its files the main user's.
   services.cloud-mounts = { sections = cloud.remotes; disks = cloud.disks; inherit user; };
   # The fingerprint reader: its key, and the main user's enrolled fingers.
-  hardware.gxfp.psk = vault."matrix-key-fingerprint_psk".key;
-  hardware.gxfp.enrollments.${user} = vault."matrix-system-fingerprint-enrollments".${user};
+  hardware.gxfp.psk = vault."key-fingerprint-psk".key;
+  hardware.gxfp.enrollments.${user} = vault."config-fingerprint-enrollments".${user};
 
   # ── The user (home-manager) ─────────────────────────────────────────────
   home-manager.users.${user} = {
@@ -606,8 +606,8 @@ in
     ];
 
     # Host keys accepted by hand on any machine: in the vault (the item
-    # matrix-ssh-known-hosts, its field hosts), where known-hosts-import files them.
-    programs.ssh.acceptedHosts = vault.json "matrix-ssh-known-hosts" "hosts";
+    # ssh-known_hosts, its field hosts), where known-hosts-import files them.
+    programs.ssh.acceptedHosts = vault.json "ssh-known_hosts" "hosts";
 
     programs.pathPicker = {
       startPath = home;
@@ -631,14 +631,14 @@ in
 
     # Music player for the MPD that runs on the phone.
     programs.rmpc.host = "logos";
-    programs.rmpc.address = vault."matrix-host-logos".ip;
+    programs.rmpc.address = vault."host-logos".ip;
 
     # Popups for runs that did real work, or failed (both machines).
     services.sync-backup-manager.notify.enable = true;
     services.mpd-mpris.host = "logos";
-    services.mpd-mpris.address = vault."matrix-host-logos".ip;
+    services.mpd-mpris.address = vault."host-logos".ip;
     # The phone the Shift + volume keys press keys on (desktop/main/hyprland/keybinds.nix).
-    programs.desktop.phone = let logos = vault."matrix-host-logos"; in {
+    programs.desktop.phone = let logos = vault."host-logos"; in {
       inherit (logos) user;
       address = logos.ip;
       sshPort = logos.sshPort;
@@ -737,35 +737,35 @@ in
     # ── Secrets, from the vault (this user's) ─────────────────────────────
     # The main SSH key pair, who may log in and the known host keys; its
     # public half also checks signed commits (git).
-    programs.ssh.privateKey = vault."matrix-ssh-main".key;
-    programs.ssh.publicKey = vault."matrix-ssh-main".pub;
-    programs.ssh.authorizedKeys = vault."matrix-ssh-main".authorizedKeys;
-    programs.ssh.knownHosts = vault."matrix-ssh-main".knownHosts;
-    programs.ssh.knownHostsOld = vault."matrix-ssh-main".knownHostsOld;
-    programs.git.allowedSigningKey = vault."matrix-ssh-main".pub;
-    programs.glab.token = vault."gitlab.com".key;
-    programs.glab.host = vault."gitlab.com".host;
-    programs.codex.cliproxyapi.apiKey = vault."matrix-key-cliproxyapi".password;   # CLIProxyAPI's client key, for Codex
+    programs.ssh.privateKey = vault."ssh-main".key;
+    programs.ssh.publicKey = vault."ssh-main".pub;
+    programs.ssh.authorizedKeys = vault."ssh-main".authorizedKeys;
+    programs.ssh.knownHosts = vault."ssh-main".knownHosts;
+    programs.ssh.knownHostsOld = vault."ssh-main".knownHostsOld;
+    programs.git.allowedSigningKey = vault."ssh-main".pub;
+    programs.glab.token = vault."key-gitlab".key;
+    programs.glab.host = vault."key-gitlab".host;
+    programs.codex.cliproxyapi.apiKey = vault."key-server-cliproxyapi".key;   # CLIProxyAPI's client key, for Codex
     # Syncthing: this machine's identity, and the devices it pairs with, by their id.
-    services.syncthing.deviceKey = vault."matrix-syncthing-nebuchadnezzar".key;
-    services.syncthing.deviceCert = vault."matrix-syncthing-nebuchadnezzar".cert;
+    services.syncthing.deviceKey = vault."service-syncthing-nebuchadnezzar".key;
+    services.syncthing.deviceCert = vault."service-syncthing-nebuchadnezzar".cert;
     services.syncthing.deviceIds = {
-      logos = vault."matrix-syncthing-logos".id;
-      mjolnir = vault."matrix-syncthing-mjolnir".id;
-      nebuchadnezzar = vault."matrix-syncthing-nebuchadnezzar".id;
+      logos = vault."service-syncthing-logos".id;
+      mjolnir = vault."service-syncthing-mjolnir".id;
+      nebuchadnezzar = vault."service-syncthing-nebuchadnezzar".id;
     };
     programs.rclone.sections = cloud.remotes;   # rclone.conf for the Mega disk
     # Deezer's login (the arl cookie), for deemix and sm music.
-    programs.deemix.arl = vault."deezer.android.app".key;
-    services.storage-manager.music.arl = vault."deezer.android.app".key;
+    programs.deemix.arl = vault."key-deezer".key;
+    services.storage-manager.music.arl = vault."key-deezer".key;
     # Duck Addresses in qutebrowser (Alt+e): the duckduckgo.com item, its user and token
     # (key). `qute-duck login` writes a new token into it.
     programs.qutebrowser.duckAccount = vault.items."duckduckgo.com" or { };
     # KDE Connect's identity on this laptop: off with its import above; uncomment both to bring it back.
-    # programs.kdeconnect.privateKey = vault."matrix-kdeconnect-nebuchadnezzar".key;
-    # programs.kdeconnect.certificate = vault."matrix-kdeconnect-nebuchadnezzar".cert;
-    # programs.kdeconnect.configText = vault."matrix-kdeconnect-nebuchadnezzar".config;
-    # programs.kdeconnect.trustedDevices = vault."matrix-kdeconnect-nebuchadnezzar".trustedDevices;
+    # programs.kdeconnect.privateKey = vault."service-kdeconnect-nebuchadnezzar".key;
+    # programs.kdeconnect.certificate = vault."service-kdeconnect-nebuchadnezzar".cert;
+    # programs.kdeconnect.configText = vault."service-kdeconnect-nebuchadnezzar".config;
+    # programs.kdeconnect.trustedDevices = vault."service-kdeconnect-nebuchadnezzar".trustedDevices;
   };
 
   # The NixOS release first installed here. Never change it.

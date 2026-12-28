@@ -299,7 +299,7 @@ in
           without its key, so nothing would ever get an answer. Set it in the
           host file from the vault:
 
-            services.cliproxyapi.apiKey = vault."matrix-key-cliproxyapi".password;
+            services.cliproxyapi.apiKey = vault."key-server-cliproxyapi".key;
         '';
       }
     ];

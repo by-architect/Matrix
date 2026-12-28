@@ -74,8 +74,8 @@
         logging in over SSH, its home in the file manager (/mnt/ssh-<name>),
         ssh-<name> and matrix build <name>, sync pairs, adb, matrix monitor and
         health. A machine lets in only the machines that may reach it.
-        "all" logs in with the vault's matrix-ssh-main and joins the tailnet as you;
-        any other machine logs in with matrix-ssh-<its name> (when the vault has
+        "all" logs in with the vault's ssh-main and joins the tailnet as you;
+        any other machine logs in with ssh-<its name> (when the vault has
         it) and joins the tailnet as a guest, tagged tag:<its name>.
       '';
     };

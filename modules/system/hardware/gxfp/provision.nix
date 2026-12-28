@@ -76,7 +76,7 @@ in
       assertion = cfg.psk != "";
       message = ''
         The GXFP5130 needs a TLS-PSK, and the host file sets no
-        hardware.gxfp.psk (from the vault: vault."matrix-key-fingerprint_psk".key).
+        hardware.gxfp.psk (from the vault: vault."key-fingerprint-psk".key).
         Make one (the sensor's current key, or a fresh 32-byte one when it has
         none; the sensor is told whichever it is) and put it into the vault:
 

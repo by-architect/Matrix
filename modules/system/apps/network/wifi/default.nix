@@ -4,8 +4,8 @@
 # How it works:
 #   1. `networks` are the networks to bring back. They are private (their
 #      passwords), so a host reads them from the vault:
-#        programs.wifi.networks = vault.json "matrix-system-wifi" "networks";
-#      (the item matrix-system-wifi, its field networks: every network as JSON).
+#        programs.wifi.networks = vault.json "config-wifi" "networks";
+#      (the item config-wifi, its field networks: every network as JSON).
 #   2. Whenever NetworkManager saves a Wi-Fi network, its name, security and
 #      password are filed into that vault item (nx-vault set), as the main
 #      user: the vault is fetched first, so a network another machine filed
@@ -55,13 +55,13 @@ in
 
         Each: security (wpa-psk, sae, open, owe), psk, hidden, and from (the
         machine that first saved it). Private: a host reads them from the
-        vault, vault.json "matrix-system-wifi" "networks".
+        vault, vault.json "config-wifi" "networks".
       '';
     };
 
     vaultItem = lib.mkOption {
       type = lib.types.str;
-      default = "matrix-system-wifi";
+      default = "config-wifi";
       description = ''
         The vault item the networks NetworkManager saves are filed into.
 

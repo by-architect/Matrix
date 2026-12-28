@@ -13,7 +13,7 @@
 #
 # How it works:
 #   1. Domains, addresses, aliases and forwards are private, so a host reads
-#      them from the vault: the item matrix-mail-server, its field settings (all of
+#      them from the vault: the item config-server-mail, its field settings (all of
 #      them as JSON: { domains, hostName, accounts, aliases, forwards }). An
 #      address has a password hash (`mkpasswd -s`), never the password: the
 #      plain one is in the project's secrets folder, outside this repo

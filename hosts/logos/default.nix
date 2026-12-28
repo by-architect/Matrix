@@ -6,7 +6,7 @@
 #   1. Not a NixOS machine: matrix.machine.system = "android" below, so the flake makes it
 #      nixupConfigurations.logos (with Nixup's lib.nixupSystem) instead of a nixosConfiguration.
 #   2. The computer building the phone reads the vault for the host name and user
-#      (its vault note matrix-host-logos), the Tailscale key, the backups' password, the SSH keys and host key (matrix-ssh-main in
+#      (its vault note host-logos), the Tailscale key, the backups' password, the SSH keys and host key (ssh-main in
 #      the vault), the primary Nextcloud login for calendars and contacts, and the
 #      computers adb trusts (adbKey in each machine's vault note). A secret reaches the phone as a file only
 #      root can read (/data/adb/seraph/secrets), never the profile.
@@ -29,7 +29,7 @@
 { config, lib, pkgs, inputs, hostName, ... }:
 let
   # The phone’s vault note holds its machine settings.
-  me = vault."matrix-host-logos";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
+  me = vault."host-logos";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "logos";   # every machine's address, and what may reach what
 
@@ -49,7 +49,7 @@ in
 
     # SSH, as on every machine: the port in secrets, keys only, no root, only the machines that may reach it (their
     # matrix.machine.access: your machines, not a test phone), their
-    # keys and their host key. Who the phone is comes from networking.hostName below (its vault note matrix-host-logos).
+    # keys and their host key. Who the phone is comes from networking.hostName below (its vault note host-logos).
     ../../matrix/system/ssh.nix
 
     # Tailscale and Syncthing, the same modules as every machine's: the login key from the vault, the
@@ -210,20 +210,20 @@ in
   # Every secret this phone's modules take, set straight from the vault: nx-vault fetches it before every
   # build, on the machine that builds this phone. (The app backups' password and the calendars' login are read
   # where they are used, below.)
-  programs.tailscale.authKey = vault."matrix-key-tailscale".key;
+  programs.tailscale.authKey = vault."key-tailscale".key;
   # The main SSH key pair: the phone's host key, as every main machine's.
-  services.ssh.privateKey = vault."matrix-ssh-main".key;
-  services.ssh.publicKey = vault."matrix-ssh-main".pub;
+  services.ssh.privateKey = vault."ssh-main".key;
+  services.ssh.publicKey = vault."ssh-main".pub;
   # Syncthing: this phone's identity, and the devices it pairs with, by their id.
-  services.syncthing.deviceKey = vault."matrix-syncthing-logos".key;
-  services.syncthing.deviceCert = vault."matrix-syncthing-logos".cert;
+  services.syncthing.deviceKey = vault."service-syncthing-logos".key;
+  services.syncthing.deviceCert = vault."service-syncthing-logos".cert;
   services.syncthing.deviceIds = {
-    logos = vault."matrix-syncthing-logos".id;
+    logos = vault."service-syncthing-logos".id;
     # The machines it shares folders with (their matrix.machine.syncthing): without their ids it cannot name them.
-    mjolnir = vault."matrix-syncthing-mjolnir".id;
-    nebuchadnezzar = vault."matrix-syncthing-nebuchadnezzar".id;
+    mjolnir = vault."service-syncthing-mjolnir".id;
+    nebuchadnezzar = vault."service-syncthing-nebuchadnezzar".id;
   };
-  services.sms-bridge.appserviceToken = vault."matrix-key-appservice_sms_kdeconnect".key;   # the SMS bridge
+  services.sms-bridge.appserviceToken = vault."server-synapse-bridge-sms_kdeconnect".key;   # the SMS bridge
   # Google Play's apps: the account Aurora Store downloads with, and its token (a secret file on the phone).
   android.playstore = {
     account = private.play.user;
@@ -250,7 +250,7 @@ in
   # Android's own settings; a phone without what one needs is told while building, and skipped.
 
   # With NixOS's names, so a module shared with a NixOS machine sets them on both.
-  networking.hostName = "logos";                 # phone name: device name, tailnet name; picks its vault note matrix-host-logos
+  networking.hostName = "logos";                 # phone name: device name, tailnet name; picks its vault note host-logos
 
   # What kind of machine this is (matrix/system/machine.nix), in plain values: the flake and the
   # other machines read it straight from this file.
@@ -562,7 +562,7 @@ in
 
   # The backup password comes from the vault. Only root can read the file that
   # seraph-rebuild sends to the phone separately from its profile.
-  android.secrets."backup-password".text = vault."matrix-backup-logos".password;   # from the vault
+  android.secrets."backup-password".text = vault."service-backup-logos".key;   # from the vault
 
   # ==== 5. Scripts and services ================================================================
   # Services with NixOS's names and options, run by root from Nix packages, which the phone fetches
@@ -591,7 +591,7 @@ in
     forgetUnused = false;                         # keep every computer (Android forgets one unused for 7 days)
   };
 
-  # The login user (user in its vault note matrix-host-logos): Seraph's own Android user, so it needs no other app. Its
+  # The login user (user in its vault note host-logos): Seraph's own Android user, so it needs no other app. Its
   # uid is the Seraph app's, looked up on the phone at each build; it may use su as Seraph may (seraph-rebuild's
   # `ssh logos`, then su). Its home is Seraph's /home/<user>, there from the phone's start on, before it is first
   # unlocked (Termux's home is not, so password-watch and boot-watch could not write there at boot). Its SSH keys come
@@ -625,7 +625,7 @@ in
         ../../modules/home-manager/apps/git/default.nix
       ];
       programs.git.settings.user = private.gitUser;
-      programs.git.allowedSigningKey = vault."matrix-ssh-main".pub;   # the main key pair's public half checks signed commits
+      programs.git.allowedSigningKey = vault."ssh-main".pub;   # the main key pair's public half checks signed commits
       programs.zsh.machines = hostData;   # ssh-<machine> for the machines this one may reach
       # The server's SSH filesystem follows these links on the phone.
       # The assistant only sees these two storage roots through its file service.

@@ -19,7 +19,7 @@
 #   3. Until that file is there the service does nothing (it is skipped, not
 #      failed). When the file is written, the first copy starts at once.
 #      ~/Projects/MatrixProject/scripts/setup-server-vaultwarden-bitwarden.sh
-#      writes it, from the vault (matrix-vaultwarden-bitwarden, matrix-vaultwarden-users).
+#      writes it, from the vault (login-server-vaultwarden-bitwarden, login-server-vaultwarden-users).
 #   4. It reads Vaultwarden at its own address (services.vaultwarden.url,
 #      https on the tailnet or the domain), not at 127.0.0.1:8222: the
 #      Bitwarden app refuses any address that is not https.

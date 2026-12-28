@@ -3,9 +3,9 @@
 # How it works:
 #   1. `sets` holds named sets of commands. They are private (they say
 #      exactly what can run as root without a password), so a host reads them
-#      from the vault: services.sudo.sets = vault.json "matrix-system-sudo-rules" "sets";
-#      (the item matrix-system-sudo-rules, its field sets: the sets as JSON, stored with
-#      nx-vault set matrix-system-sudo-rules sets).
+#      from the vault: services.sudo.sets = vault.json "config-sudo_rules" "sets";
+#      (the item config-sudo_rules, its field sets: the sets as JSON, stored with
+#      nx-vault set config-sudo_rules sets).
 #   2. A host lists the sets it wants in `rules`. A set name that does not
 #      exist stops the build. Naming no sets adds no rules.
 #
@@ -38,7 +38,7 @@ in
       Named sets of commands that `rules` can pick, each a list of commands.
 
       Private: they say what runs as root without a password. A host reads
-      them from the vault: vault.json "matrix-system-sudo-rules" "sets".
+      them from the vault: vault.json "config-sudo_rules" "sets".
     '';
   };
 
@@ -63,7 +63,7 @@ in
       message =
         "services.sudo.rules names ${lib.concatStringsSep ", " unknown}, "
         + (if known == [ ]
-           then "but services.sudo.sets is empty (the host reads it from the vault: vault.json \"matrix-system-sudo-rules\" \"sets\")."
+           then "but services.sudo.sets is empty (the host reads it from the vault: vault.json \"config-sudo_rules\" \"sets\")."
            else "but the only sets defined are ${lib.concatStringsSep ", " known}.");
     }];
 

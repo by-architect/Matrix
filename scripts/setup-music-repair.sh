@@ -9,7 +9,7 @@
 #   compare every song on the phone byte by byte (slow)           PMC_ANSWER_COMPARE (y/n, default n)
 # Makes nothing here: it works on mjolnir. The work runs there as a background job (sm-music-repair), so closing
 # this terminal does not stop it; running the script again while it works only follows it again.
-# Needs: SSH to mjolnir with the main key (its address and user: the vault note matrix-host-mjolnir, from the vault's
+# Needs: SSH to mjolnir with the main key (its address and user: the vault note host-mjolnir, from the vault's
 # copy), mjolnir rebuilt with the storage-manager mirror, and for the reinstall a Deezer login that works (the vault's
 # deezer.android.app item, its key).
 #
@@ -26,11 +26,11 @@ grep -qs PMC_AS_LIB "$pmc_lib" || { echo "This script needs pmc 1.5 or newer (th
 PMC_AS_LIB=1 source "$pmc_lib"
 pmc_script "Music repair on mjolnir"
 
-# --- Where: mjolnir, from its vault note matrix-host-mjolnir, read with the repository this script is in.
+# --- Where: mjolnir, from its vault note host-mjolnir, read with the repository this script is in.
 source "$SCRIPT_HOME/scripts/lib-host-data.sh"
 hosts_dir="$(host_data_dir "$SCRIPT_HOME" "$WORK")" || die "This script reads mjolnir's address from the vault (why it could not is above)."
 host_file="$hosts_dir/mjolnir.json"
-[[ -f $host_file ]] || die "The vault has no note matrix-host-mjolnir: this script reads mjolnir's address from it."
+[[ -f $host_file ]] || die "The vault has no note host-mjolnir: this script reads mjolnir's address from it."
 ssh_user="$(jq -r '.user.name' "$host_file")"
 ssh_ip="$(jq -r '.ssh.ip' "$host_file")"
 ssh_port="$(jq -r '.ssh.port // 22' "$host_file")"

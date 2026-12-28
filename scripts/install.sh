@@ -38,7 +38,7 @@
 #   3. Host         the name you gave, or a menu of hosts/*/default.nix
 #   4. Vault        the Bitwarden vault's items, fetched for the build; the first
 #                   time it asks for the vault's address, email and master password
-#   5. Host data    the machine's vault note matrix-host-<host> (its user, address
+#   5. Host data    the machine's vault note host-<host> (its user, address
 #                   and keys), what it may reach (matrix.machine.access in its host
 #                   file), and its host files added to git
 #   6. Hardware     /etc/nixos/hardware-configuration.nix
@@ -205,7 +205,7 @@ parse_args() {
       --check) NO_SUDO=1 ;;
       --update) MODE=update ;;
       --secrets | --secrets=*)
-        die_usage "--secrets is gone: each machine's data is its vault note matrix-host-<name>, which step 4 fetches"
+        die_usage "--secrets is gone: each machine's data is its vault note host-<name>, which step 4 fetches"
         ;;
       --repo)
         [ $# -ge 2 ] || die_usage "--repo needs a folder"
@@ -523,10 +523,10 @@ has_key() {
 # The vault has no note for this machine: say what it needs. Only the
 # fields' names are printed, never a value.
 explain_missing_note() {
-  say "The vault has no note matrix-host-$HOST. It is this machine's identity: its user,"
+  say "The vault has no note host-$HOST. It is this machine's identity: its user,"
   say "its address and its keys, which the build and the other machines read."
   say "Make it like the other machines' notes: the easiest way is to clone one of them"
-  say "(matrix-host-<name>) in a Bitwarden app, name it matrix-host-$HOST, and change"
+  say "(host-<name>) in a Bitwarden app, name it host-$HOST, and change"
   say "its fields. Leave out, or empty, what this machine does not have:"
   say "  description  what the machine is, in a few words"
   say "  user         your login name on this machine"
@@ -535,9 +535,9 @@ explain_missing_note() {
   say "  sshPort      the port its SSH server listens on"
   say "  public       a true/false field: true only for a machine on the open internet"
   say "  adbKey, adbPort, hostKeyPub, interface, ipv4, ipv6   as another machine's note has them"
-  say "The user's password is not in the note: the host file takes it from the vault item"
-  say "matrix-login-$HOST (its user and password, or hashedPassword on a machine on the open internet)."
-  die "Stopped: make the vault note matrix-host-$HOST, then run this again (it fetches the vault again)."
+  say "  password     that user's password (hidden); a machine on the open internet has"
+  say "               hashedPassword instead (mkpasswd -m yescrypt)"
+  die "Stopped: make the vault note host-$HOST, then run this again (it fetches the vault again)."
 }
 
 step_host_data() {
@@ -545,7 +545,7 @@ step_host_data() {
   local missing=() untracked=() others=()
   step "Host data"
   if [ "$NO_SUDO" = 1 ] && [ ! -r "$vault_copy" ]; then
-    warn "check mode: there is no copy of the vault yet, so the vault note matrix-host-$HOST is checked once it is fetched"
+    warn "check mode: there is no copy of the vault yet, so the vault note host-$HOST is checked once it is fetched"
   else
     [ -f "$REPO/scripts/lib-host-data.sh" ] ||
       die "$REPO has no scripts/lib-host-data.sh, which reads the machines' data from the vault." \
@@ -561,14 +561,14 @@ step_host_data() {
       has_key "$host_json" "${key%%:*}" || missing+=("${key#*:}")
     done
     [ "${#missing[@]}" -eq 0 ] ||
-      die "The vault note matrix-host-$HOST has no ${missing[*]}." "Every host needs them to create its user."
+      die "The vault note host-$HOST has no ${missing[*]}." "Every host needs them to create its user."
     for key in ssh.ip:ip ssh.port:sshPort; do
       has_key "$host_json" "${key%%:*}" || missing+=("${key#*:}")
     done
     if [ "${#missing[@]}" -gt 0 ]; then
-      warn "the vault note matrix-host-$HOST has no ${missing[*]}; other parts of the repo read them"
+      warn "the vault note host-$HOST has no ${missing[*]}; other parts of the repo read them"
     fi
-    ok "the vault note matrix-host-$HOST has the fields a host needs (values not shown)"
+    ok "the vault note host-$HOST has the fields a host needs (values not shown)"
   fi
 
   # What it may reach: matrix.machine.access in its host file ("all", "none" or a list of machines). The
@@ -699,9 +699,9 @@ step_next() {
   [ -z "$HOST_DATA" ] || user="$(jq -r '.user.name // empty' "$HOST_DATA/$HOST.json")"
   if [ -n "$user" ] && [ "$user" != "$(id -un)" ]; then
     say ""
-    say "This host's user (user in the vault note matrix-host-$HOST) is not $(id -un)."
+    say "This host's user (user in the vault note host-$HOST) is not $(id -un)."
     say "After the reboot, log in as that user. If it is a new user, its password is"
-    say "the vault item matrix-login-$HOST's password. This checkout is in $(id -un)'s home, so clone"
+    say "the vault item host-$HOST's password. This checkout is in $(id -un)'s home, so clone"
     say "the repo again in the new user's home to keep working on it."
   fi
   say ""

@@ -1,7 +1,7 @@
 # ssh — the SSH server, and each machine this one may reach as a folder here.
 #
 # How it works:
-#   1. Runs the SSH server on this machine's port, sshPort in its vault note matrix-host-<host>
+#   1. Runs the SSH server on this machine's port, sshPort in its vault note host-<host>
 #      (ssh.port), with the keys the host file gives from the vault
 #      (privateKey and publicKey, or ownHostKey), so a reinstall keeps the
 #      same identity.
@@ -12,8 +12,8 @@
 #      tailnet only. A machine added to the Matrix is let in on the next
 #      rebuild when its access names this one (or is "all").
 #   4. Lets in the keys of every machine that may reach this one (the
-#      vault's matrix-ssh-<sshKey>, its authorizedKeys: the machines that reach all
-#      share matrix-ssh-main, so its key gets in everywhere), and the ones other
+#      vault's ssh-<sshKey>, its authorizedKeys: the machines that reach all
+#      share ssh-main, so its key gets in everywhere), and the ones other
 #      modules add (agent-host's restricted key). A machine logs in with its
 #      key pair, and is known by it (its host key): one that reaches no
 #      machine (a test phone) has none, so it gets no key to log in
@@ -41,27 +41,27 @@
 #      sessions already open stay.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/ssh.nix ];
-#              with its key pair: services.ssh = { privateKey = vault."matrix-ssh-main".key;
-#              publicKey = vault."matrix-ssh-main".pub; }; or, on a machine with none, ownHostKey
+#              with its key pair: services.ssh = { privateKey = vault."ssh-main".key;
+#              publicKey = vault."ssh-main".pub; }; or, on a machine with none, ownHostKey
 # Before switching a machine to keys only: scripts/ssh-key-check.sh
 { config, options, pkgs, lib, ... }:
 
 let
   cfg = config.services.ssh;
 
-  # Who this machine is and belongs to: its vault note matrix-host-<name>.
+  # Who this machine is and belongs to: its vault note host-<name>.
   net = (import ../helpers/network-helper.nix { }).forHost config.networking.hostName;   # every machine's address; net.self is this one
-  # The main user, from this machine's vault note matrix-host-<name>.
+  # The main user, from this machine's vault note host-<name>.
   userConfig = { userName = net.self.user; homeDirectory = net.self.home; };
 
   configConverter = import ../helpers/config-converter.nix { inherit lib; };
-  # This machine's data (its port, its own host key's public half), from its vault note matrix-host-<name>.
+  # This machine's data (its port, its own host key's public half), from its vault note host-<name>.
   hostFile = (import ../helpers/host-data.nix { }).${config.networking.hostName};
   # A text from the vault: one string, or a list of lines.
   text = lib.types.either lib.types.str (lib.types.listOf lib.types.str);
 
   # This machine (its access: matrix.machine.access, 4. above) and the key pair it logs in with and is known by:
-  # the vault's matrix-ssh-<sshKey> (matrix-ssh-main for a machine that reaches all, matrix-ssh-<its name> otherwise), which the host
+  # the vault's ssh-<sshKey> (ssh-main for a machine that reaches all, ssh-<its name> otherwise), which the host
   # file gives as privateKey and publicKey. None when the vault has none (it reaches no machine).
   self =
     if !(net.self ? access) || (net.self.public or false)
@@ -72,7 +72,7 @@ let
   idRsaPub = pkgs.writeText "id_rsa.pub" (configConverter.asText cfg.publicKey);
 
   # The keys let in: those of every machine that may reach this one, from its key pair (authorized_keys, or its
-  # public key alone). The machines that reach all hold matrix-ssh-main, so its authorizedKeys are let in everywhere.
+  # public key alone). The machines that reach all hold ssh-main, so its authorizedKeys are let in everywhere.
   authorizedKeyLines = net.authorizedKeys;
   authorizedKeys = pkgs.writeText "authorized_keys" (lib.concatMapStrings (line: line + "\n") authorizedKeyLines);
 
@@ -172,7 +172,7 @@ in
     port = lib.mkOption {
       type = lib.types.port;
       default = net.self.sshPort or 22;
-      defaultText = lib.literalExpression "sshPort in this machine's vault note matrix-host-<name>";
+      defaultText = lib.literalExpression "sshPort in this machine's vault note host-<name>";
       description = ''
         Port the SSH server listens on.
 
@@ -189,7 +189,7 @@ in
         Allow logging in over SSH with a password, not only a key.
 
         Off: only the keys of the groups that may reach this one get in
-        (the vault's matrix-ssh-<sshKey>: authorizedKeys).
+        (the vault's ssh-<sshKey>: authorizedKeys).
         scripts/ssh-key-check.sh shows whether every machine can reach every
         other one with its key; run it before turning this off on a machine
         you only reach over SSH.
@@ -241,8 +241,8 @@ in
       description = ''
         The private half of this machine's key pair: its host key (and on a phone, its user's key).
 
-        Read only when it has a key pair (the vault's matrix-ssh-<sshKey>: matrix-ssh-main
-        for a machine whose access is "all", matrix-ssh-<its name> for any other).
+        Read only when it has a key pair (the vault's ssh-<sshKey>: ssh-main
+        for a machine whose access is "all", ssh-<its name> for any other).
         Private: set it in the host file from the vault.
       '';
     };
@@ -263,7 +263,7 @@ in
       description = ''
         A host key of its own, for a machine whose group has no key pair (a test phone).
 
-        Its public half is hostKeyPub in its vault note matrix-host-<host>. null:
+        Its public half is hostKeyPub in its vault note host-<host>. null:
         none, and sshd makes its own. Private: set it in the host file from
         the vault.
       '';
@@ -302,10 +302,10 @@ in
           '';
         }
         {
-          # A machine without a key pair takes a host key of its own: matrix-ssh-main's would hand every machine's key to it.
+          # A machine without a key pair takes a host key of its own: ssh-main's would hand every machine's key to it.
           assertion = hasKeyPair || cfg.ownHostKey == null || hostFile.ssh ? hostKeyPub;
           message = ''
-            services.ssh.ownHostKey is set, but the vault note matrix-host-${config.networking.hostName} has no
+            services.ssh.ownHostKey is set, but the vault note host-${config.networking.hostName} has no
             ssh.hostKeyPub ("<type> <key>", the first two words of its .pub), which the other machines
             know it by.
           '';
@@ -314,7 +314,7 @@ in
           assertion = self.access == [ ] || hasKeyPair;
           message = ''
             ${config.networking.hostName} may reach machines (matrix.machine.access in its host file), but the
-            vault has no key pair for it to log in with: the item matrix-ssh-${self.sshKey} (key, pub,
+            vault has no key pair for it to log in with: the item ssh-${self.sshKey} (key, pub,
             authorizedKeys). The host file then sets services.ssh.privateKey and publicKey from it.
           '';
         }
@@ -499,7 +499,7 @@ in
       services.openssh.hostKeys = [ { path = "/data/adb/seraph/secrets/ssh_host_rsa_key"; type = "rsa"; bits = 4096; } ];
       android.secrets."ssh_host_rsa_key".text = configConverter.asText cfg.privateKey;
       # The login user's own key pair, as the PCs' ssh module gives theirs (the
-      # same matrix-ssh-main key, which GitHub knows), so `ssh` and git over SSH work
+      # same ssh-main key, which GitHub knows), so `ssh` and git over SSH work
       # from the phone. Copied as root from that secret at each build and each
       # start of the phone, never through Nix's store, which every user of the
       # phone can read.

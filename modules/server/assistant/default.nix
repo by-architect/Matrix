@@ -164,7 +164,7 @@ in
           services.assistant has no password for its Matrix
           account. Put one in the vault and set it in the host file:
 
-            services.assistant.password = vault."matrix-nextcloud-agent".password;
+            services.assistant.password = vault."key-server-nextcloud-agent".key;
         '';
       }
     ];

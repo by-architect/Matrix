@@ -24,7 +24,7 @@
 #      on the tailnet. Nothing answers on the home network.
 #   5. Each device pairs once: `matrix vault create-key t3` (on this machine
 #      or any with the openshell command) makes a one-time link, prints it
-#      with a QR code and puts it into the vault as matrix-key-t3code_pairing, to open
+#      with a QR code and puts it into the vault as key-server-t3code-pairing, to open
 #      on the device: the desktop app, the phone app or a browser.
 #   6. T3 and project tools use the owning host's HTTP and SOCKS proxy.
 #      Subscription and tool sign-ins still go through OpenShell.

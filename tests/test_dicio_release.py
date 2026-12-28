@@ -22,7 +22,7 @@ class DicioRelease(unittest.TestCase):
         self.pin["sha256"] = hashlib.sha256(b"signed apk").hexdigest()
         (self.home / "release.json").write_text(json.dumps(self.pin))
         (self.home / "vault.json").write_text(json.dumps({"items": {
-            "matrix-system-accounts": {"settings": json.dumps({"gitItem": "fixture"})},
+            "config-accounts": {"settings": json.dumps({"gitItem": "fixture"})},
             "fixture": {"key": "sample-login"},
         }}))
         self.env = {

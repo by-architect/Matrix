@@ -8,11 +8,11 @@ trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 export MATRIX_VAULT_FILE="$work/hosts.json"
 cat > "$MATRIX_VAULT_FILE" <<'JSON'
 {"version":3,"items":{
- "matrix-system-accounts":{"settings":"{}"},
- "matrix-system-services":{"settings":"{\"card\":\"ABCD-1234\"}"},
- "matrix-host-logos":{"user":"test","ip":"192.0.2.1","sshPort":2222},
- "matrix-host-nebuchadnezzar":{"user":"test","ip":"192.0.2.2","sshPort":2222},
- "matrix-host-mjolnir":{"user":"test","ip":"192.0.2.3","sshPort":2222}
+ "config-accounts":{"settings":"{}"},
+ "config-services":{"settings":"{\"card\":\"ABCD-1234\"}"},
+ "host-logos":{"user":"test","ip":"192.0.2.1","sshPort":2222},
+ "host-nebuchadnezzar":{"user":"test","ip":"192.0.2.2","sshPort":2222},
+ "host-mjolnir":{"user":"test","ip":"192.0.2.3","sshPort":2222}
 }}
 JSON
 # Two sets of scripts: this repo's own hosts, and made-up ones with the optional limits on mobile data.

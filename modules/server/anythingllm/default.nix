@@ -376,7 +376,7 @@ in
         && lib.any (w: w.agentProvider == "openrouter") (lib.attrValues config.services.anythingllm.workspaces)) ''
       An AnythingLLM workspace runs @agent on OpenRouter, but no OpenRouter key
       is set. Put it in the vault and set it in the host file:
-        services.anythingllm.openrouterApiKey = vault."openrouter.ai".key;
+        services.anythingllm.openrouterApiKey = vault."key-openrouter".key;
       or type it in AnythingLLM (Settings -> AI Providers -> LLM -> OpenRouter).
     '';
 

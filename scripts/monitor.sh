@@ -14,7 +14,7 @@
 #
 # run/demo/print/test/update need cargo (nix-shell -p cargo rustc works). The
 # cargo build goes to $XDG_CACHE_HOME/matrix-monitor, not into the repo. run
-# reads the hosts from their vault notes matrix-host-<name> (nx-vault pull) and
+# reads the hosts from their vault notes host-<name> (nx-vault pull) and
 # the log paths from the installed matrix; the other machines answer with their
 # own `matrix monitor --agent` once rebuilt, and with the basic view until then.
 set -euo pipefail
@@ -23,7 +23,7 @@ REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CRATE="$REPO/matrix/system/matrix/monitor"
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/matrix-monitor}"
 BIN="$CARGO_TARGET_DIR/release/matrix-monitor"
-# host_data_dir: every machine's data, from its vault note matrix-host-<name>.
+# host_data_dir: every machine's data, from its vault note host-<name>.
 source "$REPO/scripts/lib-host-data.sh"
 
 cmd="${1:-}"

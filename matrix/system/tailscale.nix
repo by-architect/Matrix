@@ -2,7 +2,7 @@
 #
 # How it works:
 #   1. Logs in with the key the host file gives (programs.tailscale.authKey:
-#      the vault's matrix-key-tailscale item, the one key every machine of yours shares;
+#      the vault's key-tailscale item, the one key every machine of yours shares;
 #      a guest machine its own item), under this machine's host name.
 #   2. Trusts all traffic that comes in over the tailnet.
 #   3. tailnetOnly (on by default): the tailnet is the only way in. The
@@ -35,7 +35,7 @@
 #      them, and their answers, pass.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/tailscale.nix ];
-#              with its login key: programs.tailscale.authKey = vault."matrix-key-tailscale".key;
+#              with its login key: programs.tailscale.authKey = vault."key-tailscale".key;
 { config, system, pkgs, lib, hostName, ... }:
 let
   cfg = config.programs.tailscale;
@@ -43,8 +43,8 @@ let
 
   # A guest (6. above): a machine that does not reach every machine. A public machine joins as before.
   guest = (net.self.tailscale or "member") == "guest" && !(net.self.public or false);
-  # The login key the machines that join as members (logged in as you) share: the vault's matrix-key-tailscale item.
-  memberKeys = lib.optional ((vault.items."matrix-key-tailscale" or { }) ? key) vault.items."matrix-key-tailscale".key;
+  # The login key the machines that join as members (logged in as you) share: the vault's key-tailscale item.
+  memberKeys = lib.optional ((vault.items."key-tailscale" or { }) ? key) vault.items."key-tailscale".key;
   vault = import ../helpers/vault.nix { optional = true; };
 
   # The machines that may not reach this one (7. above), by their tailnet address.
@@ -98,7 +98,7 @@ in
       description = ''
         The auth key this machine logs in to the tailnet with.
 
-        A member machine takes the vault's matrix-key-tailscale item, the key every
+        A member machine takes the vault's key-tailscale item, the key every
         machine of yours shares; a guest (a machine that does not reach all) a
         key of its own. Private: set it in the host file from the vault.
       '';
@@ -136,17 +136,17 @@ in
             Put the access rules in first (show-tailscale-policy.sh, in the admin console's Access
             controls), then make a key of its own there (Settings, Keys, Generate auth key, Tags:
             ${net.self.tag}), store it in a vault item of its own (nx-vault set
-            matrix-key-tailscale-${hostName} key) and set programs.tailscale.authKey = vault."matrix-key-tailscale-${hostName}".key;
+            key-tailscale-${hostName} key) and set programs.tailscale.authKey = vault."key-tailscale-${hostName}".key;
           '' else ''
             The host file sets no programs.tailscale.authKey: programs.tailscale.authKey =
-            vault."matrix-key-tailscale".key; (an auth key from https://login.tailscale.com/admin/settings/keys).
+            vault."key-tailscale".key; (an auth key from https://login.tailscale.com/admin/settings/keys).
           '';
         }
         {
           assertion = !guest || !(lib.elem cfg.authKey memberKeys);
           message = ''
             ${hostName} does not reach every machine (matrix.machine.access in its host file), so it
-            joins the tailnet as a guest, but its host file gives it the vault's matrix-key-tailscale key, which
+            joins the tailnet as a guest, but its host file gives it the vault's key-tailscale key, which
             the machines that join as you share. Make it a key of its own in the admin console
             (Settings, Keys: tagged ${net.self.tag}), in a vault item of its own.
           '';

@@ -883,14 +883,14 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                         legacyNames={"server-owner": "matrix-server-owner", "mail-work": "matrix-mail-work"})
         login = dict(imapHost="imap.invalid", imapPort=143, imapSsl=False)
         items = {
-            "matrix-system-accounts": {"settings": json.dumps(accounts)},
-            "matrix-system-services": {"settings": json.dumps({"githubOwners": ["Owner", "team"]})},
-            "matrix-host-local": {"ip": "127.0.0.1"}, "matrix-key-tailscale": {"tailnet": "example.invalid"},
+            "config-accounts": {"settings": json.dumps(accounts)},
+            "config-services": {"settings": json.dumps({"githubOwners": ["Owner", "team"]})},
+            "host-local": {"ip": "127.0.0.1"}, "key-tailscale": {"tailnet": "example.invalid"},
             "matrix-server-owner": {"user": "owner", "password": "unused"},
             "matrix-mail-work": dict(login, mail=BOX, password="excluded", key="app-password"),
             "mail-spare": dict(login, mail="spare@example.invalid", password="excluded"),
             "mail-desk": dict(login, mail="Me@example.invalid", password="plain", imapSsl=True),
-            "matrix-server-admin": {"user": "admin", "password": "excluded"},
+            "login-server-admin": {"user": "admin", "password": "excluded"},
             "hub": {"key": "unused"}, "gitlab.com": {"host": "gitlab.invalid", "key": "unused"},
         }
 

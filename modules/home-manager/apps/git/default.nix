@@ -11,7 +11,7 @@
 #      half (allowedSigningKey).
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/apps/git ];
-#              with the main key's public half: programs.git.allowedSigningKey = vault."matrix-ssh-main".pub;
+#              with the main key's public half: programs.git.allowedSigningKey = vault."ssh-main".pub;
 # Settings:    programs.git.settings.user.name and .email, and allowedSigningKey, in the host file
 { lib, config, pkgs, hostName, ... }:
 
@@ -46,7 +46,7 @@ in
       settings = {
         init.defaultBranch = "main";
         # Use SSH even for remotes cloned by https:// address. The SSH key
-        # is matrix-ssh-main in the vault.
+        # is ssh-main in the vault.
         url."ssh://git@github.com/".insteadOf = "https://github.com/";
         url."ssh://git@gitlab.com/".insteadOf = "https://gitlab.com/";
 

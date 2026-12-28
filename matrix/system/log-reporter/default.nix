@@ -13,7 +13,7 @@
 #              the vault
 { config, pkgs, lib, ... }:
 let
-  # This machine's data (its user), from its vault note matrix-host-<name> (../../helpers/host-data.nix).
+  # This machine's data (its user), from its vault note host-<name> (../../helpers/host-data.nix).
   hostConfig = (import ../../helpers/host-data.nix { }).${config.networking.hostName};
 
   cfg = config.services.log-reporter;

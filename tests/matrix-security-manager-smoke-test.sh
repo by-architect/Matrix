@@ -20,7 +20,7 @@ FAILURES=0
 PASS_COUNT=0
 
 # The host these evals pretend to be, and its user. Both modules under test
-# read this host's data themselves (its vault note matrix-host-<host>, through
+# read this host's data themselves (its vault note host-<host>, through
 # matrix/helpers/host-data.nix), so the harness has to agree with it about who
 # owns the machine — hence the user name is read from there rather than
 # written out a second time here.
@@ -66,7 +66,7 @@ build_cli() {
           # Importing a module is what turns it on.
           ${REPO_ROOT}/modules/system/services/${module}/default.nix
           # A real hostName, because these modules read this host's data from
-          # its vault note matrix-host-<hostName> (the main user too) — the NixOS
+          # its vault note host-<hostName> (the main user too) — the NixOS
           # default of \"nixos\" has no such note and the module fails to
           # evaluate.
           { networking.hostName = \"${TEST_HOST}\"; }

@@ -13,56 +13,121 @@ let
   # Exact Matrix item names. The build reader and CLI use this same table during the switch.
   # Never infer a rename from a website, a field value, or a prefix shared with personal items.
   names = {
-    "wifi" = "matrix-system-wifi";
-    "sudo-rules" = "matrix-system-sudo-rules";
-    "fingerprint-enrollments" = "matrix-system-fingerprint-enrollments";
-    "known-hosts" = "matrix-ssh-known-hosts";
-    "ssh-main" = "matrix-ssh-main";
-    "ssh-agent" = "matrix-ssh-agent";
-    "ssh-host-samsung" = "matrix-ssh-host-samsung";
-    "ssh-samsung" = "matrix-ssh-samsung";
-    "login-mjolnir" = "matrix-login-mjolnir";
-    "login-nebuchadnezzar" = "matrix-login-nebuchadnezzar";
-    "login-osiris" = "matrix-login-osiris";
-    "claude_api" = "matrix-key-claude_api";
-    "claude-api" = "matrix-key-claude_api";
-    "claude-oauth" = "matrix-key-claude_oauth";
-    "t3code" = "matrix-key-t3code_pairing";
-    "tailscale" = "matrix-key-tailscale";
-    "tailscale-samsung" = "matrix-key-tailscale-samsung";
-    "fingerprint-psk" = "matrix-key-fingerprint_psk";
-    "cliproxyapi" = "matrix-key-cliproxyapi";
-    "cliproxyapi-management" = "matrix-key-cliproxyapi_management";
-    "karakeep-api" = "matrix-key-karakeep_api";
-    "karakeep-meili" = "matrix-key-karakeep_meili";
-    "karakeep-nextauth" = "matrix-key-karakeep_nextauth";
-    "anythingllm-jwt" = "matrix-key-anythingllm_jwt";
-    "anythingllm-sig-key" = "matrix-key-anythingllm_sig_key";
-    "anythingllm-sig-salt" = "matrix-key-anythingllm_sig_salt";
-    "anythingllm-api" = "matrix-key-anythingllm_api";
-    "rsshub-youtube" = "matrix-key-rsshub_youtube";
-    "synapse-form" = "matrix-key-synapse_form";
-    "synapse-macaroon" = "matrix-key-synapse_macaroon";
-    "synapse-registration" = "matrix-key-synapse_registration";
-    "postmoogle-data" = "matrix-key-postmoogle_data";
-    "appservice-sms-kdeconnect" = "matrix-key-appservice_sms_kdeconnect";
-    "backup-logos" = "matrix-backup-logos";
-    "kdeconnect-nebuchadnezzar" = "matrix-kdeconnect-nebuchadnezzar";
-    "syncthing-logos" = "matrix-syncthing-logos";
-    "syncthing-mjolnir" = "matrix-syncthing-mjolnir";
-    "syncthing-nebuchadnezzar" = "matrix-syncthing-nebuchadnezzar";
-    "syncthing-osiris" = "matrix-syncthing-osiris";
-    "postgres-nextcloud" = "matrix-postgres-nextcloud";
-    "postgres-synapse" = "matrix-postgres-synapse";
-    "nextcloud-agent" = "matrix-nextcloud-agent";
-    "server-admin" = "matrix-server-admin";
-    "rsshub" = "matrix-rsshub-settings";
-    "vaultwarden-admin" = "matrix-vaultwarden-admin";
-    "vaultwardenUsers" = "matrix-vaultwarden-users";
-    "vaultwardenBitwarden" = "matrix-vaultwarden-bitwarden";
-    "simpleloginUsers" = "matrix-simplelogin-users";
-    "simplelogin" = "matrix-simplelogin-settings";
-    "mail-server" = "matrix-mail-server";
+    "matrix-system-accounts" = "config-accounts";
+    "matrix-desktop-settings" = "config-desktop";
+    "fingerprint-enrollments" = "config-fingerprint-enrollments";
+    "matrix-system-fingerprint-enrollments" = "config-fingerprint-enrollments";
+    "mail-server" = "config-server-mail";
+    "matrix-mail-server" = "config-server-mail";
+    "matrix-rsshub-settings" = "config-server-rsshub";
+    "rsshub" = "config-server-rsshub";
+    "matrix-simplelogin-settings" = "config-server-simplelogin";
+    "simplelogin" = "config-server-simplelogin";
+    "matrix-vaultwarden-admin" = "config-server-vaultwarden-admin";
+    "vaultwarden-admin" = "config-server-vaultwarden-admin";
+    "matrix-system-services" = "config-services";
+    "matrix-system-sudo-rules" = "config-sudo_rules";
+    "sudo-rules" = "config-sudo_rules";
+    "matrix-system-wifi" = "config-wifi";
+    "wifi" = "config-wifi";
+    "claude-api" = "key-claude-api";
+    "claude_api" = "key-claude-api";
+    "matrix-key-claude_api" = "key-claude-api";
+    "claude-oauth" = "key-claude-oauth";
+    "matrix-key-claude_oauth" = "key-claude-oauth";
+    "fingerprint-psk" = "key-fingerprint-psk";
+    "matrix-key-fingerprint_psk" = "key-fingerprint-psk";
+    "Github repo token" = "key-github-repo";
+    "anythingllm-api" = "key-server-anythingllm-api";
+    "matrix-key-anythingllm_api" = "key-server-anythingllm-api";
+    "anythingllm-jwt" = "key-server-anythingllm-jwt";
+    "matrix-key-anythingllm_jwt" = "key-server-anythingllm-jwt";
+    "anythingllm-sig-key" = "key-server-anythingllm-sig_key";
+    "matrix-key-anythingllm_sig_key" = "key-server-anythingllm-sig_key";
+    "anythingllm-sig-salt" = "key-server-anythingllm-sig_salt";
+    "matrix-key-anythingllm_sig_salt" = "key-server-anythingllm-sig_salt";
+    "cliproxyapi" = "key-server-cliproxyapi";
+    "matrix-key-cliproxyapi" = "key-server-cliproxyapi";
+    "cliproxyapi-management" = "key-server-cliproxyapi-management";
+    "matrix-key-cliproxyapi_management" = "key-server-cliproxyapi-management";
+    "focalboard-token" = "key-server-focalboard";
+    "karakeep-api" = "key-server-karakeep-api";
+    "matrix-key-karakeep_api" = "key-server-karakeep-api";
+    "karakeep-meili" = "key-server-karakeep-meili";
+    "matrix-key-karakeep_meili" = "key-server-karakeep-meili";
+    "karakeep-nextauth" = "key-server-karakeep-nextauth";
+    "matrix-key-karakeep_nextauth" = "key-server-karakeep-nextauth";
+    "logs-token" = "key-server-logs";
+    "matrix-nextcloud-agent" = "key-server-nextcloud-agent";
+    "nextcloud-agent" = "key-server-nextcloud-agent";
+    "nocodb-jwt" = "key-server-nocodb-jwt";
+    "matrix-oracle" = "key-server-oracle";
+    "rsshub access key" = "key-server-rsshub";
+    "matrix-key-rsshub_youtube" = "key-server-rsshub-youtube";
+    "rsshub-youtube" = "key-server-rsshub-youtube";
+    "matrix-key-synapse_form" = "key-server-synapse-form";
+    "synapse-form" = "key-server-synapse-form";
+    "matrix-key-synapse_macaroon" = "key-server-synapse-macaroon";
+    "synapse-macaroon" = "key-server-synapse-macaroon";
+    "matrix-key-synapse_registration" = "key-server-synapse-registration";
+    "synapse-registration" = "key-server-synapse-registration";
+    "matrix-key-t3code_pairing" = "key-server-t3code-pairing";
+    "t3code" = "key-server-t3code-pairing";
+    "taiga-secret" = "key-server-taiga";
+    "matrix-key-tailscale" = "key-tailscale";
+    "tailscale" = "key-tailscale";
+    "matrix-key-tailscale-samsung" = "key-tailscale-samsung";
+    "tailscale-samsung" = "key-tailscale-samsung";
+    "wireguard-proton-main-free" = "key-wireguard-proton-main_free";
+    "wireguard-proton-mjolnir" = "key-wireguard-proton-mjolnir";
+    "matrix-server-admin" = "login-server-admin";
+    "server-admin" = "login-server-admin";
+    "matrix-postgres-nextcloud" = "login-server-nextcloud-postgres";
+    "postgres-nextcloud" = "login-server-nextcloud-postgres";
+    "postgres-nocodb" = "login-server-nocodb-postgres";
+    "matrix-simplelogin-users" = "login-server-simplelogin-users";
+    "simpleloginUsers" = "login-server-simplelogin-users";
+    "matrix-postgres-synapse" = "login-server-synapse-postgres";
+    "postgres-synapse" = "login-server-synapse-postgres";
+    "postgres-taiga" = "login-server-taiga-postgres";
+    "matrix-vaultwarden-bitwarden" = "login-server-vaultwarden-bitwarden";
+    "vaultwardenBitwarden" = "login-server-vaultwarden-bitwarden";
+    "matrix-vaultwarden-users" = "login-server-vaultwarden-users";
+    "vaultwardenUsers" = "login-server-vaultwarden-users";
+    "matrix-logs" = "server-synapse-bot-logs";
+    "matrix-music" = "server-synapse-bot-music";
+    "matrix-rss" = "server-synapse-bot-rss";
+    "matrix-aimodels" = "server-synapse-bridge-aimodels";
+    "matrix-github" = "server-synapse-bridge-github";
+    "appservice-google-classroom" = "server-synapse-bridge-google_classroom";
+    "google-classroom-oauth" = "server-synapse-bridge-google_classroom-oauth";
+    "matrix-bridge" = "server-synapse-bridge-matrix";
+    "matrix-postmoogle" = "server-synapse-bridge-postmoogle";
+    "matrix-key-postmoogle_data" = "server-synapse-bridge-postmoogle-data";
+    "postmoogle-data" = "server-synapse-bridge-postmoogle-data";
+    "matrix-sms" = "server-synapse-bridge-sms";
+    "appservice-sms-kdeconnect" = "server-synapse-bridge-sms_kdeconnect";
+    "matrix-key-appservice_sms_kdeconnect" = "server-synapse-bridge-sms_kdeconnect";
+    "backup-logos" = "service-backup-logos";
+    "matrix-backup-logos" = "service-backup-logos";
+    "kdeconnect-mjolnir" = "service-kdeconnect-mjolnir";
+    "kdeconnect-nebuchadnezzar" = "service-kdeconnect-nebuchadnezzar";
+    "matrix-kdeconnect-nebuchadnezzar" = "service-kdeconnect-nebuchadnezzar";
+    "matrix-room-analyzer" = "service-room-analyzer";
+    "matrix-syncthing-logos" = "service-syncthing-logos";
+    "syncthing-logos" = "service-syncthing-logos";
+    "matrix-syncthing-mjolnir" = "service-syncthing-mjolnir";
+    "syncthing-mjolnir" = "service-syncthing-mjolnir";
+    "matrix-syncthing-nebuchadnezzar" = "service-syncthing-nebuchadnezzar";
+    "syncthing-nebuchadnezzar" = "service-syncthing-nebuchadnezzar";
+    "matrix-syncthing-osiris" = "service-syncthing-osiris";
+    "syncthing-osiris" = "service-syncthing-osiris";
+    "matrix-ssh-agent" = "ssh-agent";
+    "matrix-ssh-host-samsung" = "ssh-host-samsung";
+    "known-hosts" = "ssh-known_hosts";
+    "matrix-ssh-known-hosts" = "ssh-known_hosts";
+    "matrix-ssh-main" = "ssh-main";
+    "matrix-ssh-samsung" = "ssh-samsung";
   };
 in
 if namesOnly then names else
@@ -107,7 +172,10 @@ if namesOnly then names else
 #      vault's own login item instead, so nothing is typed.
 #   9. put: makes or changes whole items, by name, from a JSON request on stdin; what `matrix vault create-key`
 #      stores a new key with, asking nothing.
-#  10. organize: preview known names in the Matrix folder, then rename those same items by id on Vaultwarden.
+#  10. organize: names start with what an item is (host- login- ssh- server- service- key- config-). Previews, then
+#      on Vaultwarden renames the older names in the Matrix folder, moves a generated secret from a login's password
+#      to its key, puts a machine's login into its host-<name>, and gives a website login's API key an item of its
+#      own. What it takes away (that key, a machine's old login, to the trash) goes last, once its copy is verified.
 #  11. import-settings: check the three private settings notes on stdin. With --apply, create missing notes only.
 #
 # Commands:   nx-vault pull | setup [server] | status | list | renew [item…] | set <item> <field> (value on stdin)
@@ -1341,20 +1409,42 @@ def in_matrix_folder(item):
     return item.get("folder", "").split("/")[0] == "Matrix"
 
 
+class Names:
+    """The name an item has now, for any older spelling (matrix/helpers/vault.nix does the same for the builds)."""
+
+    def __init__(self, given):
+        self.given = given
+
+    def get(self, name, default=None):
+        name = self.given.get(name, name)
+        name = MATRIX_NAMES.get(name, name)
+        part = re.fullmatch(r"matrix-(host|server|mail)-(.+)", name)
+        if not part:
+            return name
+        return ("host-" if part[1] == "host" else f"login-{part[1]}-") + part[2]
+
+
+def accounts_note(opened):
+    """The note config-accounts (its id and item) and its settings; nothing when there is not exactly one."""
+    found = [(i, item) for i, item in opened if MATRIX_NAMES.get(item["name"], item["name"]) == "config-accounts"]
+    if len(found) != 1 or found[0][1].get("kind") != "note" or not in_matrix_folder(found[0][1]):
+        return None, {}
+    try:
+        settings = json.loads(found[0][1]["settings"])
+        if not isinstance(settings, dict) or not isinstance(settings.get("legacyNames", {}), dict):
+            raise ValueError
+    except (ValueError, KeyError, TypeError):
+        raise Failure("Check the settings field in config-accounts.") from None
+    return found[0], settings
+
+
 def matrix_names(opened):
     """The user-specific mail and server aliases live with their login selectors."""
-    profiles = [item for _, item in opened if item["name"] == "matrix-system-accounts"]
-    if len(profiles) != 1 or profiles[0].get("kind") != "note" or not in_matrix_folder(profiles[0]):
-        return MATRIX_NAMES
-    try:
-        aliases = json.loads(profiles[0]["settings"]).get("legacyNames", {})
-        return {**MATRIX_NAMES, **{
-            old: new for old, new in aliases.items()
-            if re.fullmatch(r"(mail|server)-[A-Za-z0-9_-]+", old)
-            and re.fullmatch(r"matrix-(mail|server)-[a-z0-9_-]+", new)
-            and old not in MATRIX_NAMES and new not in MATRIX_NAMES.values()}}
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise Failure("Check the settings field in matrix-system-accounts.") from None
+    _, settings = accounts_note(opened)
+    return Names({old: new for old, new in settings.get("legacyNames", {}).items()
+                  if re.fullmatch(r"(mail|server)-[A-Za-z0-9_-]+", old) and isinstance(new, str)
+                  and re.fullmatch(r"(matrix|login)-(mail|server)-[a-z0-9_-]+", new)
+                  and old not in MATRIX_NAMES and new not in MATRIX_NAMES})
 
 
 def named_items(opened, name):
@@ -1369,56 +1459,163 @@ def named_items(opened, name):
     return (found[0][1]["name"] if found else target), found
 
 
-def rename_plan(opened):
-    """Only exact project names in the Matrix folder. Check the entire personal vault for conflicts."""
-    by_name = {}
+# What an item's name starts with says what it is. A secret made for a server, a service or an app is its key field.
+PREFIXES = re.compile(r"(host|login|ssh|server|service|key|config)-.+")
+KEYED = re.compile(r"(key|server|service)-.+")
+# Several accounts can share one of these names on purpose: never split or merged.
+ACCOUNT_LISTS = {"login-server-vaultwarden-users", "login-server-simplelogin-users"}
+# Notes from outside the Matrix folder that belong in it.
+LOOSE_NOTES = {"Github repo token", "rsshub access key"}
+# Keys that were a field of a website's login, and get an item of their own.
+OWN_KEYS = {"key-github": "github.com", "key-gitlab": "gitlab.com", "key-openrouter": "openrouter.ai",
+            "key-artificialanalysis": "artificialanalysis.ai", "key-deezer": "deezer.android.app"}
+
+
+def organize_plan(opened):
+    """What organize would do, as (edits, new items, removals). Checks the entire vault for conflicts.
+    An edit or a removal: {id, item, want (the item after it), sets [(field, value, hidden)], drops, and for a
+    removal trash}. A removal only takes away what an edit or a new item has a verified copy of."""
+    names, conflicts = matrix_names(opened), set()
+    edits, new_items, removals = [], [], []
+    groups = {}
     for item_id, item in opened:
-        by_name.setdefault(item["name"], []).append((item_id, item))
-    plan, conflicts = [], set()
-    names = matrix_names(opened)
-    for old, new in names.items():
-        found = by_name.get(old, [])
-        if not found:
+        groups.setdefault(names.get(item["name"]), []).append((item_id, item))
+
+    def usable(item_id, item):
+        if item["kind"] not in ("login", "note", "ssh") or item.get("_archived"):
+            return False
+        if not item_id or not item.get("updated"):
+            raise Failure(f"Missing id or revision for {item['name']}. No items changed.")
+        return True
+
+    note, settings = accounts_note(opened)
+    for new, found in sorted(groups.items()):
+        renamed = any(item["name"] != new for _, item in found)
+        if not any(in_matrix_folder(item) or item["name"] in LOOSE_NOTES for _, item in found):
+            if renamed:
+                say(f"  Skipped {found[0][1]['name']} (outside the Matrix folder).")
             continue
-        if not any(in_matrix_folder(it) for _, it in found):
-            say(f"  Skipped {old} (outside the Matrix folder).")
-            continue
-        # These two lists can deliberately share one name. Never split an account list or merge two lists.
-        if old in ("vaultwardenUsers", "simpleloginUsers") and len(found) > 1 and new not in by_name:
-            say(f"  Kept {old} ({len(found)} accounts share this name).")
-            continue
-        matches = [name for name in by_name if names.get(name, name) == new]
-        if len(found) != 1 or len(matches) != 1:
-            conflicts.add(new)
+        if len(found) > 1:
+            if new in ACCOUNT_LISTS and len({item["name"] for _, item in found}) == 1:
+                say(f"  Kept {found[0][1]['name']} ({len(found)} accounts share this name).")
+            elif renamed or PREFIXES.fullmatch(new):
+                conflicts.add(new)
             continue
         item_id, item = found[0]
-        if item["kind"] not in ("login", "note", "ssh") or item.get("_archived"):
-            say(f"  Skipped {old} (archived or unsupported item type).")
+        if not usable(item_id, item):
+            if renamed:
+                say(f"  Skipped {item['name']} (archived or unsupported item type).")
             continue
-        if not item_id or not item.get("updated"):
-            raise Failure(f"Missing id or revision for {old}. No items changed.")
-        plan.append((item_id, item, new))
+        want, sets, drops = {**item, "name": new}, [], set()
+
+        def put(field, value, hidden=True, title=None):
+            want[field] = value
+            sets.append((title or field, value, hidden))
+
+        if KEYED.fullmatch(new) and "key" not in item:
+            if item["kind"] == "login" and item.get("password"):
+                put("key", want.pop("password"))
+                drops.add("password")
+            elif item["name"] in LOOSE_NOTES and re.fullmatch(r"\S+", item.get("notes", "").strip()):
+                put("key", want.pop("notes").strip())
+                drops.add("notes")
+            else:
+                say(f"  {new} has no key to move: check it by hand.")
+        if KEYED.fullmatch(new) and "expire" not in item:
+            put("expire", "unknown", False, "expiry")
+        if not in_matrix_folder(item):
+            want["folder"] = "Matrix"
+
+        machine = re.fullmatch(r"host-(.+)", new)
+        if machine:
+            logins = [(i, it) for i, it in opened if in_matrix_folder(it)
+                      and it["name"] in (f"login-{machine[1]}", f"matrix-login-{machine[1]}")]
+            if len(logins) > 1:
+                conflicts.add(new)
+            elif logins and usable(*logins[0]):
+                login_id, login = logins[0]
+                for field in ("user", "password", "hashedPassword"):
+                    if field in login and field not in item:
+                        put(field, login[field], field != "user")
+                    elif field in login and item[field] != login[field]:
+                        conflicts.add(f"{new} ({field})")
+                removals.append({"id": login_id, "item": login, "want": None, "sets": [], "drops": set(),
+                                 "trash": True, "says": f"{login['name']} -> trash, once {new} has its login"})
+
+        if note and item_id == note[0]:
+            matrix_items = {it["name"] for _, it in opened if in_matrix_folder(it)}
+
+            def current(value):
+                if isinstance(value, dict):
+                    return {k: current(v) for k, v in value.items()}
+                if isinstance(value, list):
+                    return [current(v) for v in value]
+                return names.get(value) if value in matrix_items else value
+
+            changed = {**settings, **{k: current(settings[k]) for k in (
+                "mailboxes", "inactiveMailboxes", "cloudItems", "gitItem", "gitMailItem", "playItem",
+                "primaryItem", "secondaryItem", "legacyNames") if k in settings}}
+            if changed != settings:
+                put("settings", json.dumps(changed, ensure_ascii=False, separators=(",", ":")))
+
+        if want != item:
+            says = f"{item['name']} -> {new}" if item["name"] != new else new
+            detail = [f"{'password' if 'password' in drops else 'notes'} moves to key"] if drops else []
+            detail += [f"sets {', '.join(t for t, _, _ in sets)}"] if sets and not drops else []
+            edits.append({"id": item_id, "item": item, "want": want, "sets": sets, "drops": drops, "trash": False,
+                          "says": says + (f"  ({', '.join(detail)})" if detail else "")})
+
+    for name, site in OWN_KEYS.items():
+        if name == "key-github":
+            site = settings.get("gitItem") or site
+        logins = [(i, it) for i, it in opened if site in (it["name"], f"{it['name']}/{it.get('user') or it.get('mail')}")
+                  and it["kind"] == "login" and it.get("key")]
+        if not logins:
+            continue
+        if len(logins) > 1:
+            conflicts.add(f"{name} (several logins called {site} have a key)")
+            continue
+        login_id, login = logins[0]
+        if not usable(login_id, login):
+            continue
+        have = groups.get(name, [])
+        if len(have) > 1 or (have and have[0][1].get("key") != login["key"]):
+            conflicts.add(name)
+            continue
+        kept = {field: login[field] for field in ("key", "host", "expire", "generate") if field in login}
+        kept.setdefault("expire", "unknown")
+        if not have:
+            new_items.append({"name": name, "fields": kept, "from": login_id, "updated": login["updated"],
+                              "says": f"{name}  (new item, the key of {site})"})
+        want = {k: v for k, v in login.items() if k not in ("key", "generate")}
+        want["expire"] = "never"
+        removals.append({"id": login_id, "item": login, "want": want, "sets": [("expiry", "never", False)],
+                         "drops": {"key", "generate"}, "trash": False,
+                         "says": f"{site}  (its key is taken out, once {name} has it)"})
     if conflicts:
         raise Failure("Resolve duplicate sources or occupied destinations first. No items changed. "
                       + ", ".join(sorted(conflicts)))
-    return plan
+    return edits, new_items, removals
 
 
 def organize(apply=None, plan_id=False):
     """Preview by default. An approval is valid only for these exact ids, names and revisions on this account."""
     server, entry, device, opened, token, user_key = primary("organize")
     say(f"Matrix folder on {label(server)}")
-    plan = rename_plan(opened)
-    if not plan:
+    edits, new_items, removals = organize_plan(opened)
+    steps = new_items + edits + removals
+    if not steps:
         say("No eligible items to rename.")
         return 0
-    changes = [(i, item["name"], new, item["updated"]) for i, item, new in plan]
-    preview = json.dumps([server, entry["userId"], changes]).encode()
+    preview = json.dumps([server, entry["userId"], [
+        [step.get("id") or step["from"], step["says"], step.get("updated") or step["item"]["updated"]]
+        for step in steps]]).encode()
     code = hashlib.sha256(preview).hexdigest()[:16]
     if apply is None:
-        for _, old, new, _ in changes:
-            say(f"  {old} -> {new}")
-        say(f"{len(plan)} proposed rename(s). Nothing changed.")
+        for step in steps:
+            say(f"  {step['says']}")
+        say(f"{len(steps)} proposed change(s): {len(edits)} edited, {len(new_items)} new, "
+            f"{len(removals)} cleaned up after. Nothing changed.")
         if plan_id:
             print(code)
         else:
@@ -1427,48 +1624,102 @@ def organize(apply=None, plan_id=False):
     if apply != code:
         raise Failure("The preview has changed or the code is incorrect. Preview again. No items changed.")
 
+    api, _ = endpoints(server)
+    folder = None
+
     def refresh():
         latest, left, _, _ = fetch(server, entry, device)
         if left["unreadable"]:
             raise Failure("Some items could not be read after the update.")
         write_private(COPY_FILE, copy_of(latest, server, left))
-        return latest
+        return dict(latest)
+
+    def unchanged(cipher, key, step):
+        item = step["item"]
+        if (cipher.get("id") != step["id"] or cipher.get("deletedDate") or cipher.get("organizationId")
+                or cipher.get("archivedDate") or cipher.get("revisionDate") != item["updated"]
+                or decrypt(cipher["name"], key).decode() != item["name"]):
+            raise Failure(f"{item['name']} changed since the preview.")
+
+    def write(step):
+        def change(cipher, key, set_field):
+            unchanged(cipher, key, step)
+            want, drops = step["want"], step["drops"]
+            if want["name"] != step["item"]["name"]:
+                cipher["name"] = encrypt(want["name"], key)
+            if want.get("folder") != step["item"].get("folder"):
+                cipher["folderId"] = folder
+            for field, value, hidden in step["sets"]:
+                set_field(field, value, hidden)
+            if "password" in drops:
+                cipher["login"]["password"] = None
+            if "notes" in drops:
+                cipher["notes"] = None
+            for common in drops - {"password", "notes"}:
+                while (field := field_for(cipher, key, common)) is not None:
+                    cipher["fields"].remove(field)
+
+        edit_item(server, entry, token, user_key, step["id"], step["item"]["name"], change)
+
+    def trash(step):
+        name = step["item"]["name"]
+        status, cipher = request("GET", f"{api}/ciphers/{step['id']}", token=token)
+        if status != 200 or not isinstance(cipher, dict):
+            raise Failure(f"could not read {name} again: {error_text(status, cipher)}")
+        unchanged(cipher, item_key(cipher, user_key), step)
+        status, reply = request("PUT", f"{api}/ciphers/{step['id']}/delete", token=token)
+        if status not in (200, 204):
+            raise Failure(f"{label(server)} did not move {name} to the trash: {error_text(status, reply)}")
+
+    def check(latest, step):
+        found = latest.get(step["id"])
+        if step["trash"]:
+            if found is not None:
+                raise Failure(f"{step['item']['name']} is not in the trash. Check Vaultwarden.")
+        elif found != {**step["want"], "updated": (found or {}).get("updated")}:
+            raise Failure(f"The contents of {step['want']['name']} changed during the rename. Check Vaultwarden.")
 
     saved = 0
+    made = {}
     try:
-        for item_id, item, new in plan:
-            old = item["name"]
-
-            def change(cipher, key, _set_field):
-                if (cipher.get("id") != item_id or cipher.get("deletedDate") or cipher.get("organizationId")
-                        or cipher.get("archivedDate") or cipher.get("revisionDate") != item["updated"]
-                        or decrypt(cipher["name"], key).decode() != old):
-                    raise Failure(f"{old} changed since the preview.")
-                cipher["name"] = encrypt(new, key)
-
-            edit_item(server, entry, token, user_key, item_id, old, change)
+        if new_items or any(s["want"].get("folder") != s["item"].get("folder") for s in edits):
+            folder = folder_id(server, entry, token, user_key, "Matrix")
+        for step in new_items:
+            fields = step["fields"]
+            made[step["name"]] = create_item(server, entry, token, user_key, {
+                "name": step["name"], "kind": "note",
+                "fields": [({"expire": "expiry"}.get(f, f), fields[f], f == "key") for f in
+                           ("key", "host", "expire", "generate") if f in fields]}, folder)
             saved += 1
-    except (Failure, KeyboardInterrupt):
+        for step in edits:
+            write(step)
+            saved += 1
+        # Nothing is taken away before its new place is read back from the server.
+        latest = refresh()
+        for step in edits:
+            check(latest, step)
+            say(f"  Verified {step['want']['name']}")
+        for step in new_items:
+            found = latest.get(made[step["name"]]) or {}
+            if found.get("name") != step["name"] or any(found.get(k) != v for k, v in step["fields"].items()):
+                raise Failure(f"Could not verify the new item {step['name']}. Check Vaultwarden.")
+            say(f"  Verified {step['name']}")
+        for step in removals:
+            trash(step) if step["trash"] else write(step)
+            saved += 1
+        if removals:
+            latest = refresh()
+            for step in removals:
+                check(latest, step)
+                say(f"  Verified {step['says']}")
+    except (Failure, OSError, KeyboardInterrupt):
         say(f"Stopped after {saved} confirmed write(s). Preview again before retrying.")
         try:
             refresh()
         except (Failure, OSError):
             say("Could not refresh the local copy. Run matrix vault pull when Vaultwarden is available.")
         raise
-
-    try:
-        latest = refresh()
-    except (Failure, OSError) as error:
-        raise Failure("The writes completed but verification failed. Run matrix vault pull and preview again.") from error
-    for item_id, item, new in plan:
-        _, found = named_items(latest, new)
-        if not found or found[0][0] != item_id:
-            raise Failure(f"Could not verify the original item under {new}. Check Vaultwarden.")
-        current = found[0][1]
-        if current != {**item, "name": new, "updated": current.get("updated")}:
-            raise Failure(f"The contents of {new} changed during the rename. Check Vaultwarden.")
-        say(f"  Verified {new}")
-    say(f"Verified {saved} rename(s) and refreshed the local copy.")
+    say(f"Verified {saved} change(s) and refreshed the local copy.")
     return 0
 
 
@@ -1760,29 +2011,31 @@ def put_items(text):
 def import_settings(text, apply=False):
     """Import only the staged settings. Existing logins and changed notes are never edited."""
     schema = {
-        "matrix-system-accounts": {
+        "config-accounts": {
             "mailboxes": dict, "cloudItems": list, "legacyNames": dict, "relay": str,
             **dict.fromkeys(("playItem", "gitItem", "gitMailItem", "primary", "secondary",
                              "primaryItem", "secondaryItem", "musicBot", "smsObserver"), str)},
-        "matrix-system-services": {
+        "config-services": {
             "feedGroups": dict, **dict.fromkeys(("card", "secondaryRoot", "extraGitUrl",
                                                  "phoneUser", "notifyUrl"), str),
             **dict.fromkeys(("githubOwners", "repos", "follow", "lists", "assistantRooms",
                              "calendars", "roomIds"), list)},
-        "matrix-desktop-settings": {"plugin_settings.json": dict, "settings.json": dict},
+        "config-desktop": {"plugin_settings.json": dict, "settings.json": dict},
     }
     try:
         notes = json.loads(text)
+        if isinstance(notes, dict):
+            notes = {MATRIX_NAMES.get(name, name): value for name, value in notes.items()}
         if not isinstance(notes, dict) or notes.keys() != schema.keys():
             raise ValueError
         for name, fields in schema.items():
             if not isinstance(notes[name], dict) or not all(
                     isinstance(notes[name].get(k), t) for k, t in fields.items()):
                 raise ValueError
-        accounts = notes["matrix-system-accounts"]
+        accounts = notes["config-accounts"]
         if (accounts["relay"] not in accounts["mailboxes"] or not accounts["cloudItems"]
                 or accounts["primary"] == accounts["secondary"]
-                or not re.fullmatch(r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}", notes["matrix-system-services"]["card"])):
+                or not re.fullmatch(r"[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}", notes["config-services"]["card"])):
             raise ValueError
     except (ValueError, TypeError):
         raise Failure("Invalid private settings. Check the project secrets/vault-private/settings.json file.") from None
@@ -1796,7 +2049,7 @@ def import_settings(text, apply=False):
     def existing(opened):
         ids = {}
         for name, expected in notes.items():
-            matches = [(i, item) for i, item in opened if item["name"] == name]
+            matches = [(i, item) for i, item in opened if MATRIX_NAMES.get(item["name"], item["name"]) == name]
             if not matches:
                 continue
             item_id, item = matches[0]

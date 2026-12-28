@@ -516,7 +516,7 @@ Use `pm shell --pick` to choose a machine and a project explicitly. Use `matrix 
 
 On **mjolnir's shared T3 web page**, open **Project shells**. Filter by machine or project name. **Running** shows active project sandboxes and their live tmux session names. **Create** starts a new shell for that project. **Start** reopens a stopped one. **Reconnect** renews that browser's connection if it was lost. A machine that cannot be reached is reported separately.
 
-Use **the same private web page on desktop and phone**. Sign in once in each browser with a fresh full-access link from the Matrix vault's `matrix-key-t3code_pairing` entry. Each link works once. Run `matrix vault create-key t3` if you need another. A trusted browser with full access to this page can open **every listed project on both machines**, including its secrets and authorized Android devices.
+Use **the same private web page on desktop and phone**. Sign in once in each browser with a fresh full-access link from the Matrix vault's `key-server-t3code-pairing` entry. Each link works once. Run `matrix vault create-key t3` if you need another. A trusted browser with full access to this page can open **every listed project on both machines**, including its secrets and authorized Android devices.
 
 Run `pm shell`, `pm shell claude` or `pm shell codex` in a folder on either machine. A visible shared page checks for new shells every 15 seconds and also checks when you return to the tab. It uses T3's pairing command and the existing private connections between machines. Each browser saves its own connection. You don't need a per-project key, a T3 Connect account or an external relay. Failed pairings retry automatically, with up to five minutes between attempts. Stopped shells stay stopped until you start them.
 
@@ -923,11 +923,11 @@ The server scripts in `~/Projects/MatrixProject/scripts/` read the following ite
 
 | Vault item | What it supplies |
 | --- | --- |
-| `matrix-vaultwarden-admin` | `domain` and `hash` for the server. The admin token stays in the project’s `secrets/vaultwarden-admin-token.txt`. |
-| `matrix-vaultwarden-users` | Vaultwarden account logins. The selected backup source can also supply its Bitwarden client ID and secret in `id` and `key`. |
-| `matrix-simplelogin-users` | SimpleLogin account logins. Only a server with SimpleLogin enabled uses this list. |
-| `matrix-simplelogin-settings` | The SimpleLogin domain. |
-| `matrix-vaultwarden-bitwarden` | The backup destination login, including the Bitwarden website, email, password, `id` and `key`. |
+| `config-server-vaultwarden-admin` | `domain` and `hash` for the server. The admin token stays in the project’s `secrets/vaultwarden-admin-token.txt`. |
+| `login-server-vaultwarden-users` | Vaultwarden account logins. The selected backup source can also supply its Bitwarden client ID and secret in `id` and `key`. |
+| `login-server-simplelogin-users` | SimpleLogin account logins. Only a server with SimpleLogin enabled uses this list. |
+| `config-server-simplelogin` | The SimpleLogin domain. |
+| `login-server-vaultwarden-bitwarden` | The backup destination login, including the Bitwarden website, email, password, `id` and `key`. |
 
 For each account, give its login the exact list name and use its email as the username. Matrix groups multiple logins with the same name. A note with a hidden `users` field containing a JSON object mapping email addresses to passwords also works. Choose one format per list. Missing lists skip account creation. Duplicate email addresses stop it.
 
@@ -1520,9 +1520,9 @@ Press Enter for a local preview. Answer **yes** to import the three notes into t
 
 | Note | Contents of the hidden `settings` field |
 | --- | --- |
-| `matrix-system-accounts` | Selectors for existing mail, cloud, Git, phone and Nextcloud logins, account aliases and older item names |
-| `matrix-system-services` | Repository addresses, watched projects, feeds, calendars, room identifiers and storage locations |
-| `matrix-desktop-settings` | Private desktop preferences, coordinates, connection profiles and device identifiers |
+| `config-accounts` | Selectors for existing mail, cloud, Git, phone and Nextcloud logins, account aliases and older item names |
+| `config-services` | Repository addresses, watched projects, feeds, calendars, room identifiers and storage locations |
+| `config-desktop` | Private desktop preferences, coordinates, connection profiles and device identifiers |
 
 The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. The Matrix repository address comes from the host files. The installer defaults to [Matrix on GitHub](https://github.com/by-architect/Matrix) and accepts `MATRIX_REPO_URL` as an override. Older vault notes can keep their unused `gitUrl` field.
 
@@ -1532,23 +1532,27 @@ Publish only the cleaned branch folder. Keep the project’s `secrets/`, the old
 
 #### Organize Vaultwarden names
 
-Run `~/Projects/MatrixProject/scripts/setup-vault-names.sh` on a machine already signed in with `nx-vault`. Select the branch with these changes. The script shows a preview from Vaultwarden. Press Enter to leave everything unchanged.
+Every item in the **Matrix** folder starts with what it is. The folder already says it belongs to Matrix, so no name repeats that.
 
-**Before approving**, rebuild the machines that save Wi-Fi networks, accepted SSH keys or generated credentials using the updated configuration. Older installations can recreate the old names. This checkout reads either spelling, including from a backup that has yet to sync.
+| Start | Use | Examples |
+| --- | --- | --- |
+| `host-` | A machine, with its own user and password | `host-mjolnir` |
+| `login-` | An account a person or a database signs in with | `login-server-admin`, `login-server-synapse-postgres` |
+| `ssh-` | SSH keys and known hosts | `ssh-main`, `ssh-agent`, `ssh-known_hosts` |
+| `server-` | A part of a server app, such as a Synapse bridge | `server-synapse-bridge-google_classroom` |
+| `service-` | A service on the machines | `service-syncthing-logos`, `service-room-analyzer` |
+| `key-` | A key or token | `key-github`, `key-server-karakeep-api` |
+| `config-` | Settings | `config-wifi`, `config-server-mail` |
 
-| Use | Examples |
-| --- | --- |
-| System settings | `matrix-system-wifi`, `matrix-system-sudo-rules` |
-| Machine settings and sign-in | `matrix-host-mjolnir`, `matrix-login-mjolnir` |
-| SSH keys | `matrix-ssh-main`, `matrix-ssh-agent`, `matrix-ssh-known-hosts` |
-| Keys and tokens | `matrix-key-claude_api` for an API key, `matrix-key-claude_oauth` for the subscription token from `matrix vault create-key claude` |
-| Service settings | `matrix-mail-server`, `matrix-postgres-synapse`, `matrix-syncthing-logos` |
+A key or token goes in the field `key`, never in the password. Give it an `expiry` (a date, `never` or `unknown`). Add `generate` when a new one can be made, with a web page or a kind such as `hex:64`.
 
-The [name list](matrix/system/nx-vault/vault-script.nix) applies only to known items in the **Matrix** folder and its subfolders. Existing `matrix-…` entries, unrelated logins, organization items, archived items and the trash stay as they are. If the preview skips a project item because of its folder, move it into **Matrix** and preview again. Account lists where several logins share one name keep their existing name. The server scripts still read those lists.
+**Before renaming**, rebuild every machine with the updated configuration. It reads the older and the new names, also from a backup that has yet to sync. A machine that still runs an older version cannot find the new names.
 
-After rebuilding, `matrix vault organize` also previews the changes and prints the matching `--apply` command. Conflicting names stop the batch. Approval applies only to the listed items and their current versions. The command changes each name in place, fetches the primary vault again and checks the results. If interrupted, preview again to see what remains. The normal sync handles the Bitwarden backup.
+`matrix vault organize` previews the changes and prints the matching `--apply` command. It renames the older names, moves a generated secret from the password to `key`, puts a machine's login into its `host-` item and gives a website's API key an item of its own. It works through the [name list](matrix/system/nx-vault/vault-script.nix) and leaves other personal logins alone.
 
-Each machine needs a file at `hosts/<name>/default.nix` and a vault note named `matrix-host-<name>`. The note supplies `user`, `fullName`, `ip` and `sshPort`. Use a checkbox for `public` and enable it for a machine exposed to the internet. Other fields are listed in [host-data.nix](matrix/helpers/host-data.nix). A missing note leaves that machine out of the list.
+Conflicting names stop the batch before the first change. An approval applies only to the listed items and their current versions. The old copy of a moved secret is removed last, after the new one has been read back. An old machine login goes to the trash. If interrupted, preview again to see what remains. The normal sync handles the Bitwarden backup.
+
+Each machine needs a file at `hosts/<name>/default.nix` and a vault note named `host-<name>`. The note supplies `user`, `fullName`, `ip` and `sshPort`. Use a checkbox for `public` and enable it for a machine exposed to the internet. Other fields are listed in [host-data.nix](matrix/helpers/host-data.nix). A missing note leaves that machine out of the list.
 
 Keep local credentials and recovery copies in `~/Projects/MatrixProject/secrets/`, outside branch folders. Use the project’s `test-vault-settings.sh` script to check the selected branch with sample data. The optional import scripts `setup-vault-hosts.sh` and `setup-vault-lists.sh` read archived files only from `secrets/legacy/hosts/` and `secrets/legacy/apps/` under the project. Running an import can replace current vault settings.
 

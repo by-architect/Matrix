@@ -42,7 +42,7 @@ def bridge_config():
         vault = Path(folder) / "hosts.json"
         names = ("mjolnir", "nebuchadnezzar", "logos", "samsung", "osiris")
         vault.write_text(json.dumps({"version": 3, "items": {
-            "matrix-host-" + name: dict(user="test", ip=name, sshPort=2222, public=name == "osiris")
+            "host-" + name: dict(user="test", ip=name, sshPort=2222, public=name == "osiris")
             for name in names
         }}))
         command = evaluate("""
