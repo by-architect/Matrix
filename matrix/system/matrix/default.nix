@@ -680,7 +680,7 @@ let
               { action = "every machine"; desc = "Each measures itself: this one in the program, the others over SSH"; }
               { action = "the phone"; desc = "An Android agent sent over SSH: every process, apps, sockets, Nixup's services, disks, logins, its own checks"; }
               { action = "basic view"; desc = "A NixOS host not rebuilt with this yet: CPU, memory, disks, network, battery"; }
-              { action = "keys"; desc = "Alt+j/k (1-9): tabs · Alt+h/l: panel · Enter: full screen · Esc: back · i: details · q: quit"; }
+              { action = "keys"; desc = "Alt+j/k (1-9): tabs · Alt+h/l: panel · Enter: full screen · Esc: back · i: details, c there copies them · q: quit"; }
               { action = "commands"; desc = "Typing searches and Enter runs; ! asks first (it can cut a machine off or take it down) · F1: help · Ctrl+C: quit"; }
             ];
           }

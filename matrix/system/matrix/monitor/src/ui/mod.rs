@@ -336,7 +336,7 @@ fn detail_window(f: &mut Frame, area: Rect, d: &crate::app::Detail) {
         .border_type(BorderType::Rounded)
         .border_style(Style::new().fg(th.accent))
         .title(Line::from(sb(format!(" {} ", d.title), th.accent2)))
-        .title_bottom(Line::from(dim(" ↑↓ scroll · any other key closes ")).right_aligned())
+        .title_bottom(Line::from(vec![dim(" ↑↓ scroll · "), sb("c", th.accent2), dim(" copy · any other key closes ")]).right_aligned())
         .style(Style::new().bg(th.surface));
     let p = Paragraph::new(d.lines.clone()).block(block.padding(ratatui::widgets::Padding::horizontal(1))).wrap(Wrap { trim: false }).scroll((d.scroll, 0));
     f.render_widget(p, r);

@@ -13,8 +13,9 @@
 // Keys that work everywhere: Alt+h / Alt+l move the focus between a tab's
 // panels, Alt+j / Alt+k go to the tab on the left / right, Enter makes the
 // focused panel fill the screen (and, filling it, opens the selected row's
-// details), Esc goes back. On the Machines tab, x stops the selected
-// process (after a yes): the machine's agent sends it the signal.
+// details), Esc goes back. In a details window, c copies all it says. On the
+// Machines tab, x stops the selected process (after a yes): the machine's
+// agent sends it the signal.
 //
 // On the Commands tab the list has the keyboard: what is typed searches it,
 // Enter runs the selected command on its machine (after a yes when it can
@@ -120,6 +121,20 @@ pub struct Detail {
     pub scroll: u16,
 }
 
+impl Detail {
+    /// All of it as plain text, what is scrolled out of view too, without
+    /// the coloured bars before a machine's name.
+    fn text(&self) -> String {
+        let lines = self.lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect::<String>().replace('▌', ""));
+        let mut out = format!("{}\n\n", self.title);
+        for l in lines {
+            out.push_str(l.trim_end());
+            out.push('\n');
+        }
+        out
+    }
+}
+
 /// A command Enter was pressed on that asks first: on which machine, and
 /// what it is.
 pub struct RunAsk {
@@ -164,6 +179,8 @@ pub struct App {
     pub sel: HashMap<(Tab, usize), usize>,
     pub help: bool,
     pub detail: Option<Detail>,
+    /// Text for the clipboard: c was pressed, and the loop copies it.
+    copy: Option<String>,
     /// Stop this process? (y, f, or anything else for no)
     pub confirm: Option<KillAsk>,
     /// Kills sent, by question id: (machine, pid, name), to say how each went.
@@ -209,6 +226,7 @@ impl App {
             sel: Default::default(),
             help: false,
             detail: None,
+            copy: None,
             confirm: None,
             kills: HashMap::new(),
             paused: false,
@@ -398,6 +416,7 @@ impl App {
                 KeyCode::Down | KeyCode::Char('j') if !alt => d.scroll = d.scroll.saturating_add(1),
                 KeyCode::PageUp => d.scroll = d.scroll.saturating_sub(10),
                 KeyCode::PageDown => d.scroll = d.scroll.saturating_add(10),
+                KeyCode::Char('c') if !alt => self.copy = Some(d.text()),
                 _ => self.detail = None,
             }
             return;
@@ -885,6 +904,11 @@ pub fn run(fleet: Fleet, mode: Mode, tab: Tab, host: usize) -> Result<(), String
                     TermEvent::Mouse(m) => app.handle_mouse(m, &st),
                     _ => {}
                 }
+                if let Some(text) = app.copy.take() {
+                    let n = text.lines().count();
+                    // Only the desktop's clipboard says that it took it.
+                    app.say(if util::copy(&text) { format!("copied {n} lines") } else { format!("sent {n} lines to this terminal's clipboard") });
+                }
                 if app.quit {
                     break;
                 }
@@ -1192,6 +1216,32 @@ pub(crate) mod tests {
         app.handle_key(press(KeyCode::Char('k'), KeyModifiers::ALT), &mut st, &hub);
         app.handle_key(press(KeyCode::Char('k'), KeyModifiers::ALT), &mut st, &hub);
         assert_eq!(app.tab, Tab::Machines);
+        hub.shutdown();
+    }
+
+    #[test]
+    fn c_copies_a_window_and_leaves_it_open() {
+        let mut st = filled();
+        let (hub, _rx) = Hub::start(&crate::demo::fleet(), Mode::Demo);
+        let mut app = App::new(Tab::Sync, st.hosts.len());
+        let press = |code: KeyCode| KeyEvent::new(code, KeyModifiers::NONE);
+        let long = format!("rsync: {} timed out", "a long path ".repeat(40));
+        let run = serde_json::json!({"service": "sync-backup-manager", "command": "rsync", "status": "fail", "name": "logos-camera-to-storage", "log": long, "epoch": crate::util::now() as i64});
+        st.apply(Event::Msg(1, Msg::Rec(Rec { kind: "sync-backup".into(), backlog: true, r: run })));
+        app.focus = 1;
+        app.handle_key(press(KeyCode::Char('i')), &mut st, &hub);
+        app.handle_key(press(KeyCode::Down), &mut st, &hub);
+        assert!(print_frame(&mut app, &mut st, 160, 48).contains("c copy"));
+        app.handle_key(press(KeyCode::Char('c')), &mut st, &hub);
+        let text = app.copy.take().expect("the window's text");
+        assert!(text.starts_with("sync logos-camera-to-storage\n\nruns on ") && text.contains(&long), "all of it, a line per line\n{text}");
+        assert!(app.detail.is_some());
+        app.handle_key(press(KeyCode::Char('x')), &mut st, &hub);
+        assert!(app.detail.is_none() && app.copy.is_none(), "any other key closes it");
+        // A shared folder's window has a bar before each machine: not copied.
+        app.detail = Some(Detail { title: "t".into(), lines: vec![Line::from(vec!["▌".into(), "mjolnir   ".into()])], scroll: 0 });
+        app.handle_key(press(KeyCode::Char('c')), &mut st, &hub);
+        assert_eq!(app.copy.as_deref(), Some("t\n\nmjolnir\n"));
         hub.shutdown();
     }
 

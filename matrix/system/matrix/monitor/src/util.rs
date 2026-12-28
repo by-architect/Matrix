@@ -1,7 +1,7 @@
 // util — numbers as a person reads them, time, and running a command
 // without letting it hang the caller.
 
-use std::io::Read;
+use std::io::{Read, Write};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -268,6 +268,46 @@ pub fn open(url: &str) -> bool {
     }
 }
 
+/// Put text on the clipboard of whoever sits at this screen: the desktop's
+/// through wl-copy, and the terminal's own (which reaches over SSH) when
+/// there is no desktop here or this may be an SSH session. True when the
+/// desktop took it: a terminal does not answer.
+pub fn copy(text: &str) -> bool {
+    let env = crate::agent::actions::session_env(&crate::agent::Ctx::detect());
+    let taken = wl_copy(text, env);
+    let set = |var: &str| std::env::var_os(var).is_some_and(|v| !v.is_empty());
+    if !taken || set("SSH_CONNECTION") {
+        let mut out = std::io::stdout();
+        let _ = out.write_all(osc52(text, set("TMUX")).as_bytes()).and_then(|_| out.flush());
+    }
+    taken
+}
+
+/// wl-copy goes on in the background once the desktop has the text; one that
+/// does not get that far in two seconds never will.
+fn wl_copy(text: &str, env: Vec<(String, String)>) -> bool {
+    let spawned = Command::new("wl-copy").args(["--type", "text/plain"]).envs(env).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
+    let Ok(mut child) = spawned else { return false };
+    let sent = child.stdin.take().is_some_and(|mut pipe| pipe.write_all(text.as_bytes()).is_ok());
+    let start = Instant::now();
+    while sent && start.elapsed() < Duration::from_secs(2) {
+        match child.try_wait() {
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            ended => return ended.ok().flatten().is_some_and(|s| s.success()),
+        }
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    false
+}
+
+/// The escape code that sets a terminal's clipboard. tmux hands one on only
+/// in a wrapper of its own (allow-passthrough).
+fn osc52(text: &str, tmux: bool) -> String {
+    let code = format!("\x1b]52;c;{}\x07", crate::actions::b64(text.as_bytes()));
+    if tmux { format!("\x1bPtmux;{}\x1b\\", code.replace('\x1b', "\x1b\x1b")) } else { code }
+}
+
 pub fn which(name: &str) -> Option<String> {
     if name.contains('/') {
         return std::path::Path::new(name).exists().then(|| name.to_string());
@@ -407,6 +447,12 @@ mod tests {
         assert_eq!(trunc_left("/storage/emulated/0/Download", 12), "…/0/Download");
         assert_eq!(width(&pad("ab", 5)), 5);
         assert_eq!(tilde("/home/riley/Storage"), "~/Storage");
+    }
+
+    #[test]
+    fn the_terminal_is_asked_to_copy_through_tmux_too() {
+        assert_eq!(osc52("a log", false), "\x1b]52;c;YSBsb2c=\x07");
+        assert_eq!(osc52("a log", true), "\x1bPtmux;\x1b\x1b]52;c;YSBsb2c=\x07\x1b\\");
     }
 
     #[test]

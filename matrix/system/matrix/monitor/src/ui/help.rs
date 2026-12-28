@@ -36,6 +36,7 @@ pub fn draw(f: &mut Frame, area: Rect, app: &App) {
         k("Enter", "the panel fills the screen"),
         k("Esc", "back out of it"),
         k("i", "everything the selected row says"),
+        k("c", "copy it, in that window"),
         k("1 … 9", "go to a tab (Tab, Shift+Tab too)"),
         k("← →", "pick a machine (or a panel)"),
         k("↑ ↓", "move / scroll (PgUp PgDn, g G: ends)"),
