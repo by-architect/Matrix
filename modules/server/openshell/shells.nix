@@ -383,6 +383,7 @@ in
   };
 
   config = {
+    lib.matrixImages.shells = map ({ image, ... }: "${image.imageName}:${image.imageTag}") entries;
     services.openshell.projectCredentials = lib.mapAttrs (_: spec: lib.mkDefault spec)
       (lib.filterAttrs (_: spec: lib.any (shell: selected shell spec.binary) cfg.shells) tools.credentials);
     services.openshell.package = pkgs.writeShellApplication {

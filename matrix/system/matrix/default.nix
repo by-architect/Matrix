@@ -115,6 +115,14 @@ let
   # Only the system build, switch and cleanup run as root. Pin the checkout,
   # host and commands in the Nix store so the caller cannot supply arguments.
   matrixCheckout = "${net.self.home}/Matrix";
+  # Read pm shell's saved package selections as their owner. The installed
+  # system supplies the current image references, even for idle services.
+  cleanMatrixImages = if config ? lib.matrixImages.sandbox then ''
+    runuser -u ${lib.escapeShellArg config.services.openshell.user} -- \
+      ${pkgs.python3}/bin/python3 -I ${../../../modules/server/openshell/docker_images.py} \
+      --apply ${lib.escapeShellArg (builtins.toJSON config.lib.matrixImages)} ||
+      echo "Could not finish removing old Matrix images. Continuing." >&2
+  '' else "";
   systemJob = pkgs.writeShellScript "matrix-system-${hostName}" ''
     set -euo pipefail
     export PATH=/run/current-system/sw/bin
@@ -146,6 +154,7 @@ let
         if command -v docker >/dev/null && systemctl is-active --quiet docker.service; then
           unset DOCKER_CONTEXT DOCKER_CONFIG BUILDKIT_HOST
           export DOCKER_HOST=unix:///run/docker.sock BUILDX_BUILDER=default
+          ${cleanMatrixImages}
           echo "Removing unused Docker build cache and untagged images no container uses."
           docker image prune --force || echo "Docker image cleanup failed. Continuing." >&2
           docker builder prune --force || echo "Docker build cache cleanup failed. Continuing." >&2
@@ -619,7 +628,7 @@ let
             lib.optionalString (name != "clean") " Once the new system is being installed, it has to finish."}"; }
         ] ++ lib.optionals (name == "clean") [
           { action = "Trash"; desc = "Only your home Trash on the system disk. Remote runs and Trash on mounted drives are excluded."; }
-          { action = "Docker"; desc = "If Docker is running, remove unused build cache and untagged images no container uses. Keep containers, volumes, networks and tagged images."; }
+          { action = "Docker"; desc = "If Docker is running, remove unused build cache, untagged images and old Matrix images. Keep current system and project images, other tagged images and anything used by a container."; }
         ] ++ lib.optional (name == "clean" && cfg.cleanAbovePercent != null) {
           action = "automatic";
           desc = "Run locally once when / exceeds ${toString cfg.cleanAbovePercent}% used. This also permanently empties your home Trash.";

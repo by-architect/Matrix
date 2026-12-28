@@ -169,7 +169,9 @@ Run these commands from any folder. Leave off the host name to work on the curre
 
 `matrix clean` empties the current user's `~/.local/share/Trash` (or `$XDG_DATA_HOME/Trash`) only inside the home folder on the system disk. It skips redirected Trash folders and leaves mounted drives alone. Running `matrix clean mjolnir` from another machine leaves both machines' Trash untouched.
 
-On the selected host, Matrix asks a running Docker service to remove unused build cache and untagged images that no container uses. It keeps tagged images, running and stopped containers, volumes and networks. Docker errors appear in the cleanup log and the rest of the cleanup continues.
+If Docker is running on the selected host, Matrix removes unused build cache and unused untagged images. On OpenShell hosts it also removes old Matrix images from previous builds. It keeps the versions selected by the installed system and saved project package lists, including images that have no container yet.
+
+Cleanup leaves running and stopped containers, their images, other tagged images, volumes and networks alone. Docker errors appear in the cleanup log and the rest of the cleanup continues.
 
 For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of these commands while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
