@@ -528,6 +528,16 @@
     fi
   }
 
+  # Where an address is, for the jq programs below: loopback, tailnet
+  # (100.64.0.0/10), lan (private ranges) or outside.
+  JQ_CLASS='
+      def class:
+        if startswith("127.") or . == "::1" or startswith("::ffff:127.") then "loopback"
+        elif test("^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.") or (ascii_downcase | startswith("fd7a:115c:a1e0:")) then "tailnet"
+        elif test("^(10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)") or (ascii_downcase | test("^(fe80|fc|fd)")) then "lan"
+        else "outside" end;
+  '
+
   # SSH login attempts since an epoch, grouped by where they came from:
   #
   #   { ip, class, accepted, failed, invalid, probes, users, first, last }
@@ -539,25 +549,19 @@
   # password), then invalid (no such user), then probe (gone before giving a
   # user name: scanners, and port checks).
   #
-  # class: loopback, tailnet (100.64.0.0/10), lan (private ranges) or outside.
   ssh_attempts_json() {
     local since="$1" records
     if ! records="$(ssh_records "$since")"; then
       printf 'null'
       return 0
     fi
-    printf '%s\n' "$records" | jq -c -s --argjson since "$since" '
+    printf '%s\n' "$records" | jq -c -s --argjson since "$since" "$JQ_CLASS"'
       def epoch:
         if .__REALTIME_TIMESTAMP then (.__REALTIME_TIMESTAMP | tonumber / 1000000 | floor)
         elif .epoch then (.epoch | tonumber)
         else 0 end;
       def text: (.MESSAGE // .log // "") | if type == "string" then . else "" end;
       def rank: { accepted: 3, failed: 2, invalid: 1, probe: 0 }[.kind];
-      def class:
-        if startswith("127.") or . == "::1" or startswith("::ffff:127.") then "loopback"
-        elif test("^100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.") or (ascii_downcase | startswith("fd7a:115c:a1e0:")) then "tailnet"
-        elif test("^(10\\.|192\\.168\\.|169\\.254\\.|172\\.(1[6-9]|2[0-9]|3[01])\\.)") or (ascii_downcase | test("^(fe80|fc|fd)")) then "lan"
-        else "outside" end;
       [ .[] | select(type == "object") | { t: epoch, m: text } | select(.t >= $since)
         | .t as $t | .m as $m
         | (if ($m | test("^Accepted ")) then
@@ -669,6 +673,89 @@
     else
       printf '%s\n' "$(cell warning "$outside address(es) from outside; $outside_bad failed or unknown-user attempt(s) between them")"
     fi
+  }
+
+  # --- knocks ---------------------------------------------------------------
+
+  # Connections turned away since an epoch, by where they came from:
+  #
+  #   { ip, class, via, count, ports: [{ proto, port, count }], first, last }
+  #
+  # Two walls turn them away, and each writes it down:
+  #
+  #   the firewall   "refused connection: IN=wlp0s20f3 … SRC=192.0.2.7 …
+  #                  PROTO=TCP … DPT=23" from the kernel, for the first packet
+  #                  of each TCP connection
+  #                  (networking.firewall.logRefusedConnections, which
+  #                  ./default.nix switches on)
+  #   Tailscale      "Drop: TCP{100.64.0.14:40000 > 100.64.0.11:2422} 60 no
+  #                  rules matched" from tailscaled, for a machine the
+  #                  tailnet's access rules keep out. It never gets as far as
+  #                  the firewall. A burst is logged in part.
+  knocks_json() {
+    {
+      journalctl --since "@$1" -o json --output-fields=MESSAGE --no-pager -q \
+        _TRANSPORT=kernel --grep 'refused connection: ' 2>/dev/null || true
+      journalctl --since "@$1" -o json --output-fields=MESSAGE --no-pager -q \
+        -u tailscaled.service --grep 'Drop: (TCP|UDP)' 2>/dev/null || true
+    } | jq -c -s "$JQ_CLASS"'
+        [ .[] | ((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000 | floor) as $t
+          | (.MESSAGE // "" | if type == "string" then . else "" end)
+          | (capture("refused connection: IN=(?<via>\\S*) .*SRC=(?<ip>\\S+) .*PROTO=(?<proto>\\S+) .*DPT=(?<port>[0-9]+)"),
+             (capture("Drop: (?<proto>TCP|UDP)\\{\\[?(?<ip>[0-9a-fA-F.:]+?)\\]?:[0-9]+ > \\S+:(?<port>[0-9]+)\\}") | . + { via: "tailscale0" }))
+          | . + { t: $t } ]
+        | group_by(.ip)
+        | map({
+            ip: .[0].ip,
+            class: (.[0].ip | class),
+            via: (map(.via) | unique),
+            count: length,
+            ports: (group_by([.proto, .port])
+                    | map({ proto: (.[0].proto | ascii_downcase), port: (.[0].port | tonumber), count: length })
+                    | sort_by([-.count, .port])),
+            first: (map(.t) | min),
+            last: (map(.t) | max)
+          })
+        | sort_by(-.last)'
+  }
+
+  # `matrix security shield knock [--since 7d] [--json]` — who was turned
+  # away, and at which ports.
+  cmd_shield_knock() {
+    shield_options knock "$@" || return 1
+    local since knocks logged
+    since="$(since_epoch "$SHIELD_SINCE")" || return 1
+    if ! journal_readable; then
+      fail "cannot read the firewall's records: the system journal is not readable for $(id -un)"
+      note "members of the wheel or systemd-journal group can read it"
+      return 1
+    fi
+    logged="$(shield_cfg '.firewall.logRefused // false')"
+    knocks="$(knocks_json "$since")"
+
+    if [ "$SHIELD_JSON_OUT" -eq 1 ]; then
+      jq --argjson since "$since" --argjson logged "$logged" \
+        '{ since: ($since | todate), logged: $logged, sources: . }' <<< "$knocks"
+      return 0
+    fi
+
+    local ip class via count ports last role
+    table_begin "turned away by $CURRENT_HOST since $(date -d "@$since" '+%d %b %H:%M')"
+    table_columns source from through times ports "last seen"
+    table_align l l l r l l
+    table_empty "nobody knocked" success
+    while IFS="$US" read -r ip class via count ports last; do
+      [ -n "$ip" ] || continue
+      role=warning
+      [ "$class" = outside ] && role=error
+      table_row "$(cell "$role" "$ip")" "$(cell "$role" "$class")" "$via" "$count" \
+        "$(truncate_tail "$ports" 40)" "$(relative_time "@$last")"
+    done < <(jq -r '.[] | [.ip, .class, (.via | join(", ")), (.count | tostring),
+        (.ports | map("\(.proto) \(.port)" + (if .count > 1 then " x\(.count)" else "" end)) | join(", ")),
+        (.last | tostring)] | join("\u001f")' <<< "$knocks")
+    table_end
+    [ "$logged" = true ] || note "the firewall here does not log what it refuses (networking.firewall.logRefusedConnections)"
+    return 0
   }
 
   # --- sessions -------------------------------------------------------------
@@ -1145,7 +1232,7 @@
     fi
 
     table_end
-    note "more: matrix security shield port | login | sessions | sudo | system | vpn | tor"
+    note "more: matrix security shield port | login | knock | sessions | sudo | system | vpn | tor"
   }
 
   # ====================================================================
@@ -1383,6 +1470,7 @@
         general) shift; cmd_shield_general "$@" ;;
         port | ports) shift; cmd_shield_port "$@" ;;
         login | logins) shift; cmd_shield_login "$@" ;;
+        knock | knocks) shift; cmd_shield_knock "$@" ;;
         sessions) shift; cmd_shield_sessions "$@" ;;
         sudo) shift; cmd_shield_sudo "$@" ;;
         system) shift; cmd_shield_system "$@" ;;

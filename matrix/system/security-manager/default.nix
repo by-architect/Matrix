@@ -24,8 +24,9 @@
 #      modules/android/services/boot-watch and password-watch); notify.enable
 #      pops up every machine's alerts on this desktop.
 #   5. `matrix security shield` shows how exposed this host is: firewall,
-#      open ports, SSH logins, sessions, sudo, the VPN (`shield vpn`) and Tor
-#      (`shield tor`); `shield system` how safe the machine itself is (disk
+#      open ports, SSH logins, who was turned away at which ports (`shield
+#      knock`; the firewall's record of them is switched on here), sessions, sudo, the VPN (`shield vpn`) and Tor (`shield
+#      tor`); `shield system` how safe the machine itself is (disk
 #      encryption, Secure Boot, how old its system is, a reboot it waits for,
 #      passwordless sudo, accounts, the antivirus).
 #
@@ -373,6 +374,7 @@ let
   shieldJson = pkgs.writeText "security-manager-shield.json" (builtins.toJSON {
     firewall = openings firewall // {
       inherit (firewall) enable trustedInterfaces;
+      logRefused = firewall.enable && firewall.logRefusedConnections;
       # NixOS's firewall is one unit or the other, depending on the backend.
       unit = if config.networking.nftables.enable then "nftables.service" else "firewall.service";
       # Openings for one interface only (networking.firewall.interfaces).
@@ -483,6 +485,7 @@ let
           { action = "system"; desc = "The machine itself: disk encryption, Secure Boot, system age, reboot, sudo, accounts, antivirus"; }
           { action = "port"; desc = "Every listening port: what it is bound to, and whether the firewall lets it in"; }
           { action = "login"; desc = "SSH login attempts by source: accepted, failed, unknown users, probes"; }
+          { action = "knock"; desc = "Who was turned away by the firewall or the tailnet's rules, and at which ports"; }
           { action = "sessions"; desc = "Who is logged in to this host right now, and from where"; }
           { action = "sudo"; desc = "What was run as root, and what sudo refused"; }
           { action = "vpn <command>"; desc = "OpenVPN: up <file.ovpn>, down, status and the rest"; }
@@ -493,7 +496,7 @@ let
         section = "Options";
         items = [
           { action = "--json"; desc = "Machine-readable output"; }
-          { action = "--since <when>"; desc = "login and sudo: how far back, as 7d, 24h or 2026-10-01 (default 7d)"; }
+          { action = "--since <when>"; desc = "login, knock and sudo: how far back, as 7d, 24h or 2026-10-01 (default 7d)"; }
           { action = "--all"; desc = "port: also the UDP client sockets on temporary ports"; }
         ];
       }
@@ -646,6 +649,12 @@ in
       capabilities = "cap_net_raw+ep";
       source = "${pkgs.arp-scan}/bin/arp-scan";
     };
+
+    # A line in the kernel's log for each connection the firewall turns away:
+    # what `shield knock` and the monitor's Outside list read. NixOS leaves it
+    # off. A machine on the open internet is knocked at all day and is not
+    # watched, so there it stays off.
+    networking.firewall.logRefusedConnections = lib.mkDefault (!(net.self.public or false));
 
     # Owned by the user, group-writable: root writes into it, a person renames
     # a device in it, and neither needs the other's permission.
