@@ -96,8 +96,10 @@ root_probe() {
   [ -n "$last" ] && printf '%s %s\n' "$last" "$(stat -c %Y "$D/generations/$last" 2>/dev/null)"
 
   # The newest build's outcome: a FAILED line after the last Generation line.
+  # A build refused because another one was running says nothing about either.
   section applylog
-  cat "$D/apply.log.old" "$D/apply.log" 2>/dev/null | grep -aE 'FAILED:|Generation [0-9]+' | tail -n 1
+  cat "$D/apply.log.old" "$D/apply.log" 2>/dev/null | grep -aE 'FAILED:|Generation [0-9]+' \
+    | grep -avF 'FAILED: another one is running' | tail -n 1
 
   section profile
   cat "$D/profile.json" 2>/dev/null

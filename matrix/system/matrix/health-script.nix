@@ -356,14 +356,14 @@
   # fails at runtime, weeks after the rebuild that caused it, with an error
   # that names the container rather than the permission.
   # ---------------------------------------------------------------------------
-  # Is the declared owner/group the same as what is on disk? Handles the two
-  # ways a tmpfiles rule can say the same thing: "-" (leave alone) and a
-  # numeric id where stat reports a name.
+  # Is the declared owner/group the same as what is on disk? A tmpfiles rule
+  # can leave an existing path alone, with "-" or a leading ":" (set it when
+  # the path is made, never after), and can give a numeric id where stat
+  # reports a name.
   health_same_owner() {
     local want="$1" have="$2" path="$3" kind="$4" resolved
 
-    [ "$want" = "-" ] && return 0
-    [ -z "$want" ] && return 0
+    case "$want" in "" | - | :*) return 0 ;; esac
     [ "$want" = "$have" ] && return 0
 
     # Numeric: resolve the id on disk and compare ids instead of names.
@@ -376,6 +376,17 @@
       resolved="$(stat -c %g "$path" 2>/dev/null || echo -1)"
     fi
     [ "$want" = "$resolved" ]
+  }
+
+  # Is the declared mode the same as what is on disk? 0755 and 755 are. "-"
+  # and a leading ":" leave an existing path's mode alone, and "~" only masks
+  # it, so there is nothing to compare. None of them may reach $(( )): a mode
+  # that is not a number there ends the whole check.
+  health_same_mode() {
+    local want="$1" have="$2"
+    case "$want" in "" | - | :* | "~"*) return 0 ;; esac
+    case "$want$have" in *[!0-7]*) return 1 ;; esac
+    [ "$((8#$want))" = "$((8#$have))" ]
   }
 
   health_path_permissions() {
@@ -430,12 +441,11 @@
       # to a name. Neither is a difference, and reporting them as one buries
       # the paths that genuinely drifted under a screenful of noise.
       if ! health_same_owner "$want_owner" "$have_owner" "$path" user; then
-        health_row fail path "$path" "owner $have_owner, declared $want_owner"
+        health_row fail path "$path" "belongs to $have_owner, the config says $want_owner"
       elif ! health_same_owner "$want_group" "$have_group" "$path" group; then
-        health_row fail path "$path" "group $have_group, declared $want_group"
-      elif [ "$want_mode" != "-" ] && [ "$want_mode" != "" ] \
-           && [ "$(( 8#$want_mode ))" != "$(( 8#$have_mode ))" ] 2>/dev/null; then
-        health_row warn path "$path" "mode $have_mode, declared $want_mode"
+        health_row fail path "$path" "belongs to group $have_group, the config says $want_group"
+      elif ! health_same_mode "$want_mode" "$have_mode"; then
+        health_row warn path "$path" "permissions $have_mode, the config says $want_mode"
       else
         health_row pass path "$path" "$have_owner:$have_group $have_mode"
       fi
