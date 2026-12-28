@@ -50,7 +50,7 @@
 #   openshell sandbox create --provider claude -- claude
 #   openshell sandbox create --provider codex -- codex
 #   openshell sandbox create --provider claude --provider codex   (both, in a shell)
-# Codex starts with codexModel (`codex -m <model>` for another that CLIProxyAPI lists).
+# Codex starts with codexModel (`codex -m <model>` or /model for another that CLIProxyAPI lists).
 # Programs that ignore proxy settings still need a direct network rule.
 { config, pkgs, pkgs-unstable, lib, ... }:
 let
@@ -531,7 +531,8 @@ in
       description = ''
         The model Codex starts with in a sandbox: one CLIProxyAPI lists.
 
-        `codex -m <model>` picks another for a session.
+        `codex -m <model>` or /model, which lists them all with their effort
+        levels, picks another for a session.
       '';
     };
 

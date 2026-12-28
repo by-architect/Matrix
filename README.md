@@ -171,17 +171,40 @@ Run these commands from any folder. Leave off the host name to work on the curre
 
 On the selected host, Matrix asks a running Docker service to remove unused build cache and untagged images that no container uses. It keeps tagged images, running and stopped containers, volumes and networks. Docker errors appear in the cleanup log and the rest of the cleanup continues.
 
-For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of these commands while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued.
+For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running any of these commands while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
-These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
+To end a job, add `--stop` to the command that started it:
 
-Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. A failed pull, update, commit or push stops the build.
+| Command | What it stops |
+| --- | --- |
+| `matrix build --stop` | The build running on this machine, including a phone build |
+| `matrix update mjolnir --stop` | The update running on mjolnir |
+| `matrix security-update --stop` | A manual or automatic security update |
+| `matrix clean --stop` | A manual or automatic cleanup. Files already deleted stay deleted. |
+
+The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. If another kind of job is running, the command leaves it alone and shows how to stop it.
+
+**A job that is already installing has to finish.** Stopping then could leave the system half changed, so `--stop` refuses. For a phone, this starts when the files are sent. Stopping an update restores `flake.lock` unless the change is already committed. In that case the commit stays and the next `matrix update` pushes it.
+
+After `matrix clean --stop`, automatic cleanup waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
+
+These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to build and switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
+
+Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. Run `matrix build --log` to print the last build log, or `matrix build mjolnir --log` for another host. It also works with `update`, `security-update`, `clean` and phone builds. If the job is still running, it prints the log so far. `--log` never starts a job. A failed pull, update, commit or push stops the build.
 
 Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands and permissions, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. This first rebuild may ask for the current sudo password. The installer pulls and rebuilds the checkout without updating the flake inputs.
 
 For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. Use `matrix build samsung adb` for a USB cable.
 
 Logos restarts every day at **03:00 local time**, even when asleep. In [the phone settings](hosts/logos/default.nix), change `services.daily-reboot.time` to another 24-hour time or set `services.daily-reboot.enable` to `false`, then run `matrix build logos`. A missed restart waits until the next day. After a restart, unlock the phone once so apps such as Element can receive messages.
+
+#### Automatic cleanup
+
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs `matrix clean` on that host. A full backup drive cannot trigger cleanup. The local command **permanently empties the home Trash** and can remove old Nix versions you could otherwise roll back to.
+
+After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. If Matrix is busy or cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
+
+Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 
 #### Automatic security updates
 
@@ -597,7 +620,7 @@ On each paste, the host checks which SSH client is attached to the pane. If mult
 
 If SSH back to the laptop is unavailable, run `pm shell codex --host mjolnir Kaizen/branches/main` directly on the laptop to open a new session with local clipboard access.
 
-**Codex and Claude default to `max` reasoning effort in PM project shells.** Codex keeps the selected machine's model, keyboard shortcuts, Vim mode, fullscreen and notification preferences. Opening the project refreshes the Codex effort setting even if the desktop uses another level. Use `/model` in Codex or `claude --effort high` in the shell to choose a different level for a session.
+**Codex and Claude default to `max` reasoning effort in PM project shells.** Codex keeps the selected machine's model, keyboard shortcuts, Vim mode, fullscreen and notification preferences. Opening the project refreshes the Codex effort setting even if the desktop uses another level. Use `/model` in Codex or `claude --effort high` in the shell to choose a different level for a session. Codex's `/model` lists every model CLIProxyAPI serves, including the Claude models, and then the selected model's effort levels.
 
 Opening a shell refreshes the Matrix tmux colors, status bar, history, pane and window shortcuts, mouse and editing settings. Host plugins, desktop session restore and host project helpers stay on the host. The sandbox keeps its own sign-in setup, permissions and trusted projects. Older images use Neovim if Vim is missing.
 
@@ -704,24 +727,37 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 <details>
 <summary><h3>social</h3></summary>
 
-On `mjolnir`, [Social](modules/server/social) creates the **social** list in Nextcloud Tasks if needed. It keeps a connection open to Synapse and writes a task as soon as Postmoogle delivers new mail to Matrix. The first start after upgrading skips earlier mail. Later restarts catch up from the last saved position.
+On `mjolnir`, [Social](modules/server/social) keeps the **response** list in Nextcloud Tasks. It holds the messages that still need your answer. Each conversation gets one linked task:
 
-Social has no timer. The [existing GitHub and GitLab watcher](modules/server/synapse/github.nix) signals each project check over a private local socket. Social also checks private and unlisted projects at startup and when the watcher finishes a round. Project updates depend on when the watcher checks them. Mail and task writes continue independently.
+- A message from someone else adds the task.
+- Your reply checks it, wherever you wrote it. Without a reply, check it by hand.
+- A newer message from someone else opens it again and keeps your edits to the task.
 
-Each conversation gets one linked task. A later message from someone else reopens it and keeps your edits. Your own new posts never start tasks. Social never sends replies.
+Fixed rules decide all of this, without AI. Social never sends replies.
 
-| Source | What starts or reopens a task | What finishes it |
+| Source | What adds or reopens a task | What checks it |
 | --- | --- | --- |
-| Mail | Incoming mail in a selected Postmoogle room | Postmoogle confirms it sent your Matrix thread reply, including replies through `matrix synapse reply` |
-| GitHub | An issue, pull request, comment or review comment in a repository under `githubOwners` | Your comment or review message on the same issue or pull request |
-| GitLab | An issue, merge request or comment in a personal or group project where you are a member | Your comment on that issue or merge request |
-| Failed builds | A failed GitLab pipeline or GitHub Actions run, including failures on followed merge or pull requests | Mark the task done in Nextcloud after handling the failure |
+| Mail | A message in the Inbox of a selected mailbox | Your reply in the mailbox's Sent folder, or one sent from its Matrix room |
+| GitHub | Any [notification](https://github.com/notifications) of the account about an issue, pull request, discussion or commit with a new comment, mention, assignment or review request, in any repository | Your comment or review |
+| GitLab | An issue, merge request or comment in a project where you are a member. Elsewhere, your own or assigned ones and mentions | Your comment |
+| Buy Me a Coffee | A message from a supporter or member | You, by hand. Its API doesn't show replies |
+| Failed builds | A failed GitHub Actions run in a repository under `githubOwners`. A failed GitLab pipeline in your projects or for your open merge requests | You, by hand |
 
-Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix). Use an exact account alias or the part before `@` if it identifies a single address. The tracker ignores mail from your configured addresses. Queued sends and replies made outside Matrix leave the task open.
+Every source is checked each minute (`services.social.interval`). New mail arrives at once when the mail server supports IMAP IDLE, and so do failures the [GitHub and GitLab watcher](modules/server/synapse/github.nix) sees first. To check everything right away:
 
-The GitHub and GitLab checks use your signed-in account numbers to recognize you. An empty `githubOwners` list selects the GitHub account's own repositories. Social checks builds where the accounts can read them and accepts failures reported directly by the watcher. Repeated reports of the same pipeline or run create just one task. Successful and canceled builds create none.
+```bash
+sudo systemctl start matrix-social-check
+```
 
-The [host setup](matrix/system/social) refreshes a private account file from the vault. Social reloads changed accounts and Matrix sessions and saves progress in `/var/lib/matrix-social`. Check the worker with `systemctl status matrix-server-social.service` and errors with `journalctl -u matrix-social-accounts -u matrix-server-social -u matrix-server-synapse-github`.
+**Mail.** Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. Social reads only the headers and leaves messages unread. Newsletters, mailing lists, receipts and no-reply senders are left out unless `skipAutomaticMail` is `false`. Links open Gmail for Gmail accounts and your mail program for others.
+
+**GitHub.** The notifications need a classic token with the `notifications` or `repo` scope. An empty `githubOwners` list selects the account's own repositories for failed builds. Closing an issue or publishing a release adds nothing.
+
+**Buy Me a Coffee.** Create a token at [developers.buymeacoffee.com](https://developers.buymeacoffee.com/) and save it in the `token` field of a vault item named `buymeacoffee.com`. This source stays off without it.
+
+You can rename the list in Nextcloud, because Social remembers which one it uses. Only messages since the service was installed are listed.
+
+The [host setup](matrix/system/social) refreshes a private account file from the vault, with passwords for the selected mailboxes only. Social keeps its progress in `/var/lib/matrix-social`. Check the worker with `systemctl status matrix-server-social.service` and errors with `journalctl -u matrix-social-accounts -u matrix-server-social -u matrix-server-synapse-github`. A lasting problem is logged once, and again when it is solved.
 
 </details>
 
@@ -768,6 +804,14 @@ The bridge checks storage on each trusted computer and phone at startup and ever
 Healthy disks stay quiet. If usage stays high, the room repeats the alert every six hours by default. Freeing space resets the alert for the next increase. A device going offline does not reset its alerts or delay checks on other devices. The room uses its own limits, so desktop warnings stay unchanged.
 
 Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
+
+#### Email replies
+
+In a mailbox room you can reply to any message of an email conversation. That includes your own earlier replies and the bot's "Email has been sent" notices. The confirmation appears in the thread of the conversation's first message. [Postmoogle](modules/server/synapse/postmoogle.nix) runs with a [patch](modules/server/synapse/postmoogle-replies.patch) for this. Once an upstream image includes the fix, set that image and turn the patch off.
+
+```nix
+services.synapse.bridges.postmoogle.package = null;
+```
 
 #### Security
 

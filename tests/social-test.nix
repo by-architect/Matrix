@@ -30,6 +30,8 @@ let
       services.nextcloud.port = host.services.nextcloud.port;
     }
   ];
+  settings = service: builtins.fromJSON service.environment.SOCIAL_SETTINGS;
+  check = server.systemd.services.matrix-social-check.serviceConfig.ExecStart;
   unit = server.systemd.services.matrix-server-social;
   socket = server.systemd.sockets.matrix-server-social;
   watcher = server.systemd.services.matrix-server-synapse-github;
@@ -37,12 +39,14 @@ let
 in
 assert builtins.elem ../matrix/system/social host.imports;
 assert standalone.systemd.services.matrix-server-social.serviceConfig.LoadCredential == [ "accounts:/private/accounts" ];
-assert standalone.services.social.listName == "social";
+assert settings standalone.systemd.services.matrix-server-social ==
+  { listName = "response"; mailboxes = [ ]; skipAutomaticMail = true; interval = 60; };
 assert !(standalone.systemd.services ? matrix-server-synapse-github);
 assert standalone.systemd.sockets.matrix-server-social.socketConfig.SocketUser == "root";
 assert builtins.all (a: a.assertion) standalone.assertions;
-assert unit.environment.SOCIAL_LIST == "social";
-assert builtins.fromJSON unit.environment.SOCIAL_MAILBOXES == [ "by-architect" ];
+assert settings unit ==
+  { listName = "response"; mailboxes = [ "by-architect" ]; skipAutomaticMail = true; interval = 60; };
+assert lib.hasInfix "UNIX-SENDTO:${watcher.environment.SOCIAL_SOCKET}" check.text;
 assert unit.serviceConfig.LoadCredential == [
   "accounts:/var/lib/matrix-social-accounts/accounts.json"
   "session:/var/lib/matrix-agent-tools/matrix-session.json"
@@ -60,6 +64,7 @@ assert lib.elem "matrix-server-social.socket" watcher.after;
 assert server.systemd.paths.matrix-social-refresh.pathConfig.PathChanged ==
   [ server.services.social.accountsFile server.services.social.matrixSessionFile ];
 assert server.systemd.paths.matrix-social-accounts.pathConfig.PathChanged == "/run/matrix-vault/vault.json";
+assert lib.hasInfix "--argjson follow '[\"by-architect\"]'" setup.script;
 assert setup.serviceConfig.User == "owner" && setup.serviceConfig.UMask == "0077";
 assert lib.hasInfix "--arg port 8001" setup.script && lib.hasInfix "--arg matrixPort 8008" setup.script;
 assert lib.hasInfix "/social.py" unit.serviceConfig.ExecStart;

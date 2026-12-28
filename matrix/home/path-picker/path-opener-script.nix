@@ -23,7 +23,9 @@ if [ "''${1:-}" = "--inside" ]; then
         if [ -z "$path" ]; then
             continue
         fi
-        if ! hyprctl dispatch exec "$XDG_OPEN $(printf '%q' "$path")" >/dev/null 2>&1; then
+        # Quote the path for the shell, then the whole command for Lua.
+        command=$(printf '%q %q' "$XDG_OPEN" "$path" | jq -Rs .)
+        if ! hyprctl dispatch "hl.dsp.exec_cmd($command)" >/dev/null 2>&1; then
             setsid -f "$XDG_OPEN" "$path" </dev/null >/dev/null 2>&1
         fi
     done <<<"$picked"

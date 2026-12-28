@@ -212,7 +212,7 @@ pub static LINUX: &[Def] = &[
     c("lock", "Lock the screen", POWER, "dms", "shell lock lock")
         .words("lock screen")
         .info("Locks the desktop: everything keeps running behind the lock screen."),
-    c("logout", "Log out", POWER, "hyprland", "hyprctl dispatch exit")
+    c("logout", "Log out", POWER, "hyprland", "hyprctl dispatch 'hl.dsp.exit()'")
         .words("exit sign out session hyprland")
         .risk(Risk::Ask)
         .info("Ends the desktop session: every window closes, and what was not saved is lost."),
@@ -310,11 +310,11 @@ pub static LINUX: &[Def] = &[
         .sets("caffeine", "off")
         .words("keep awake stay on idle inhibit")
         .info("The screen locks and turns off when idle again."),
-    c("screen-on", "Screen on", SCREEN, "hyprland", "hyprctl dispatch dpms on")
+    c("screen-on", "Screen on", SCREEN, "hyprland", "hyprctl dispatch 'hl.dsp.dpms({ action = \"on\" })'")
         .sets("screen", "on")
         .words("display monitor wake dpms")
         .info("Turns the display back on."),
-    c("screen-off", "Screen off", SCREEN, "hyprland", "hyprctl dispatch dpms off")
+    c("screen-off", "Screen off", SCREEN, "hyprland", "hyprctl dispatch 'hl.dsp.dpms({ action = \"off\" })'")
         .sets("screen", "off")
         .words("display monitor blank dpms")
         .info("Turns the display off: a key or the mouse turns it back on."),

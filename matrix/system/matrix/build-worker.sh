@@ -4,7 +4,7 @@ set -euo pipefail
 umask 077
 action=$1 host=$2 phone=$3 log=$4 origin=$5
 repo="$HOME/Matrix"
-tool="" trial=""
+tool="" trial="" updating_lock=""
 # Keep the worker's terminal open for the lifetime of the job. Closing all
 # three standard streams otherwise tells tmux the pane has gone away.
 exec 3>&1 </dev/null >>"$log" 2>&1
@@ -13,6 +13,20 @@ finish() {
   local rc=$? dir=${log%/*} keep=3
   local -a logs
   trap - EXIT
+  # matrix <action> --stop may press Ctrl+C again. Always finish cleaning up.
+  trap '' HUP INT TERM
+  if [[ -e $log.stop ]]; then
+    if (( rc != 0 )); then
+      rc=130
+      echo "Stopped by matrix $action --stop."
+      # The lock file matched the last commit before this update began.
+      if [[ -n $updating_lock ]]; then
+        git -C "$repo" restore --source=HEAD --staged --worktree -- flake.lock ||
+          echo "Could not restore $repo/flake.lock." >&2
+      fi
+    fi
+    rm -f -- "$log.stop"
+  fi
   if [[ -n $tool ]]; then rm -f -- "$tool"; fi
   if [[ -n $trial ]]; then rm -rf -- "$trial"; fi
   # UTC names sort in start order. Only the worker rotates, even if
@@ -26,7 +40,7 @@ finish() {
     logs=("$dir"/build-*.log)
   fi
   while (( ${#logs[@]} > keep )); do
-    rm -f -- "${logs[0]}" "${logs[0]}.status"
+    rm -f -- "${logs[0]}" "${logs[0]}.status" "${logs[0]}.stop"
     logs=("${logs[@]:1}")
   done
   printf '\nmatrix %s %s finished (exit %s)\n' "$action" "$host" "$rc"
@@ -37,6 +51,26 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 printf 'matrix %s %s started at %s\n' "$action" "$host" "$(date -Is)"
+
+# matrix <action> --stop leaves this file, then presses Ctrl+C here. A
+# command can absorb the key press, so also check between the long steps.
+stop_if_asked() {
+  if [[ -e $log.stop ]]; then exit 130; fi
+}
+
+# The stop command needs this lock before it interrupts anything. Hold it
+# for steps that must not end halfway.
+block_stop() {
+  exec 7>>"${log%/*}/stop.lock"
+  flock 7
+  stop_if_asked
+}
+
+without_stopping() {
+  block_stop
+  "$@" 7>&-
+  exec 7>&-
+}
 
 empty_home_trash() {
   local data="${XDG_DATA_HOME:-$HOME/.local/share}" trash dir
@@ -78,7 +112,9 @@ empty_home_trash() {
 
 if [[ $action == clean ]]; then
   sudo -n "$MATRIX_SYSTEM_JOB" clean
+  stop_if_asked
   nix-collect-garbage -d
+  stop_if_asked
   if [[ $origin == local ]]; then empty_home_trash; fi
   exit 0
 fi
@@ -124,20 +160,30 @@ check_checkout() {
     fi
   fi
 }
+# Stopping during the download is safe. Only the checkout has to finish.
+pull_main() {
+  local target='@{upstream}'
+  if (( ${#remote[@]} )); then target=FETCH_HEAD; fi
+  git -c submodule.recurse=false fetch "${remote[@]}"
+  without_stopping git -c submodule.recurse=false merge --ff-only "$target"
+}
 check_checkout
 echo "Pulling main in $repo"
-git -c submodule.recurse=false pull --ff-only "${remote[@]}"
+pull_main
 if [[ $action == update ]]; then
   if ! git diff --quiet HEAD -- flake.lock; then
     echo "Save the existing changes to $repo/flake.lock before updating." >&2
     exit 1
   fi
+  stop_if_asked
+  updating_lock=1
   pmc limited nix flake update
   if git diff --quiet HEAD -- flake.lock; then
     echo "The flake is already up to date."
   else
-    git commit --only -m "Update flake inputs" -- flake.lock
+    without_stopping git commit --only -m "Update flake inputs" -- flake.lock
   fi
+  updating_lock=""
   # This also retries a push that failed after a previous update committed.
   git push "${remote[@]}"
 elif [[ $action == security-update ]]; then
@@ -230,14 +276,26 @@ if [[ $action == security-update ]]; then
   cd -- "$repo"
   check_checkout
   if [[ $tested != "$base" ]]; then
-    git -c submodule.recurse=false pull --ff-only "${remote[@]}"
+    pull_main
   fi
   check_checkout
   if [[ $tested != "$(git rev-parse HEAD)" ]]; then
     echo "Main changed during the security check. Will retry with the new revision." >&2
     exit 1
   fi
+fi
 
+stop_if_asked
+if [[ -n $phone ]]; then
+  # Nixup builds and applies in one command. The stop command reads its
+  # progress from the log to leave the phone alone once files are sent.
+  pmc limited nix run "$repo#nixup-rebuild" -- switch --flake "$repo#$host" --target-host "$phone"
+  exit 0
+fi
+pmc limited sudo -n "$MATRIX_SYSTEM_JOB" build
+# From here on the system changes. Keep the lock until this job ends.
+block_stop
+if [[ $action == security-update ]]; then
   # Announce the actual switch, including an already published fix. Scans,
   # trial builds and failed pushes must never look like an update starting.
   names="$(<"$trial/approved")"
@@ -252,8 +310,4 @@ MATRIX_STATUS=started
 MATRIX_NAME=$names
 EOF
 fi
-if [[ -n $phone ]]; then
-  pmc limited nix run "$repo#nixup-rebuild" -- switch --flake "$repo#$host" --target-host "$phone"
-else
-  pmc limited sudo -n "$MATRIX_SYSTEM_JOB" switch
-fi
+pmc limited sudo -n "$MATRIX_SYSTEM_JOB" switch

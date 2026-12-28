@@ -12,6 +12,8 @@
 #      no update checks (Nix updates it). Commands run in the workspace,
 #      and Codex automatically reviews requests to go outside it.
 #      Other settings, including trusted projects, stay as Codex wrote them.
+#      /model lists every model CLIProxyAPI serves, the Claude ones too, each
+#      with its effort levels (Codex keeps the last one for when CLIProxyAPI is down).
 #      A model picked with /model lasts until the next switch.
 #   3. CLIProxyAPI's client key goes into ~/.codex/cliproxyapi.key, readable
 #      only by you; Codex reads it from there (a key command), so it is in
@@ -31,7 +33,7 @@
 #
 # Run it:      codex                       (a session in this folder)
 #              codex exec "<a task>"       (one task, no questions)
-#              codex -m gpt-6.2-sol        (another model CLIProxyAPI lists; claude-* work too)
+#              codex -m claude-opus-5-6    (another model CLIProxyAPI lists; /model picks one and its effort)
 { config, pkgs, lib, ... }:
 
 let
@@ -58,6 +60,8 @@ let
       name = "CLIProxyAPI";
       base_url = cfg.url;
       wire_api = "responses";
+      # /model's list (2. above). Without it Codex lists only the GPT models it ships with.
+      model_catalog_url = "${lib.removeSuffix "/" cfg.url}/models";
       # 3. above. The key is read again every 5 minutes, and after a refused request.
       auth = {
         command = "${pkgs.coreutils}/bin/cat";
@@ -115,8 +119,8 @@ in
         The model Codex starts with: one CLIProxyAPI lists (GET <url>/models).
 
         GPT models go to the ChatGPT login in CLIProxyAPI, claude-* models to
-        the Claude one. `codex -m <model>` or /model picks another for a
-        session.
+        the Claude one. `codex -m <model>` or /model, which lists them all with
+        their effort levels, picks another for a session.
       '';
     };
   };

@@ -334,6 +334,11 @@ in
     extraSpecialArgs = { inherit inputs system pkgs-unstable hostName; };
   };
 
+  # Before login, dconf runs on a temporary session bus. Starting GVfs there
+  # can leave a dead ~/.gvfs mount that blocks Docker and OpenShell at boot.
+  # Only Home Manager needs local files here. The desktop keeps its own GVfs.
+  systemd.services."home-manager-${user}".environment.GIO_USE_VFS = "local";
+
   # ── This machine ────────────────────────────────────────────────────────
   # Build memory packs about 3.5:1, so a 22 GB area costs ~6 GB of RAM when
   # full (the default 50% filled up at 2 GB and spilled onto the disk).
@@ -424,6 +429,7 @@ in
   programs.autologin.user = user;     # logged straight into Hyprland at boot
   programs.docker.users = [ user ];   # docker without sudo
 
+  services.matrix.cleanAbovePercent = 94;
   services.matrix.securityUpdates.enable = true;
   services.matrix.logger.enable = true;         # copy chosen journal logs into files
   # The tailnet only: it listens on this machine's tailnet address, so no

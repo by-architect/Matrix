@@ -12,18 +12,47 @@
 #
 # Many of these tools ship the same file names, so, as RedNix does, they go into one bundle
 # that ignores clashes; it is low priority, so any other profile's file wins over its own.
-{ config, pkgs, pkgs-unstable, lib, ... }:
+#
+# When the flake inputs (home-manager.extraSpecialArgs) include penetration-tools, the tools
+# come from that older nixos-unstable snapshot, which still builds all of them (see flake.nix).
+{ config, pkgs, pkgs-unstable, lib, ... }@args:
 let
+  pkgs-tools =
+    if args ? inputs && args.inputs ? penetration-tools then
+      import args.inputs.penetration-tools {
+        inherit (pkgs.stdenv.hostPlatform) system;
+        config.allowUnfree = true;
+      }
+    else
+      pkgs-unstable;
+
   # ghost: nixpkgs-unstable no longer builds it as it is: its library
   # pex-entysec fails the new Python metadata check (the package is named
   # "pex-entysec", the project inside it "pex"). Drop this once nixpkgs
   # fixes it.
-  ghost = pkgs-unstable.ghost.overridePythonAttrs (old: {
+  ghost = pkgs-tools.ghost.overridePythonAttrs (old: {
     dependencies = map
       (d: if (d.pname or "") == "pex-entysec"
         then d.overridePythonAttrs { dontCheckPythonMetadata = true; }
         else d)
       old.dependencies;
+  });
+
+  # legba: nixpkgs still has 0.11.0, whose sqlx 0.7 does not compile with
+  # Rust 1.100 or later (the never type change). Upstream's 1.x releases
+  # use sqlx 0.8; nixpkgs missed them because their tags dropped the "v".
+  # Use nixpkgs' OpenSSL instead of building one from source. Drop this
+  # once nixpkgs has 1.3.0 or later.
+  legba = pkgs-tools.legba.overrideAttrs (finalAttrs: old: {
+    version = "1.3.0";
+    src = pkgs-tools.fetchFromGitHub {
+      owner = "evilsocket";
+      repo = "legba";
+      tag = finalAttrs.version;
+      hash = "sha256-FrmPR9K/Ci+fm0IzmczgfRHVa1tYYNuaNnlfO9bQwDU=";
+    };
+    cargoHash = "sha256-G/O8no8yIYqpAhEA6r7qYckpTQb/PtV0U+Ysl5R/f9k=";
+    env = old.env // { OPENSSL_NO_VENDOR = true; };
   });
 in
 {
@@ -35,10 +64,10 @@ in
     };
     home.packages = [
       # Priority 100: below everything else, nixpkgs' own low-priority packages (10) included.
-      (lib.setPrio 100 (pkgs-unstable.buildEnv {
+      (lib.setPrio 100 (pkgs-tools.buildEnv {
         name = "penetration-tools";
         ignoreCollisions = true;
-        paths = with pkgs-unstable; [
+        paths = with pkgs-tools; [
           # ── RCL ─────────────────────────────────────────────────────────
           sammler
           gosh

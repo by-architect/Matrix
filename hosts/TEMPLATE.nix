@@ -42,7 +42,7 @@ in
     # ../../matrix/system/matrix                          # The `matrix` command, which checks every machine at once
     # ../../matrix/system/openvpn                         # One OpenVPN connection at a time, from a .ovpn file (`matrix security shield vpn`)
     # ../../matrix/system/security-manager                # Watches this machine and its network, and logs events
-    # ../../matrix/system/social                          # Supply the reply tracker with existing Matrix accounts
+    # ../../matrix/system/social                          # Give the reply tracker its accounts from the vault
     # ../../matrix/system/ssh-link                        # Keeps the SSH links to the other machines alive, and lets go of
     # ../../matrix/system/ssh.nix                         # The SSH server, and each machine this one may reach as a folder here
     # ../../matrix/system/storage-watch                   # Logs how full every physical disk is, and warns when one
@@ -107,7 +107,7 @@ in
     # ../../modules/server/planner                        # Turn Matrix room updates into Nextcloud events and tasks in OpenShell
     # ../../modules/server/rsshub                         # RSS feeds for sites that have none (RSSHub)
     # ../../modules/server/simplelogin                    # Email aliases: a new address for every site, all reaching your mailbox
-    # ../../modules/server/social                         # Track conversations and failed builds in Nextcloud Tasks
+    # ../../modules/server/social                         # List what still needs your answer in Nextcloud Tasks
     # ../../modules/server/stemdeck                       # Splits songs into vocals, drums, bass and more, in the browser
     # ../../modules/server/superproductivity              # A to-do list and time tracker in the browser
     # ../../modules/server/synapse                        # The Matrix homeserver that every bridge here plugs into
@@ -170,6 +170,8 @@ in
   # With matrix/system/matrix, running `matrix clean` locally permanently empties
   # your home Trash on the system disk. It also asks Docker, if running, to
   # remove unused build cache and untagged images no container uses.
+  # To check / every minute and clean locally once usage goes above 94%, set
+  # services.matrix.cleanAbovePercent = 94;
 
   # The main user: its name and password from the vault (the item
   # matrix-login-<name>), its full name from its vault note matrix-host-<name>. A plain password
@@ -340,6 +342,7 @@ in
   # matrix.machine.system = "nixos";                      # What the machine runs: NixOS, Android (a phone, configured by Nixup), or…
 
   # ---- matrix/system/matrix --------------------------------------------
+  # services.matrix.cleanAbovePercent = null;             # Run matrix clean when the system disk exceeds this percent used
   # services.matrix.logPaths = <matrix.machine.logs.logPaths in this machine's host file>;  # Named JSON logs matrix log <name> can read
   #   each entry has:
   #     name = …;                                         # What to type: matrix log <name>
@@ -876,10 +879,12 @@ in
   # services.simplelogin.users = { };                     # The accounts, by address (its mailbox, also its login), each with its…
 
   # ---- modules/server/social -------------------------------------------
-  # services.social.accountsFile = …;                     # Private JSON file with Nextcloud, GitHub, GitLab and Matrix settings
-  # services.social.listName = "social";                  # Nextcloud task list to create or reuse
-  # services.social.mailboxes = [ ];                      # Postmoogle mailboxes to follow by alias or unique address local part
-  # services.social.matrixSessionFile = "/var/lib/matrix-agent-tools/matrix-session.json";  # Existing Matrix session file for reading the selected rooms
+  # services.social.accountsFile = …;                     # Private JSON file with the Nextcloud, mail, GitHub, GitLab and other accounts
+  # services.social.interval = 60;                        # Seconds between checks
+  # services.social.listName = "response";                # Nextcloud task list to create or reuse
+  # services.social.mailboxes = [ ];                      # Mailboxes to follow, each by alias, address or the part before the @
+  # services.social.matrixSessionFile = null;             # Matrix session file, to notice mail replies sent from Postmoogle rooms
+  # services.social.skipAutomaticMail = true;             # Leave out newsletters, receipts and other mail sent by programs
 
   # ---- modules/server/stemdeck -----------------------------------------
   # services.stemdeck.cachePath = "/var/cache/stemdeck";  # Folder for the Demucs model files (about 170 MB)
@@ -1151,6 +1156,7 @@ in
   # services.synapse.bridges.postmoogle.login = "postmoogle";  # Matrix user name the bridge logs in as
   # services.synapse.bridges.postmoogle.openFirewall = true;  # Open the SMTP ports in the firewall
   # services.synapse.bridges.postmoogle.owner = "@<admin>:<serverName>";  # Matrix user who owns the mailbox rooms the bot makes
+  # services.synapse.bridges.postmoogle.package = <the image's version with postmoogle-replies.patch>;  # Postmoogle program to run instead of the one in image
   # services.synapse.bridges.postmoogle.password = …;     # Password of the bridge's Matrix user (login)
   # services.synapse.bridges.postmoogle.relay = false;    # Send mail through the relay in relayHost, relayPort, relayUsername and…
   # services.synapse.bridges.postmoogle.relayFrom = null;  # A mail account's smtp block to send all mail through
@@ -1196,7 +1202,7 @@ in
   # services.synapse.bridges.rss.userAgent = "matrix-rss-bridge";  # User-Agent to send
 
   # ---- modules/server/synapse/signal.nix -------------------------------
-  # services.synapse.bridges.signal.image = "dock.mau.dev/mautrix/signal:v26.08";  # Container image, from mautrix's own registry (dock.mau.dev)
+  # services.synapse.bridges.signal.image = "dock.mau.dev/mautrix/signal:v26.12";  # Container image, from mautrix's own registry (dock.mau.dev)
   # services.synapse.bridges.signal.watchdog = true;      # Restart the bridge when it keeps failing to reach Signal
 
   # ---- modules/server/synapse/sms.nix ----------------------------------

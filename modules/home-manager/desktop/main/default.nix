@@ -2,19 +2,20 @@
 #
 # How it works:
 #   1. Installs the desktop tools: screenshots, clipboard, Qt/GTK parts, fonts.
-#   2. Writes ~/.config/hypr/hyprland.conf from the files in hyprland/.
+#   2. Writes ~/.config/hypr/hyprland.lua from the files in hyprland/.
 #      Hyprland itself is installed by the system desktop module.
 #   3. gtk/ sets the theme. The "open file" picker is its own import
-#      (xdg-portal.nix, next to this file).
+#      (matrix/home/path-picker).
 #   4. hypridle dims the screen after 50 s idle, then locks it and turns it off.
 #   5. (A new file in ~/Downloads going onto the clipboard is the host file's inotify rule, with
 #      matrix/home/inotify.)
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/desktop/main ];
-#              (the system desktop, modules/system/apps/desktop, imports it for the main user)
+#              Also import modules/system/apps/desktop in the system configuration.
 { config, pkgs, lib, inputs, system, pkgs-unstable, ... }:
 let
   quickshell = inputs.quickshell.packages."${system}".default;
+  screen = action: ''hyprctl dispatch "hl.dsp.dpms({ action = '${action}' })"'';
 in
 {
   imports = [
@@ -148,12 +149,12 @@ in
 
     wayland.windowManager.hyprland = {
       enable = true;
-      # Hyprland itself is installed by the system desktop module; this only
-      # writes ~/.config/hypr/hyprland.conf from the settings.
+      # The system module installs Hyprland. Older home.stateVersion values
+      # still default to hyprland.conf, which Hyprland 0.57 no longer reads.
+      configType = "lua";
       package = null;
       portalPackage = null;
       systemd.enable = false;
-      configType = "hyprlang"; # settings below use the classic hyprlang keybind/exec syntax
     };
 
     services.hypridle = {
@@ -162,7 +163,7 @@ in
         general = {
           lock_cmd = "${quickshell}/bin/qs ipc --any-display call lock activate";
           before_sleep_cmd = "loginctl lock-session";
-          after_sleep_cmd = "hyprctl dispatch dpms on";
+          after_sleep_cmd = screen "on";
         };
 
         listener = [
@@ -173,8 +174,8 @@ in
           }
           {
             timeout = 60;
-            on-timeout = "${quickshell}/bin/qs ipc --any-display call lock activate && hyprctl dispatch dpms off";
-            on-resume = "hyprctl dispatch dpms on";
+            on-timeout = "${quickshell}/bin/qs ipc --any-display call lock activate && ${screen "off"}";
+            on-resume = screen "on";
           }
         ];
       };

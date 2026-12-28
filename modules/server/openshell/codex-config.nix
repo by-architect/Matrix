@@ -13,6 +13,7 @@
 let
   defaults = builtins.fromTOML (builtins.readFile ../../home-manager/apps/codex/claude-defaults.toml);
   settings = if project then defaults else builtins.removeAttrs defaults [ "project_doc_fallback_filenames" ];
+  baseUrl = "http://host.openshell.internal:${toString port}/v1";
 in
 (pkgs.formats.toml { }).generate "codex-sandbox-config.toml" (settings // {
   model_provider = "cliproxyapi";
@@ -22,9 +23,12 @@ in
   # swaps for the real one only on Codex's own requests to CLIProxyAPI.
   model_providers.cliproxyapi = {
     name = "CLIProxyAPI";
-    base_url = "http://host.openshell.internal:${toString port}/v1";
+    base_url = baseUrl;
     env_key = "CLIPROXYAPI_API_KEY";
     wire_api = "responses";
+    # /model lists every model CLIProxyAPI serves, Claude's too, with its effort levels.
+    # Without it Codex lists only the GPT models it ships with.
+    model_catalog_url = "${baseUrl}/models";
   };
   # The OpenShell sandbox is the wall around Codex. Codex's own sandbox (bubblewrap) needs
   # namespaces a container is not given, so Codex runs its commands without it.

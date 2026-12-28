@@ -709,6 +709,8 @@ step_next() {
   say "  matrix build       pull main in ~/Matrix and rebuild in the background"
   say "  matrix update      pull main, update the flake, commit and push flake.lock, then build"
   say "  matrix clean       clean up Nix and Docker and permanently empty your home Trash"
+  say "  matrix build --stop  safely stop a running build (also for update and clean)"
+  say "  matrix build --log   show the last build log (also for update and clean)"
   say "  $script --update"
   say "                     pull and rebuild this checkout ($REPO)"
   if grep -qE '^[^#]*tailscale\.enable[[:space:]]*=[[:space:]]*true' "$REPO/hosts/$HOST/default.nix"; then

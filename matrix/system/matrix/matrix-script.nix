@@ -162,11 +162,12 @@
     --on-host)
       # Check the destination before touching the checkout. Never forward
       # the command again if an address points at the wrong machine.
-      if [[ $# != 3 || $2 != "$CURRENT_HOST" || ! $3 =~ ^(build|clean|update|security-update)$ ]]; then
+      if [[ $# -lt 3 || $# -gt 4 || $2 != "$CURRENT_HOST" || ! $3 =~ ^(build|clean|update|security-update)$ ||
+        ! ''${4:---stop} =~ ^--(stop|log)$ ]]; then
         fail "Invalid Matrix request for $CURRENT_HOST."
         exit 2
       fi
-      cmd_build remote "$3"
+      cmd_build remote "''${@:3}"
       ;;
     monitor) shift; cmd_monitor "$@" ;;
     services) cmd_services ;;

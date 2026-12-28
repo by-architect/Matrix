@@ -11,6 +11,12 @@
     # NixOS 26.11 removed both along with the FUSE 2 library.
     phone-mounts.url = "github:nixos/nixpkgs/d2459b10f99a84d4807eb2be29a0bb2ff2330323";
 
+    # The security tools profile (profiles/home/cli-penetration.nix) stays on
+    # this nixos-unstable snapshot from 2026-12-16. The next one, 2026-12-24,
+    # fails to build about 35 of its tools (Python's new metadata check,
+    # Rust 1.100, Clang 23). Remove this once nixos-unstable builds them again.
+    penetration-tools.url = "github:nixos/nixpkgs/23bf3288d87fd6d46b0f2ef6e7050b770839f5d6";
+
     home-manager = {
       url = "github:nix-community/home-manager/release-26.11";
       inputs.nixpkgs.follows = "nixpkgs";
