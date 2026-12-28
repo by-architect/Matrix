@@ -643,7 +643,7 @@
       nixos-rebuild | nixos-rebuild-ng | nixup-rebuild | nixup-rebuild.sh)
         ! in_list "''${1:-}" -h --help --version dry-build
         return ;;
-      matrix-system-* | *-matrix-system-*) in_list "''${1:-}" switch clean; return ;;
+      matrix-system-* | *-matrix-system-*) in_list "''${1:-}" build switch clean; return ;;
       matrix) in_list "''${1:-}" build update security-update switch clean --on-host; return ;;
       home-manager) [[ ''${1:-} == switch ]]; return ;;
       eval-hosts.sh) [[ ''${1:-} == --build ]]; return ;;

@@ -70,12 +70,19 @@ export MATRIX_SYSTEM_JOB="$HOME/system-job"
 export MATRIX_RUNNING_LOCK="$HOME/running.lock"
 export MATRIX_SECURITY_CHECK="$FIXTURE/bin/security-check"
 help_wanted() { return 1; }
+C_ERROR="${RED:-}" C_RESET="${RED:+<}"
 fail() { echo "$*" >&2; }
 """
 STUB = r"""
 set -eu
 tool=${0##*/}
 echo "$tool $*" >> "$HOME/calls"
+pause() {
+  for _ in {1..200}; do
+    [[ -e "$HOME/$1" ]] || break
+    sleep 0.05
+  done
+}
 case "$tool" in
   ssh)
     [[ $1 == -nT && "$*" == *"BatchMode=yes"* ]]
@@ -86,7 +93,7 @@ case "$tool" in
     ;;
   sudo)
     [[ $# == 3 && $1 == -n && $2 == "$HOME/system-job" && ! -t 0 ]]
-    [[ $3 == switch || $3 == clean ]]
+    [[ $3 == build || $3 == switch || $3 == clean ]]
     if [[ -n ${DENY_SUDO:-} ]]; then echo "permission denied" >&2; exit 1; fi
     shift
     exec "$@"
@@ -133,7 +140,13 @@ case "$tool" in
     case "$1" in
       branch) echo "${BRANCH:-main}" ;;
       -c)
-        [[ $* == "-c submodule.recurse=false pull --ff-only${MATRIX_BUILD_REPO:+ $MATRIX_BUILD_REPO main}" ]]
+        if [[ $3 == fetch ]]; then
+          [[ $* == "-c submodule.recurse=false fetch${MATRIX_BUILD_REPO:+ $MATRIX_BUILD_REPO main}" ]]
+          exit
+        fi
+        target='@{upstream}'
+        if [[ -n ${MATRIX_BUILD_REPO:-} ]]; then target=FETCH_HEAD; fi
+        [[ $* == "-c submodule.recurse=false merge --ff-only $target" ]]
         if [[ -e $HOME/pushed ]]; then
           cp "$HOME/pushed" flake.lock
           echo "${RACE:-new}" > revision
@@ -148,6 +161,7 @@ case "$tool" in
         else echo old; fi
         ;;
       diff) [[ ! -f changed ]] ;;
+      -C) [[ $* == "-C $HOME/Matrix restore --source=HEAD --staged --worktree -- flake.lock" ]]; rm -f changed ;;
       commit)
         if [[ $PWD == "$HOME/Matrix" ]]; then
           [[ $* == 'commit --only -m Update flake inputs -- flake.lock' ]]
@@ -211,18 +225,29 @@ case "$tool" in
     fi
     [[ $PWD == "$HOME/Matrix" ]]
     if [[ $* == 'flake update' && -z ${NO_CHANGES:-} ]]; then touch changed; fi
+    pause hold-update
+    if [[ $* == run* ]]; then
+      pause hold-phone-build
+      echo "== Sending it to the phone"
+      pause hold-phone
+    fi
     ;;
   nx-vault) [[ $(cat "$NX_VAULT_TOOL") == fixture ]] ;;
   nixos-rebuild)
-    echo "building $CURRENT_HOST"
-    for _ in {1..200}; do
-      [[ -e "$HOME/hold" ]] || break
-      sleep 0.05
-    done
+    if [[ $1 == build ]]; then
+      [[ $* == "build --flake $HOME/Matrix#$CURRENT_HOST --impure" && $PWD == "$HOME/run" ]]
+      echo "building $CURRENT_HOST"
+      pause hold-build
+      mkdir -p "$HOME/new-system"
+      ln -s "$HOME/new-system" result
+      exit
+    fi
+    [[ $* == "switch --store-path $HOME/new-system" ]]
+    pause hold
     echo "switch complete"
     exit "${REBUILD_RC:-0}"
     ;;
-  nix-env|nix-collect-garbage) ;;
+  nix-env|nix-collect-garbage) pause hold-clean ;;
   *) exit 93 ;;
 esac
 """
@@ -264,6 +289,7 @@ class MatrixBuild(unittest.TestCase):
             script, _ = command.rsplit(" ", 1)
             script = script.replace("/run/current-system/sw/bin", str(bin_dir))
             script = script.replace(f"/home/{user}/Matrix", str(home / "Matrix"))
+            script = script.replace("/run/matrix-build", str(home / "run"))
             helper = home / "system-job"
             helper.write_text("#!/usr/bin/env bash\n" + script)
             helper.chmod(0o700)
@@ -271,7 +297,7 @@ class MatrixBuild(unittest.TestCase):
             "mjolnir": dict(system="nixos", ip="192.0.2.1", port=2222, user="sam"),
             "phone": dict(system="android", ip="192.0.2.2", port=22, user="sam", adbPort=5555),
         }))
-        for name in ("bash", "sleep"):
+        for name in ("bash", "ln", "mkdir", "readlink", "rm", "sleep"):
             (bin_dir / name).symlink_to(shutil.which(name))
         for name, script in [("matrix", PREAMBLE + self.matrix), ("stub", STUB),
                              ("worker", (MODULE / "build-worker.sh").read_text())]:
@@ -599,7 +625,7 @@ class MatrixBuild(unittest.TestCase):
                 script, _ = rule["commands"][0]["command"].rsplit(" ", 1)
                 self.assertEqual(rule["commands"], [
                     dict(command=f"{script} {action}", options=["NOSETENV", "NOPASSWD"])
-                    for action in ("switch", "clean")])
+                    for action in ("build", "switch", "clean")])
                 home = self.root / host
                 for args in [[], ["unknown"], ["switch", "--flake", "/tmp/other"], ["clean", "-v"]]:
                     result = sp.run([home / "system-job", *args], env=dict(self.env, HOME=str(home)))
@@ -608,7 +634,8 @@ class MatrixBuild(unittest.TestCase):
                 self.call("build", HOME=str(home), CURRENT_HOST=host, tty=True)
                 calls = (home / "calls").read_text()
                 self.assertIn(f"pmc limited sudo -n {home}/system-job switch\n", calls)
-                self.assertIn(f"nixos-rebuild switch --flake {home}/Matrix#{host} --impure\n", calls)
+                self.assertIn(f"nixos-rebuild build --flake {home}/Matrix#{host} --impure\n", calls)
+                self.assertIn(f"nixos-rebuild switch --store-path {home}/new-system\n", calls)
 
     def test_remote_update_and_clean_never_prompt(self):
         (self.root / "bin/docker").symlink_to("stub")
@@ -623,7 +650,7 @@ class MatrixBuild(unittest.TestCase):
         self.assertIn("reclaimed builder space", output)
         calls = (self.remote / "calls").read_text().splitlines()
         self.assertEqual([line for line in calls if line.startswith("sudo ")],
-                         [f"sudo -n {self.remote}/system-job {action}" for action in ("switch", "clean")])
+                         [f"sudo -n {self.remote}/system-job {action}" for action in ("build", "switch", "clean")])
         self.assertEqual([line for line in calls if line.startswith("docker ")],
                          ["docker image prune --force", "docker builder prune --force"])
         self.assertIn("nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system", calls)
@@ -690,8 +717,8 @@ class MatrixBuild(unittest.TestCase):
     def test_update_only_pushes_lock_then_switches_on_target(self):
         self.call("update", "mjolnir")
         calls = (self.remote / "calls").read_text()
-        steps = ["pull --ff-only", "nix flake update", "git commit --only", "git push",
-                 "nx-vault pull", f"nixos-rebuild switch --flake {self.remote}/Matrix#mjolnir --impure"]
+        steps = ["merge --ff-only", "nix flake update", "git commit --only", "git push", "nx-vault pull",
+                 f"nixos-rebuild build --flake {self.remote}/Matrix#mjolnir --impure", "nixos-rebuild switch"]
         positions = [calls.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
         self.assertIn("git push\n", calls)
@@ -704,7 +731,8 @@ class MatrixBuild(unittest.TestCase):
         self.call("update", "mjolnir", MATRIX_BUILD_REPO=source)
         calls = (self.remote / "calls").read_text()
         self.assertEqual(calls.count("git clone --branch main"), 1)
-        self.assertIn(f"pull --ff-only {source} main\n", calls)
+        self.assertIn(f"fetch {source} main\n", calls)
+        self.assertIn("merge --ff-only FETCH_HEAD\n", calls)
         self.assertIn(f"git push {source} main\n", calls)
 
     def test_failed_push_stops_and_unchanged_lock_still_builds(self):
@@ -751,7 +779,7 @@ class MatrixBuild(unittest.TestCase):
         self.assertIn("building mjolnir", out)
         self.assertIn("switch complete", out)
         self.assertEqual(second.returncode, 0, out)
-        self.assertEqual(calls.read_text().count("pull --ff-only"), 1)
+        self.assertEqual(calls.read_text().count("merge --ff-only"), 1)
         self.assertNotIn("flake update", calls.read_text())
 
     def test_simultaneous_callers_follow_one_local_build(self):
@@ -776,7 +804,7 @@ class MatrixBuild(unittest.TestCase):
             self.assertIn("switch complete", output)
             self.assertEqual(viewer.returncode, 0, output)
         calls = (self.local / "calls").read_text()
-        self.assertEqual(calls.count("pull --ff-only"), 1)
+        self.assertEqual(calls.count("merge --ff-only"), 1)
         self.assertNotIn("nix-collect-garbage", calls)
         self.auto_clean(self.local, 95)
         self.assertIn("nix-collect-garbage", (self.local / "calls").read_text())
@@ -798,13 +826,177 @@ class MatrixBuild(unittest.TestCase):
             hold.unlink()
             os.waitpid(pid, 0)
         directory = self.local / ".local/state/matrix/builds"
-        log = Path((directory / "current").read_text().strip())
+        log = Path((directory / "current").read_text().splitlines()[0])
         for _ in range(100):
             if "finished (exit 0)" in log.read_text():
                 break
             time.sleep(0.03)
         self.assertIn("switch complete", log.read_text())
         self.assertIn("finished (exit 0)", log.read_text())
+
+    def start(self, home, marker, *args, **env):
+        """Start a job that pauses, and wait until its log or calls show the marker."""
+        env = {**self.env, "HOME": str(home), "CURRENT_HOST": home.name, **env}
+        job = self.enterContext(sp.Popen(["matrix", *args], cwd=self.root, env=env, stdin=sp.DEVNULL,
+                                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
+        state = home / ".local/state/matrix/builds"
+        for _ in range(150):
+            seen = "".join(f.read_text() for f in [home / "calls", *state.glob("*.log")] if f.exists())
+            if marker in seen:
+                return job
+            time.sleep(0.03)
+        self.fail(f"{marker} never appeared in {seen}")
+
+    def hold(self, home, name):
+        path = home / name
+        path.touch()
+        self.addCleanup(path.unlink, missing_ok=True)
+        return path
+
+    def assert_unlocked(self, home):
+        for path in (home / "Matrix/.git", home / ".local/state/matrix/builds/stop.lock"):
+            fd = os.open(path, os.O_RDONLY)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(fd)
+        self.assertEqual(list((home / ".local/state/matrix/builds").glob("*.stop")), [])
+        self.assertEqual(list((self.root / "tmp").glob("*.py")), [])
+
+    def test_stop_ends_a_build_and_the_next_one_can_start(self):
+        for home, args in [(self.local, ["build", "--stop"]), (self.remote, ["build", "mjolnir", "--stop"])]:
+            with self.subTest(host=home.name):
+                hold = self.hold(home, "hold-build")
+                job = self.start(home, f"building {home.name}", "build")
+                self.assertIn("Stopped.", self.call(*args))
+                output = job.communicate(timeout=5)[0]
+                self.assertEqual(job.returncode, 130, output)
+                self.assertIn("Stopped by matrix build --stop.", output)
+                self.assertIn("finished (exit 130)", output)
+                self.assertNotIn("nixos-rebuild switch", (home / "calls").read_text())
+                self.assert_unlocked(home)
+                hold.unlink()
+                self.assertIn("switch complete", self.call("build", home.name))
+
+    def test_stopped_update_restores_the_lock_file(self):
+        hold = self.hold(self.local, "hold-update")
+        job = self.start(self.local, "nix flake update", "update")
+        changed = self.local / "Matrix/changed"
+        for _ in range(100):
+            if changed.exists():
+                break
+            time.sleep(0.03)
+        self.assertTrue(changed.exists())
+        self.call("update", "--stop")
+        self.assertEqual(job.wait(timeout=5), 130)
+        self.assertFalse(changed.exists())
+        self.assertNotIn("git commit", (self.local / "calls").read_text())
+        self.assert_unlocked(self.local)
+        hold.unlink()
+        self.call("update")
+
+    def test_stop_never_interrupts_an_installation(self):
+        hold = self.hold(self.local, "hold")
+        job = self.start(self.local, "nixos-rebuild switch", "build")
+        self.assertIn("already installing", self.call("build", "--stop", code=1))
+        self.assertIsNone(job.poll())
+        hold.unlink()
+        output = job.communicate(timeout=5)[0]
+        self.assertEqual(job.returncode, 0, output)
+        self.assertIn("switch complete", output)
+        self.assert_unlocked(self.local)
+
+    def test_stop_leaves_a_phone_alone_once_files_are_sent(self):
+        hold = self.hold(self.local, "hold-phone-build")
+        job = self.start(self.local, "nix run", "build", "phone")
+        self.assertIn("Stopped.", self.call("build", "phone", "--stop"))
+        self.assertEqual(job.wait(timeout=5), 130)
+        hold.unlink()
+        hold = self.hold(self.local, "hold-phone")
+        # The first job's log has the marker too if it slipped through.
+        job = self.start(self.local, "== Sending it to the phone", "build", "phone")
+        self.assertIn("already installing", self.call("build", "--stop", code=1))
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
+
+    def test_stopped_clean_skips_the_remaining_steps_and_the_trash(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        trash = self.local / ".local/share/Trash/files/keep"
+        trash.parent.mkdir(parents=True)
+        trash.touch()
+        self.hold(self.local, "hold-clean")
+        job = self.start(self.local, "nix-env --delete-generations", "clean")
+        self.assertIn("Stopped.", self.call("clean", "--stop"))
+        self.assertEqual(job.wait(timeout=5), 130)
+        self.assertTrue(trash.exists())
+        calls = (self.local / "calls").read_text()
+        self.assertNotIn("docker ", calls)
+        self.assertNotIn("nix-collect-garbage", calls)
+
+    def test_stopped_security_update_publishes_nothing(self):
+        self.security_fixture()
+        self.hold(self.local, "hold-build")
+        # The root build repeats the candidate after it was published.
+        (self.local / "Matrix/flake.lock").write_bytes((self.root / "candidate").read_bytes())
+        job = self.start(self.local, "building nebuchadnezzar", "security-update")
+        self.call("security-update", "--stop")
+        self.assertEqual(job.wait(timeout=5), 130)
+        self.assertFalse((self.local / "announcements").exists())
+        self.assertNotIn("nixos-rebuild switch", (self.local / "calls").read_text())
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+        service = self.timers[self.local.name]["services"]["matrix-security-update"]
+        self.assertEqual(service["serviceConfig"]["SuccessExitStatus"], "130")
+
+    def test_stop_only_ends_the_named_job(self):
+        self.assertIn("Nothing to stop", self.call("build", "--stop"))
+        hold = self.hold(self.local, "hold-build")
+        job = self.start(self.local, "building nebuchadnezzar", "update")
+        self.assertIn("matrix update nebuchadnezzar --stop", self.call("build", "--stop", code=1))
+        self.assertIn("matrix update nebuchadnezzar --stop", self.call("clean", "--stop", code=1))
+        self.assertIn("matrix update nebuchadnezzar", self.call("build", "phone", "--stop", code=1))
+        # A job from before this option existed only recorded its log.
+        current = self.local / ".local/state/matrix/builds/current"
+        saved = current.read_text()
+        current.write_text(saved.splitlines()[0] + "\n")
+        self.assertIn("older matrix command", self.call("update", "--stop", code=1))
+        self.assertIsNone(job.poll())
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
+
+    def test_automatic_clean_stays_stopped_until_the_disk_recovers(self):
+        hold = self.hold(self.local, "hold-clean")
+        script = self.timers[self.local.name]["services"]["matrix-auto-clean"]["script"]
+        script = script.replace("/bin/matrix", '"$FIXTURE/bin/matrix"')
+        env = dict(self.env, XDG_RUNTIME_DIR=str(self.local), DISK_PERCENT="99")
+        job = self.enterContext(sp.Popen(["bash", "-c", script], cwd=self.root, env=env, stdin=sp.DEVNULL,
+                                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
+        calls = self.local / "calls"
+        for _ in range(100):
+            if calls.exists() and "nix-env" in calls.read_text():
+                break
+            time.sleep(0.03)
+        self.call("clean", "--stop")
+        output = job.communicate(timeout=5)[0]
+        self.assertEqual(job.returncode, 0, output)
+        self.assertIn("Stopped by hand", output)
+        hold.unlink()
+        self.auto_clean(self.local, 99)
+        self.assertEqual(calls.read_text().count("sudo -n "), 1)
+        self.auto_clean(self.local, 90)
+        self.auto_clean(self.local, 99)
+        self.assertEqual(calls.read_text().count("sudo -n "), 2)
+
+    def test_failed_result_is_red_here_and_from_another_host(self):
+        for home in (self.local, self.remote):
+            with self.subTest(host=home.name):
+                line = f"matrix build {home.name} finished (exit 17)"
+                output = self.call("build", home.name, RED=">", REBUILD_RC="17", code=17)
+                self.assertIn(f">{line}<\n", output)
+                self.assertNotIn(f">{line}", self.call("build", home.name, REBUILD_RC="17", code=17))
+                self.assertIn("\nmatrix build " + home.name + " finished (exit 0)\n",
+                              self.call("build", home.name, RED=">"))
+                for log in (home / ".local/state/matrix/builds").glob("*.log"):
+                    self.assertNotIn(">matrix", log.read_text())
 
     def test_last_three_build_logs_including_failure_and_separate_clean(self):
         directory = self.local / ".local/state/matrix/builds"
