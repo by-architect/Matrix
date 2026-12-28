@@ -315,13 +315,6 @@ in
       move = "20d";
     }
     {
-      name = "logos-sd-camera-to-mjolnir";
-      source = { host = "logos"; path = "${private.cardRoot}/DCIM/Camera"; };
-      target = { path = "${home}/Storage/Pictures/Camera"; };
-      interval = "1h";
-      move = "10d";
-    }
-    {
       name = "logos-dcim-camera-to-mjolnir";
       source = { host = "logos"; path = "/storage/emulated/0/DCIM/Camera"; };
       target = { path = "${home}/Storage/Pictures/Camera"; };
