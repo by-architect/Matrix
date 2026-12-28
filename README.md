@@ -712,6 +712,18 @@ Automatic discovery runs on the shared web page. For a standalone T3 app, use `p
 <details>
 <summary><h3>security-manager</h3></summary>
 
+#### Wi-Fi networks you trust
+
+The Network tab of `matrix monitor` shows a machine in red while it is on a Wi-Fi you have not marked as trusted and neither a VPN nor Tor is on. Mark your own once, on any NixOS host.
+
+| Command | What it does |
+| --- | --- |
+| `matrix security network trust` | Pick a Wi-Fi from the ones your devices were seen on. Add its name to skip the list. |
+| `matrix security network untrust` | Take that back |
+| `matrix security network wifi` | List every Wi-Fi seen so far and whether you trust it |
+
+Your choices are kept in `~/.local/share/matrix/security-manager`, which Syncthing shares between the hosts. A machine's own hotspot is always trusted because it carries the machine's name.
+
 </details>
 
 <details>

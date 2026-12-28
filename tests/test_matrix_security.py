@@ -1,4 +1,4 @@
-"""`matrix security shield` with a made-up journal: the real script, offline."""
+"""`matrix security` with a made-up journal and made-up device lists: the real script, offline."""
 import json
 import os
 from pathlib import Path
@@ -21,6 +21,8 @@ SCRIPT = "\n".join([
     "set -euo pipefail",
     "C_RESET= C_BOLD= C_DIM= C_ACCENT= C_SUCCESS= C_ERROR= C_WARNING= C_MUTED= C_INFO= C_HEADING=",
     "MATRIX_HELP_SPEC='{}' CURRENT_HOST=example SHIELD_JSON=shield LOGIN_LOG_FILE= VPN_CLI= TOR_CLI= SECURITY_OPEN_FILE=open",
+    "SMITH_STATE_DIR=seen SMITH_STATE_SUFFIX=-devices.json SMITH_NAMES_SUFFIX=-names.json SMITH_NAMES_PATH=seen/example-names.json",
+    "SMITH_WIFI_SUFFIX=-wifi.json SMITH_WIFI_PATH=seen/example-wifi.json",
     "readlink() { echo /system/now; }",
     evaluate("import ./matrix/helpers/printer-helper-lib.nix {}"),
     # The kernel's lines for the firewall, tailscaled's for the tailnet's rules, sshd's for the logins.
@@ -54,9 +56,16 @@ class MatrixSecurity(unittest.TestCase):
         for name in ("knocks", "drops", "logins"):
             (self.folder / name).write_text("")
 
+    def security(self, *args, check=True):
+        # A session of its own, so there is no terminal to ask on.
+        return sp.run(["bash", "-c", SCRIPT, "security-manager", *args], cwd=self.folder, start_new_session=True,
+                      check=check, capture_output=True, text=True, env=os.environ | {"HOME": str(self.folder)})
+
     def shield(self, *args):
-        return sp.run(["bash", "-c", SCRIPT, "security-manager", "shield", *args], cwd=self.folder,
-                      check=True, capture_output=True, text=True, env=os.environ | {"HOME": str(self.folder)}).stdout
+        return self.security("shield", *args).stdout
+
+    def network(self, *args):
+        return self.security("network", *args).stdout
 
     def test_knocks_are_grouped_by_who_knocked(self):
         (self.folder / "knocks").write_text(
@@ -134,6 +143,53 @@ class MatrixSecurity(unittest.TestCase):
         self.assertFalse(json.loads(self.shield("packages", "--json"))["run"]["ok"])
         (builds / "security-3.log.status").write_text("0\n")
         self.assertTrue(json.loads(self.shield("packages", "--json"))["run"]["ok"])
+
+    def seen(self, host, **devices):
+        """One machine's list of devices: mac = (when it saw it, on which Wi-Fi)."""
+        (self.folder / "seen").mkdir(exist_ok=True)
+        (self.folder / "seen" / f"{host}-devices.json").write_text(json.dumps({
+            mac: {"first_seen": at, "last_seen": at, "joins": 1, "last_ssid": wifi, "ssids": {wifi: 1}, "last_ip": "192.0.2.9"}
+            for mac, (at, wifi) in devices.items()}))
+
+    def test_a_device_names_every_machine_that_saw_it(self):
+        self.seen("example", aa=("2026-12-01T10:00:00+00:00", "Home"), bb=("2026-12-02T10:00:00+00:00", "Cafe"))
+        self.seen("server", aa=("2026-12-03T10:00:00+00:00", "unknown"))
+        rows = {r["mac"]: r for r in json.loads(self.network("list", "--json"))}
+        self.assertEqual([(s["host"], s["wifi"]) for s in rows["aa"]["seen_by"]], [("server", "unknown"), ("example", "Home")])
+        self.assertEqual([s["last_seen"] for s in rows["bb"]["seen_by"]], ["2026-12-02T10:00:00+00:00"])
+
+    def test_a_wifi_is_trusted_until_the_newest_mark_says_otherwise(self):
+        self.seen("example", aa=("2026-12-01T10:00:00+00:00", "Home"), bb=("2026-12-02T10:00:00+00:00", "Cafe"),
+                  cc=("2026-12-04T10:00:00+00:00", "unknown"))
+        trusted = lambda: {w["wifi"]: w["trusted"] for w in json.loads(self.network("wifi", "--json"))}
+        self.assertEqual(trusted(), {"Cafe": False, "Home": False}, "a cable is no Wi-Fi")
+        self.network("trust", "Home")
+        # A name with spaces, which no machine has seen yet.
+        self.assertIn("My \"5G\" is trusted", self.network("trust", "My", '"5G"'))
+        self.assertEqual(trusted(), {"Cafe": False, "Home": True, 'My "5G"': True})
+        # Another machine's older mark loses, its newer one wins.
+        other = self.folder / "seen/server-wifi.json"
+        other.write_text(json.dumps({"Home": {"trusted": False, "at": "2020-01-01T00:00:00+00:00"}}))
+        self.assertTrue(trusted()["Home"])
+        other.write_text(json.dumps({"Home": {"trusted": False, "at": "2999-01-01T00:00:00+00:00"}}))
+        self.assertFalse(trusted()["Home"])
+        self.network("untrust", 'My "5G"')
+        self.assertFalse(trusted()['My "5G"'])
+        self.assertIn("Home", self.network("wifi"))
+
+    def test_trust_needs_a_name_when_nobody_can_be_asked(self):
+        self.seen("example", aa=("2026-12-01T10:00:00+00:00", "Home"))
+        for args, said in [(["trust"], "name one"), (["untrust", "--all"], "unknown option")]:
+            answer = self.security("network", *args, check=False)
+            self.assertEqual(answer.returncode, 1)
+            self.assertIn(said, answer.stderr)
+
+    def test_renaming_still_keeps_the_newest_name(self):
+        self.seen("example", **{"aa:bb:cc:00:00:01": ("2026-12-01T10:00:00+00:00", "Home")})
+        self.network("rename", "AA:BB:CC:00:00:01", "printer")
+        self.assertEqual(json.loads(self.network("list", "--json"))[0]["name"], "printer")
+        self.network("rename", "aa:bb:cc:00:00:01", "-")
+        self.assertEqual(json.loads(self.network("list", "--json"))[0]["name"], "")
 
     def test_logins_still_know_where_they_come_from(self):
         (self.folder / "logins").write_text(

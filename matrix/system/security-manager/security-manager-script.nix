@@ -1,7 +1,8 @@
 # security-manager-script — the shell behind `matrix security` (./default.nix).
 #
 # network: lists every device the network-device watcher has seen, merged
-# from every host's file, and gives devices friendly names. shield: how
+# from every host's file, gives devices friendly names, and keeps which Wi-Fi
+# networks you trust. shield: how
 # exposed this host is — firewall, listening ports, SSH logins, sessions,
 # sudo — and the VPN command under `shield vpn`. compare (and the command on
 # its own): the shield of every machine side by side, each asked over SSH.
@@ -109,6 +110,10 @@
             joins: (map(.joins // 0) | add),
             last_host: ($newest.host // ""),
             wifi: ($newest.last_ssid // ""),
+            # Every host that has seen it, the last one first, and on which
+            # network each did ("unknown": not on Wi-Fi, so on a cable).
+            seen_by: (sort_by(.last_seen // "") | reverse
+                      | map({ host, last_seen: (.last_seen // ""), wifi: (.last_ssid // "") })),
             # Sightings per network, summed across every host that saw it.
             networks: (reduce (.[] | (.ssids // {}) | to_entries[]) as $e
                         ({}; .[$e.key] += $e.value))
@@ -205,21 +210,28 @@
     table_end
   }
 
-  # Write one name into this host's names file. An empty name removes it.
-  write_name() {
-    local mac="$1" name="$2" names_path="$SMITH_NAMES_PATH" tmp
-    ensure_json "$names_path" || return 1
+  # write_entry <file> <key> <object>: one entry in one of this host's own
+  # files, with the time it was set, which is what decides between hosts.
+  write_entry() {
+    local path="$1" key="$2" value="$3" tmp
+    ensure_json "$path" || return 1
     tmp="$(mktemp)"
-    if ! jq --arg mac "$mac" --arg name "$name" --arg at "$(date -Iseconds)" \
-      '.[$mac] = { name: $name, at: $at }' "$names_path" > "$tmp"; then
+    if ! jq --arg key "$key" --argjson value "$value" --arg at "$(date -Iseconds)" \
+      '.[$key] = $value + { at: $at }' "$path" > "$tmp"; then
       rm -f "$tmp"
-      fail "could not update $names_path"
+      fail "could not update $path"
       return 1
     fi
     # mktemp is 0600 and mv keeps the mode, so without this a rename made as
     # root leaves the file unreadable to the user who makes the next one.
     chmod 0664 "$tmp" 2>/dev/null
-    mv "$tmp" "$names_path"
+    mv "$tmp" "$path"
+  }
+
+  # Write one name into this host's names file. An empty name removes it.
+  write_name() {
+    local mac="$1" name="$2"
+    write_entry "$SMITH_NAMES_PATH" "$mac" "$(jq -n --arg name "$name" '{ name: $name }')" || return 1
     if [ -n "$name" ]; then
       printf "%s%s%s -> %s%s%s\n" "$C_ACCENT" "$mac" "$C_RESET" "$C_SUCCESS" "$name" "$C_RESET"
     else
@@ -299,6 +311,101 @@
 
     [ "$name" = - ] && name=""
     write_name "$mac" "$name"
+  }
+
+  # The Wi-Fi networks you trust, as { "<wifi>": true or false }: each host
+  # writes only its own file and the newest mark wins, as with the names.
+  trusted_wifi() {
+    local f
+    {
+      for f in "$SMITH_STATE_DIR"/*"$SMITH_WIFI_SUFFIX"; do
+        [ -e "$f" ] || continue
+        jq -c 'select(type == "object")' "$f" 2>/dev/null || true
+      done
+    } | jq -c -s '
+      map(to_entries) | add // []
+      | group_by(.key)
+      | map({ key: .[0].key, value: (sort_by(.value.at // "") | last | .value.trusted == true) })
+      | from_entries'
+  }
+
+  # Every Wi-Fi a device was seen on, and every one marked, last used first.
+  wifi_rows_json() {
+    network_rows_json | jq -c --argjson trusted "$(trusted_wifi)" '
+      . as $rows
+      | (([$rows[].networks | keys[]] + ($trusted | keys)) | unique) - ["unknown"]
+      | map(. as $wifi
+          | [$rows[].seen_by[] | select(.wifi == $wifi)] as $seen
+          | {
+              wifi: $wifi,
+              trusted: ($trusted[$wifi] // false),
+              devices: ([$rows[] | select(.networks[$wifi])] | length),
+              hosts: ([$seen[].host] | unique),
+              last_seen: ([$seen[].last_seen] | max // "")
+            })
+      | sort_by(.last_seen) | reverse'
+  }
+
+  # `matrix security network wifi [--json]`
+  cmd_network_wifi() {
+    local rows wifi trusted devices hosts last
+    case "''${1:-}" in
+      "" | --json) ;;
+      *) fail "unknown option for network wifi: $1"; return 1 ;;
+    esac
+    rows="$(wifi_rows_json)"
+    if [ "''${1:-}" = --json ]; then
+      jq '.' <<< "$rows"
+      return 0
+    fi
+    table_begin "wi-fi networks"
+    table_columns wifi trusted devices "seen by" "last seen"
+    table_align l l r l l
+    table_empty "no Wi-Fi seen yet" muted
+    while IFS="$US" read -r wifi trusted devices hosts last; do
+      [ -n "$wifi" ] || continue
+      if [ "$trusted" = true ]; then trusted="$(cell success yes)"; else trusted="$(cell muted no)"; fi
+      table_row "$(cell accent "$wifi")" "$trusted" "$devices" "$hosts" "$(relative_time "$last")"
+    done < <(jq -r '.[] | [.wifi, (.trusted | tostring), (.devices | tostring), (.hosts | join(", ")), .last_seen]
+                    | join("\u001f")' <<< "$rows")
+    table_end
+    note "matrix security network trust marks one as yours, untrust takes it back"
+  }
+
+  # `matrix security network trust [<wifi>]`, and untrust: with a name it just
+  # does it (a Wi-Fi not seen yet too), without one it asks which.
+  cmd_network_trust() {
+    local trust="$1" verb=trust wifi rows choice name hosts last
+    shift
+    [ "$trust" = true ] || verb=untrust
+    # The rest of the line: a name with spaces needs no quotes.
+    wifi="$*"
+    case "$wifi" in
+      -*) fail "unknown option for network $verb: $1"; return 1 ;;
+    esac
+    if [ -z "$wifi" ]; then
+      if ! prompt_has_tty; then
+        fail "no terminal to pick a Wi-Fi on; name one: matrix security network $verb <wifi>"
+        return 1
+      fi
+      rows="$(wifi_rows_json | jq -c --argjson trust "$trust" 'map(select(.trusted != $trust))')"
+      if [ "$(jq 'length' <<< "$rows")" = 0 ]; then
+        note "no Wi-Fi to $verb; name one: matrix security network $verb <wifi>"
+        return 0
+      fi
+      local -a lines=()
+      while IFS="$US" read -r name hosts last; do
+        lines+=("$(cell accent "$name")  $(cell dim "''${hosts:+$hosts, }$(relative_time "$last")")")
+      done < <(jq -r '.[] | [.wifi, (.hosts | join(", ")), .last_seen] | join("\u001f")' <<< "$rows")
+      choice="$(prompt_choice "Which Wi-Fi to $verb" "''${lines[@]}")" || { note "nothing changed"; return 1; }
+      wifi="$(jq -r --argjson i "$choice" '.[$i - 1].wifi' <<< "$rows")"
+    fi
+    write_entry "$SMITH_WIFI_PATH" "$wifi" "{ \"trusted\": $trust }" || return 1
+    if [ "$trust" = true ]; then
+      printf '%s%s%s is trusted\n' "$C_ACCENT" "$wifi" "$C_RESET"
+    else
+      printf '%s%s%s is not trusted any more\n' "$C_ACCENT" "$wifi" "$C_RESET"
+    fi
   }
 
   # ====================================================================
@@ -1546,6 +1653,9 @@
         "") help_output network ;;
         list) shift; cmd_network_list "$@" ;;
         rename) shift; cmd_network_rename "$@" ;;
+        wifi) shift; cmd_network_wifi "$@" ;;
+        trust) shift; cmd_network_trust true "$@" ;;
+        untrust) shift; cmd_network_trust false "$@" ;;
         *) fail "unknown command: network $1"; echo >&2; help_output network >&2; exit 1 ;;
       esac
       ;;

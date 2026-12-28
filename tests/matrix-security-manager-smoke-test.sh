@@ -712,6 +712,20 @@ OUT="$(timeout 10 setsid -w "$SMITH" network rename </dev/null 2>&1)"; CODE=$?
 set -e
 assert_exit_code "network rename with no mac and no terminal exits 1" 1 "$CODE"
 
+echo "== security-manager: trusted Wi-Fi =="
+"$SMITH" network trust HomeNet >/dev/null 2>&1
+if "$SMITH" network wifi --json 2>/dev/null | jq -e '.[] | select(.wifi == "HomeNet") | .trusted' >/dev/null 2>&1; then
+  pass "network trust <wifi> marks it"
+else
+  fail "network trust <wifi> marks it"
+fi
+"$SMITH" network untrust HomeNet >/dev/null 2>&1
+if "$SMITH" network wifi --json 2>/dev/null | jq -e 'all(.[]; .trusted | not)' >/dev/null 2>&1; then
+  pass "network untrust <wifi> takes it back"
+else
+  fail "network untrust <wifi> takes it back"
+fi
+
 echo "== security-manager: shield (this host, read-only) =="
 
 # What the shield reads is this machine's own state, so only the shape is

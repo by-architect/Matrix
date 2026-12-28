@@ -18,7 +18,9 @@
 #      happened while one was restarting, or at boot before it started, is
 #      still written, once. Their alerts are what the "Matrix" room
 #      (modules/server/synapse/matrix.nix) notifies at once, every time.
-#   4. `matrix security network` shows and names those devices;
+#   4. `matrix security network` shows and names those devices, and keeps
+#      which Wi-Fi networks you trust (`network trust`): `matrix monitor`
+#      shows a machine on any other one in red while no VPN or Tor is on;
 #      `matrix log boot` (or build, network-device, password, access) shows
 #      the events (the phone's starts and wrong PINs come from
 #      modules/android/services/boot-watch and password-watch); notify.enable
@@ -65,6 +67,9 @@ let
   '';
 
   mkServiceName = name: "matrix-security-manager-${name}-watch";
+
+  # The trusted Wi-Fi networks, after the host's name in stateDir.
+  wifiSuffix = "-network_trusted_wifi.json";
 
   # Where the journal watchers keep their place in the journal, and what the
   # boot watcher wrote last. /var/lib, not the user's home: only root writes
@@ -455,12 +460,15 @@ let
           { action = "rename"; desc = "Pick a device from a list (named ones too), then name it"; }
           { action = "rename <mac>"; desc = "Name that device; asks for the name, offering the current one"; }
           { action = "rename <mac> <name>"; desc = "Name it in one go; a name of - removes the name"; }
+          { action = "wifi"; desc = "Every Wi-Fi the devices were seen on, and which ones you trust"; }
+          { action = "trust [<wifi>]"; desc = "Trust a Wi-Fi: pick it from a list, or name it"; }
+          { action = "untrust [<wifi>]"; desc = "Take that back"; }
         ];
       }
       {
         section = "Options";
         items = [
-          { action = "--json"; desc = "list: the devices as one JSON array"; }
+          { action = "--json"; desc = "list, wifi: the answer as one JSON array"; }
           { action = "--no-pager"; desc = "list: print the whole table instead of paging it through more"; }
         ];
       }
@@ -468,7 +476,9 @@ let
         section = "Notes";
         items = [
           { action = "every host"; desc = "Each host keeps its own inventory and names; Syncthing brings the others here"; }
-          { action = "names"; desc = "The newest rename of a mac wins, whichever host made it"; }
+          { action = "names"; desc = "The newest rename of a mac wins, whichever host made it; so does the newest trust of a Wi-Fi"; }
+          { action = "trust"; desc = "matrix monitor shows a machine in red on a Wi-Fi you do not trust while no VPN or Tor is on"; }
+          { action = "hotspots"; desc = "A machine's own hotspot, named after it, is always trusted"; }
         ];
       }
     ];
@@ -697,7 +707,7 @@ in
               { action = "(nothing)"; desc = "The same as compare"; }
               { action = "compare"; desc = "Every machine side by side: firewall, ports, SSH, logins, VPN, tailnet, watchers"; }
               { action = "compare --json"; desc = "The same, one object per machine with how it was reached"; }
-              { action = "network"; desc = "Every device seen on the local network, and their names"; }
+              { action = "network"; desc = "Every device seen on the local network, their names, and the Wi-Fi networks you trust"; }
               { action = "shield"; desc = "This host: firewall, open ports, SSH logins, sessions, sudo, VPN, Tor, the machine itself"; }
             ];
           }
@@ -730,6 +740,7 @@ in
           { name = "inventory"; path = cfg.stateDir; desc = "One <host>-network_devices.json per machine; shared by Syncthing"; }
           { name = "this host"; path = cfg.statePath; desc = "Running per-MAC totals and addresses, written by the network-device watcher"; }
           { name = "names"; path = cfg.namesPath; desc = "MAC → friendly name; one file per host, merged on read"; }
+          { name = "trusted wi-fi"; path = "${cfg.stateDir}/${currentHost}${wifiSuffix}"; desc = "The Wi-Fi networks you trust; one file per host, merged on read"; }
           { name = "declared"; path = "${shieldJson}"; desc = "This host's firewall, SSH and services, as built — what the shield compares against"; }
         ];
 
@@ -757,6 +768,8 @@ in
           # whose inventory was 90KB and growing.
           SMITH_STATE_SUFFIX="${lib.removePrefix currentHost (baseNameOf cfg.statePath)}"
           SMITH_NAMES_SUFFIX="${lib.removePrefix currentHost (baseNameOf cfg.namesPath)}"
+          SMITH_WIFI_SUFFIX="${wifiSuffix}"
+          SMITH_WIFI_PATH="$SMITH_STATE_DIR/$CURRENT_HOST$SMITH_WIFI_SUFFIX"
           SHIELD_JSON="${shieldJson}"
           VPN_CLI="${vpnCli}"
           TOR_CLI="${torCli}"
