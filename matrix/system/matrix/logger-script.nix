@@ -84,6 +84,11 @@
           # entries that would otherwise render as blank lines.
           [ -n "$record" ] || continue
           warned=0
+          # Docker calls everything a container writes to stderr an error. A
+          # target that asks for errors skips the lines that say they are not.
+          case "$selector" in
+            *"-p err"*) case "$record" in *'"status":"success"'*) continue ;; esac ;;
+          esac
           rotate_if_needed "$file" "$max"
           printf '%s\n' "$record" >> "$file"
         done

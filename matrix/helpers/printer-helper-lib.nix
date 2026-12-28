@@ -852,7 +852,8 @@
   # this transformation too — it is what turns the journal entries it follows
   # into the JSON records it writes.
   log_json_projection() {
-    jq -c '{
+    jq -c '${import ./container-status-jq.nix}
+    {
       host:    (.MATRIX_HOST // .host // ._HOSTNAME // "?"),
       date:    (.MATRIX_DATE // .date
                 // (if .__REALTIME_TIMESTAMP
@@ -861,7 +862,7 @@
       service: (.MATRIX_SERVICE // .service // "systemd"),
       command: (.MATRIX_COMMAND // .command
                 // ((._SYSTEMD_UNIT // .SYSLOG_IDENTIFIER // "") | sub("\\.service$"; ""))),
-      status:  (.MATRIX_STATUS // .status
+      status:  (.MATRIX_STATUS // container_status // .status
                 // (if ((.PRIORITY // "6") | tonumber) <= 3 then "fail"
                     elif ((.PRIORITY // "6") | tonumber) == 4 then "warn"
                     else "success" end)),

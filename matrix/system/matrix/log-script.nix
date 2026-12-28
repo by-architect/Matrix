@@ -168,7 +168,9 @@
   log_structure() {
     case "$1" in
       security-update) printf 'update:%s' "$2" ;;
-      system | login) printf 0 ;;
+      # Errors only: a container's routine lines are left out.
+      system) printf errors ;;
+      login) printf 0 ;;
       *) if [ -n "$(log_path_for "$1" "$2")" ]; then printf 0; else printf 1; fi ;;
     esac
   }
@@ -185,7 +187,8 @@
   #   $mode        line (the colored line log_output prints), json (the
   #                record), or notify (the line plus the fields a desktop
   #                notification needs, joined with 0x1f)
-  #   $structured  "1": keep only records that carry our own fields
+  #   $structured  "1": keep only records that carry our own fields;
+  #                "errors": leave out container lines that are not errors
   #   $outcomes    "1": keep only finished work — no "started"
   #
   # The projection is the same as log_json_projection in printer-helper-lib
@@ -215,6 +218,7 @@
     else (((.MATRIX_DATE // .date) | iso_epoch) * 1000000) end
     | floor;
 
+  ${import ../../helpers/container-status-jq.nix}
   def project:
     {
       host:    (.MATRIX_HOST // .host // ._HOSTNAME // "?"),
@@ -223,7 +227,7 @@
       service: (.MATRIX_SERVICE // .service // "systemd"),
       command: (.MATRIX_COMMAND // .command
                 // ((._SYSTEMD_UNIT // .SYSLOG_IDENTIFIER // "") | str | sub("\\.service$"; ""))),
-      status:  (.MATRIX_STATUS // .status
+      status:  (.MATRIX_STATUS // container_status // .status
                 // (if ((.PRIORITY // "6") | str | tonumber) <= 3 then "fail"
                     elif ((.PRIORITY // "6") | str | tonumber) == 4 then "warn"
                     else "success" end)),
@@ -301,6 +305,7 @@
       else . end as $raw
     | select(($raw | type) == "object")
     | select($structured != "1" or $raw.MATRIX_SERVICE != null or $raw.service != null)
+    | select($structured != "errors" or ($raw | container_status) != "success")
     | ($raw | key) as $k
     | ($raw | project) as $r
     # Nothing to say: journald metadata with no content of ours. Every content
