@@ -190,7 +190,7 @@ After `matrix clean --stop`, automatic cleanup waits until disk usage drops to t
 
 These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to build and switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
-Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. A failed pull, update, commit or push stops the build.
+Each host keeps the last three completed build and update logs, including failures, under `~/.local/state/matrix/builds/`. Cleanup has a separate log. Run `matrix build --log` to print the last build log, or `matrix build mjolnir --log` for another host. It also works with `update`, `security-update`, `clean` and phone builds. If the job is still running, it prints the log so far. `--log` never starts a job. A failed pull, update, commit or push stops the build.
 
 Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands and permissions, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. This first rebuild may ask for the current sudo password. The installer pulls and rebuilds the checkout without updating the flake inputs.
 

@@ -546,6 +546,7 @@ let
           { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
           { action = "clean [host]"; desc = "Clean up Nix and Docker. Local runs also permanently empty your home Trash."; }
           { action = "<any of these> --stop"; desc = "Safely stop that job, like matrix build --stop or matrix update mjolnir --stop"; }
+          { action = "<any of these> --log"; desc = "Show the last log of that job, like matrix build --log"; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
           { action = "devices"; desc = "Which devices answer over SSH, NixOS or not"; }
@@ -599,7 +600,7 @@ let
     # own; the rest get one made from their line (see printer-helper-lib).
     topics = map (name: {
       inherit name;
-      usage = "matrix ${name} [host] [--stop]";
+      usage = "matrix ${name} [host] [--stop | --log]";
       description = {
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
         update = "Pull main in ~/Matrix, update the flake, commit only flake.lock, push and rebuild.";
@@ -613,6 +614,7 @@ let
           { action = "permissions"; desc = "The main user on each NixOS host can run this job without a sudo password."; }
           { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
           { action = "already busy"; desc = "Follow the running job, including automatic security updates, without starting another."; }
+          { action = "--log"; desc = "Show the last saved ${name} log, finished or still running, without starting a job."; }
           { action = "--stop"; desc = "Safely end the running ${name} and release its locks.${
             lib.optionalString (name != "clean") " Once the new system is being installed, it has to finish."}"; }
         ] ++ lib.optionals (name == "clean") [

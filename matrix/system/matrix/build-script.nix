@@ -21,6 +21,33 @@
     fi
   }
 
+  # Print the newest saved log of one kind of job. Never start or join one.
+  last_log() {
+    local action="$1" target="$2" kind=build i log first running=""
+    local -a logs
+    BUILD_DIR="$HOME/.local/state/matrix/builds"
+    if [[ $action == clean ]]; then kind=clean; fi
+    if [[ $action == security-update ]]; then kind=security; fi
+    # UTC names sort in start order. Builds and updates share a name, so
+    # the first line of each log tells them apart.
+    logs=("$BUILD_DIR/$kind"-*.log)
+    for (( i = ''${#logs[@]} - 1; i >= 0; i-- )); do
+      log="''${logs[i]}" first=""
+      if [[ -f $log ]]; then read -r first < "$log" || true; fi
+      if [[ $first != "matrix $action "*" started at "* ]]; then continue; fi
+      if [[ -n $target && $first != "matrix $action $target started at "* ]]; then continue; fi
+      if [[ -n $(build_pid) ]]; then read -r running < "$BUILD_DIR/current" || true; fi
+      echo "Showing $log on $CURRENT_HOST."
+      show_log < "$log"
+      if [[ $running == "$log" ]]; then
+        echo "This job is still running. To follow it, run the command without --log."
+      fi
+      return 0
+    done
+    fail "No saved matrix $action log''${target:+ for $target} on $CURRENT_HOST."
+    return 1
+  }
+
   # Nixup prints this before it sends the new configuration to the phone.
   # Its files wait in a separate folder first, so a key press that arrives
   # just after this line still cannot interrupt the phone's own changes.
@@ -147,16 +174,25 @@
   cmd_build() {
     # On the destination of an SSH request, host also equals CURRENT_HOST.
     # Keep the origin explicit so only a local clean empties the user's Trash.
-    local origin="$1" stop="" arg
+    local origin="$1" option="" arg
     local -a words=()
     shift
     for arg in "$@"; do
-      if [[ $arg == --stop ]]; then stop=1; else words+=("$arg"); fi
+      case "$arg" in
+        --stop | --log)
+          if [[ -n $option && $option != "$arg" ]]; then
+            fail "Use either --stop or --log."
+            return 2
+          fi
+          option="$arg"
+          ;;
+        *) words+=("$arg") ;;
+      esac
     done
     set -- "''${words[@]}"
     local action="$1" host="''${2:-$CURRENT_HOST}" phone="" ip port user system adb rc=0
     if [[ $# -gt 3 || ! $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
-      fail "Usage: matrix $action [host] [--stop]"
+      fail "Usage: matrix $action [host] [--stop | --log]"
       return 2
     fi
     if [[ $host != "$CURRENT_HOST" ]]; then
@@ -172,13 +208,13 @@
           if [[ $# == 2 ]]; then
             # The remote side has no terminal, so add the color here.
             ssh -nT "''${SSH_OPTS[@]}" -p "$port" "$user@$ip" \
-              "matrix --on-host $host $action''${stop:+ --stop}" | show_log || rc=$?
+              "matrix --on-host $host $action''${option:+ $option}" | show_log || rc=$?
             return "$rc"
           fi
           ;;
         android)
           if [[ $action != build || ( $# == 3 && ! $3 =~ ^adb(:[a-zA-Z0-9._:-]+)?$ ) ]]; then
-            fail "Usage: matrix build $host [adb|adb:<serial>] [--stop]"
+            fail "Usage: matrix build $host [adb|adb:<serial>] [--stop | --log]"
             return 2
           fi
           phone="$host"
@@ -192,13 +228,13 @@
       esac
     fi
     if [[ $# == 3 && -z $phone ]]; then
-      fail "Usage: matrix $action [host] [--stop]"
+      fail "Usage: matrix $action [host] [--stop | --log]"
       return 2
     fi
-    if [[ -n $stop ]]; then
-      # Without a phone's name, stop this machine's job of that kind.
+    if [[ -n $option ]]; then
+      # Without a phone's name, use any job of that kind on this machine.
       if [[ $host == "$CURRENT_HOST" ]]; then host=""; fi
-      stop_build "$action" "$host"
+      if [[ $option == --log ]]; then last_log "$action" "$host"; else stop_build "$action" "$host"; fi
       return
     fi
     follow_build "$action" "$host" "$phone" "$origin"

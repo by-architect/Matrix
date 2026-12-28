@@ -998,6 +998,39 @@ class MatrixBuild(unittest.TestCase):
                 for log in (home / ".local/state/matrix/builds").glob("*.log"):
                     self.assertNotIn(">matrix", log.read_text())
 
+    def test_log_shows_the_last_job_of_that_kind_without_starting_one(self):
+        self.assertIn("No saved matrix build log", self.call("build", "--log", code=1))
+        self.assertFalse((self.local / "calls").exists())
+        for home in (self.local, self.remote):
+            with self.subTest(host=home.name):
+                self.call("build", home.name)
+                self.call("build", home.name, REBUILD_RC="17", code=17)
+                self.call("update", home.name)
+                calls = (home / "calls").read_text()
+                # The newer update shares the build logs' name. A failed job's log still shows fine.
+                output = self.call("build", home.name, "--log", RED=">")
+                self.assertIn(f">matrix build {home.name} finished (exit 17)<\n", output)
+                self.assertNotIn("matrix update", output)
+                self.assertIn(f"matrix update {home.name} finished (exit 0)\n", self.call("update", "--log", home.name))
+                self.call("clean", home.name, "--log", code=1)
+                self.assertEqual((home / "calls").read_text(), calls)
+        self.call("build", "phone")
+        self.assertIn("matrix build phone finished", self.call("build", "--log"))
+        self.assertIn("matrix build phone finished", self.call("build", "phone", "--log"))
+        self.assertIn("finished (exit 17)", self.call("build", "mjolnir", "--log"))
+        self.call("build", "--log", "--stop", code=2)
+
+    def test_log_of_a_running_job_shows_progress_and_returns(self):
+        hold = self.hold(self.local, "hold-build")
+        job = self.start(self.local, "building nebuchadnezzar", "build")
+        output = self.call("build", "--log")
+        self.assertIn("building nebuchadnezzar", output)
+        self.assertIn("still running", output)
+        self.assertIsNone(job.poll())
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
+        self.assertNotIn("still running", self.call("build", "--log"))
+
     def test_last_three_build_logs_including_failure_and_separate_clean(self):
         directory = self.local / ".local/state/matrix/builds"
         self.call("build", tty=True)
