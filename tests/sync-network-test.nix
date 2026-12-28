@@ -1,5 +1,7 @@
 # Render the real scripts without building packages, contacting a host or reading the vault.
-{ work, lib ? import <nixpkgs/lib> }:
+# They follow the hosts of the repo this file is in. This repo's own let Data Saver alone hold sync
+# back. sample = true: the made-up hosts sync-network-test.sh writes, which use the optional limits.
+{ work, sample ? false, lib ? import <nixpkgs/lib> }:
 let
   machines = import ../matrix/helpers/machines.nix { };
   mobile = import ../matrix/helpers/mobile-data-helper.nix { inherit lib; };
@@ -64,8 +66,9 @@ let
        module.config.systemd.user.services.matrix-sync-backup-manager-sync-files.Service.ExecStart;
 in
 assert (configOf "logos").sync.pauseOnDataSaver;
-assert (configOf "logos").sync.maxMobileSyncBytes == 1073741824;
 assert (configOf "nebuchadnezzar").sync.hotspotHost == "logos";
+assert sample || lib.all (name: let sync = (configOf name).sync; in sync.continueOnMobileData && sync.maxMobileSyncBytes == null)
+  (lib.attrNames machines);
 assert !(mobile.policy { machine = machines.mjolnir; }).active;
 {
   phone = guard "logos";

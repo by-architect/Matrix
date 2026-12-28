@@ -863,12 +863,12 @@ Prices assume three input tokens for each output token. Free models count toward
 <details>
 <summary><h3>sync-backup-manager</h3></summary>
 
-Logos follows Android’s Data Saver switch. When it is on, file sync pauses even on Wi-Fi. Nebuchadnezzar follows the same switch while connected to the **Logos** hotspot. The Wi-Fi name must match `matrix.machine.sync.hotspotHost` ignoring case. Other metered networks keep their own rules.
+Logos follows Android’s Data Saver switch. When it is on, file sync pauses even on Wi-Fi. Nebuchadnezzar follows the same switch while connected to the **Logos** hotspot. The Wi-Fi name must match `matrix.machine.sync.hotspotHost` ignoring case.
 
-With Data Saver off, Logos allows mobile sync up to **1 GiB**. The same limit applies on its hotspot. Change `matrix.machine.sync.maxMobileSyncBytes` in `hosts/logos/default.nix` to set a different limit in bytes, or use `null` to remove it. Rebuild Logos, Nebuchadnezzar and Mjolnir after changing these settings.
+No other network setting holds sync back. Mobile data and metered Wi-Fi alone do not, so **turn Data Saver on** when a large sync should not use your data plan. A host file can still set stricter rules. `matrix.machine.sync.maxMobileSyncBytes` sets the largest sync allowed on mobile data, in bytes. `matrix.machine.sync.continueOnMobileData = false` stops sync there. Rebuild Logos, Nebuchadnezzar and Mjolnir after changing these settings.
 
-- Scheduled copies skip individual files over the limit and leave them at the source. If the remaining changes together exceed the limit, the whole run waits. Unchanged files do not count.
 - A running copy checks again every five seconds. If Data Saver turns on or the connection gains a stricter limit, the copy stops and the next scheduled run checks again.
+- With a size limit set, scheduled copies skip individual files over it and leave them at the source. If the remaining changes together exceed the limit, the whole run waits. Unchanged files do not count.
 - If the phone cannot confirm Data Saver is off, the affected sync waits. Scheduled Git and calendar syncs on the laptop also check Data Saver before starting.
 
 </details>
@@ -876,7 +876,7 @@ With Data Saver off, Logos allows mobile sync up to **1 GiB**. The same limit ap
 <details>
 <summary><h3>syncthing</h3></summary>
 
-Syncthing follows the same Data Saver and size settings as scheduled file copies. Every five seconds it adds up the pending uploads and downloads for each folder. A folder over the limit waits for an unrestricted connection while smaller folders continue. Syncthing can start moving newly announced changes between checks, so actual data use can exceed the estimate.
+Syncthing follows the same Data Saver switch as scheduled file copies and checks it every five seconds. If a host sets a size limit, it also adds up the pending uploads and downloads for each folder. A folder over the limit waits for an unrestricted connection while smaller folders continue. Syncthing can start moving newly announced changes between checks, so actual data use can exceed the estimate.
 
 </details>
 

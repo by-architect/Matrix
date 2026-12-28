@@ -8,21 +8,45 @@ trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
 export MATRIX_VAULT_FILE="$work/hosts.json"
 cat > "$MATRIX_VAULT_FILE" <<'JSON'
 {"version":3,"items":{
+ "matrix-system-accounts":{"settings":"{}"},
+ "matrix-system-services":{"settings":"{\"card\":\"ABCD-1234\"}"},
  "matrix-host-logos":{"user":"test","ip":"192.0.2.1","sshPort":2222},
  "matrix-host-nebuchadnezzar":{"user":"test","ip":"192.0.2.2","sshPort":2222},
  "matrix-host-mjolnir":{"user":"test","ip":"192.0.2.3","sshPort":2222}
 }}
 JSON
-nix-instantiate --store dummy:// --eval --json --strict tests/sync-network-test.nix --argstr work "$work" > "$work/scripts"
+# Two sets of scripts: this repo's own hosts, and made-up ones with the optional limits on mobile data.
+mkdir -p "$work"/{own,sample/tests,sample/hosts/{logos,nebuchadnezzar,mjolnir}}
+cp -r matrix "$work/sample/"
+cp tests/sync-network-test.nix "$work/sample/tests/"
+cat > "$work/sample/hosts/logos/default.nix" <<'NIX'
+{ ... }: { matrix.machine = {
+  system = "android"; access = "all"; consumableNetwork = true;
+  sync = { pauseOnDataSaver = true; maxMobileSyncBytes = 1073741824; };
+}; }
+NIX
+cat > "$work/sample/hosts/nebuchadnezzar/default.nix" <<'NIX'
+{ ... }: { matrix.machine = {
+  access = "all"; consumableNetwork = true;
+  sync = { hotspotHost = "logos"; continueOnMobileData = false; };
+}; }
+NIX
+echo '{ ... }: { matrix.machine.access = "all"; }' > "$work/sample/hosts/mjolnir/default.nix"
+render() {
+  nix-instantiate --store dummy:// --eval --json --strict "$1/tests/sync-network-test.nix" --argstr work "$work" --arg sample "$2" > "$3/scripts"
+  local script
+  for script in phone laptop copy pull logs timers tree server; do
+    jq -er --arg name "$script" '.[$name]' "$3/scripts" > "$3/$script.sh"
+    if command -v shellcheck >/dev/null; then
+      shellcheck -s bash -e SC2034,SC2329,SC2119,SC2120,SC2016 "$3/$script.sh"
+    fi
+    bash -n "$3/$script.sh"
+  done
+}
+render "$PWD" false "$work/own"
+render "$work/sample" true "$work/sample"
 cd "$work"
 mkdir -p bin source target state/syncthing .local/state/matrix
-for script in phone laptop copy pull logs timers tree server; do
-  jq -er --arg name "$script" '.[$name]' scripts > "$script.sh"
-  if command -v shellcheck >/dev/null; then
-    shellcheck -s bash -e SC2034,SC2329,SC2119,SC2120,SC2016 "$script.sh"
-  fi
-  bash -n "$script.sh"
-done
 for tool in grep find; do ln -s "$(command -v "$tool")" "bin/$tool"; done
 REAL_RSYNC=$(command -v rsync)
 export REAL_RSYNC
@@ -68,14 +92,34 @@ chmod +x bin/{cmd,ip,nmcli,ssh,rsync}
 
 run_pair() {
   local status=0
-  bash -euo pipefail "$1.sh" >out 2>&1 || status=$?
+  bash -euo pipefail "$hosts/$1.sh" >out 2>&1 || status=$?
   if [ "$status" != "$2" ]; then
     cat out >&2
-    echo "$1 returned $status, expected $2" >&2
+    echo "$1 of $hosts returned $status, expected $2" >&2
     exit 1
   fi
 }
+echo "Data Saver alone holds back this repo's own hosts"
+hosts=own
+echo contents > source/small
+SAVER=enabled LINK=wlan0 run_pair pull 75
+SAVER=enabled run_pair pull 75
+SAVER=enabled SSID=Logos run_pair copy 75
+test ! -e target/small
+# Mobile data and other metered networks do not: nothing is measured or left out there.
+run_pair pull 0
+test -e target/small
+echo contents > source/metered
+METERED=yes SSID=SomewhereElse run_pair copy 0
+test -e target/metered
+echo contents > source/hotspot
+METERED=yes SSID=Logos run_pair copy 0
+test -e target/hotspot
+if grep -qE -- '--max-size|--dry-run' rsync-flags; then exit 1; fi
+rm source/* target/*
+
 echo "Data Saver on Logos over Wi-Fi and mobile data"
+hosts=sample
 echo contents > source/small
 SAVER=enabled LINK=wlan0 run_pair pull 75
 SAVER=enabled run_pair pull 75
@@ -162,12 +206,21 @@ run_guard() {
       esac
     }
     # shellcheck disable=SC1090
-    source "$1.sh"
+    source "$hosts/$1.sh"
   )
 }
 expect_no_call() {
   if grep -q "$1" calls; then cat calls >&2; exit 1; fi
 }
+hosts=own
+for guard in phone laptop; do
+  METERED=yes DOWNLOAD=1073741825 run_guard "$guard"
+  expect_no_call 'PATCH.*true'
+  expect_no_call '/system/pause'
+  SAVER=enabled run_guard "$guard"
+  grep -q '/system/pause' calls
+done
+hosts=sample
 for guard in phone laptop; do
   touch .local/state/matrix/sync-paused
   run_guard "$guard"

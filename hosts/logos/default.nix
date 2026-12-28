@@ -262,8 +262,7 @@ in
     consumableNetwork = true;
     sync = {
       continueOnMobileData = true;
-      pauseOnDataSaver = true;
-      maxMobileSyncBytes = 1073741824;           # above 1 GiB, wait for Wi-Fi (null removes the limit)
+      pauseOnDataSaver = true;                   # Data Saver is all that holds sync back: mobile data alone does not
       continueOnBattery = true;
       minBatteryPercent = 20;
     };

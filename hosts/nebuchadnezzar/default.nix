@@ -116,8 +116,8 @@ in
     batteryExist = true;
     consumableNetwork = true;   # it may be on the phone's hotspot
     sync = {
-      hotspotHost = "logos";                     # follow Logos's Data Saver and size limit on its Wi-Fi
-      continueOnMobileData = false;              # keep waiting on other metered networks
+      hotspotHost = "logos";                     # follow Logos's Data Saver on its Wi-Fi
+      continueOnMobileData = true;               # a metered network alone does not hold sync back
       continueOnBattery = true;
       minBatteryPercent = 15;
     };
