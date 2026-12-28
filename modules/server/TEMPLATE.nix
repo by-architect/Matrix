@@ -888,7 +888,7 @@ in
 #
 # ---- modules/server/synapse/signal.nix ---------------------------------
 # The mautrix-signal bridge: Signal chats as Matrix rooms
-# services.synapse.bridges.signal.image = "dock.mau.dev/mautrix/signal:v26.08";  # Container image, from mautrix's own registry (dock.mau.dev)
+# services.synapse.bridges.signal.image = "dock.mau.dev/mautrix/signal:v26.12";  # Container image, from mautrix's own registry (dock.mau.dev)
 # services.synapse.bridges.signal.watchdog = true;        # Restart the bridge when it keeps failing to reach Signal
 #
 # ---- modules/server/synapse/sms.nix ------------------------------------
