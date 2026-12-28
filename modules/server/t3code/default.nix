@@ -344,6 +344,7 @@ let
   launcher = pkgs.runCommand "project-shell" { } ''
     mkdir "$out"
     cp ${./project_shell.py} "$out/project_shell.py"
+    cp ${../openshell/docker_images.py} "$out/docker_images.py"
     cp ${../openshell/codex_preferences.py} "$out/codex_preferences.py"
     cp ${../openshell/shell_skills.py} "$out/shell_skills.py"
     cp ${./shell_access.py} "$out/shell_access.py"
@@ -483,6 +484,8 @@ in
   };
 
   config = lib.mkMerge [ {
+    lib.matrixImages.t3code = lib.optional cfg.primary imageRef;
+    lib.matrixImages.projectConfig = if projects then projectConfig else null;
     services.openshell.allowDriverConfig = true;   # the volume
     services.openshell.projectVolumes = projects;
     services.openshell.projectCredentials = lib.mkIf projects tools.credentials;

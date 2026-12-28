@@ -18,6 +18,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from codex_preferences import codex_preferences
+from docker_images import project_image
 from shell_access import Access, BUILD_DIR, SKILL_DIR, managed_env
 import shell_clipboard
 import shell_skills
@@ -308,11 +309,7 @@ class Packages:
             print(f"{label}: {', '.join(sorted(group)) or 'none'}")
 
     def image(self, packages):
-        base = self.config["image"]
-        if not packages:
-            return base
-        key = json.dumps([base, self.config["packageBuilder"], packages])
-        return "localhost/matrix-project-tools:" + hashlib.sha256(key.encode()).hexdigest()[:24]
+        return project_image(self.config, packages)
 
     def ensure_image(self, packages):
         image = self.image(packages)

@@ -93,6 +93,7 @@ let
           proxyKey = "unused";
           proxyPort = 8017;
           selfCheck = false;
+          claudePackage = pkgs.runCommand "claude-code-1" { } "mkdir $out";
           sandboxPackages = [ pkgs.curl ];
         };
       }
@@ -399,6 +400,10 @@ assert notes.command == [ ] && notes.providers == [ ] && !notes.network;
 assert worker.environment.DATA == "/sandbox/data" && worker.network;
 assert worker.paths == [ { source = "/home/owner/My data"; target = "/sandbox/data"; readOnly = true; } ];
 assert builtins.attrNames units == [ "matrix-openshell-shell-notes" "matrix-openshell-shell-worker" ];
+assert lib.hasPrefix "localhost/matrix-openshell-sandbox:" configured.lib.matrixImages.sandbox;
+assert builtins.length configured.lib.matrixImages.shells == 2;
+assert lib.all (unit: lib.any (ref: lib.hasInfix ref unit.preStart) configured.lib.matrixImages.shells)
+  (builtins.attrValues units);
 assert lib.all (unit: lib.elem "multi-user.target" unit.wantedBy
   && lib.elem "matrix-server-openshell-setup.service" unit.after
   && lib.elem "matrix-server-openshell-setup.service" unit.requires

@@ -578,6 +578,8 @@ in
   };
 
   config = {
+    # Keep the configured image available even before the first sandbox starts.
+    lib.matrixImages.sandbox = sandboxImageRef;
     lib.openshellNetwork = {
       inherit networkRule networkEnv networkKeys networkPolicy networkExports networkSetup startJavaProxy projectProvider;
     };

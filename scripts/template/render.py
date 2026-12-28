@@ -428,7 +428,8 @@ EVERY_MACHINE_SETTINGS = r'''
 
   # With matrix/system/matrix, running `matrix clean` locally permanently empties
   # your home Trash on the system disk. It also asks Docker, if running, to
-  # remove unused build cache and untagged images no container uses.
+  # remove unused build cache, unused untagged images and old Matrix images.
+  # It keeps current system and project images and any used by a container.
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 

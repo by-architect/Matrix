@@ -1,9 +1,11 @@
 """Real Matrix worker, tmux, file locking and tail, with no live hosts or Git writes."""
 import fcntl
+import hashlib
 import json
 import os
 from pathlib import Path
 import pty
+import re
 import runpy
 import select
 import shlex
@@ -28,8 +30,18 @@ RULES = """
 let
   rules = host: (import ./. {
     config.networking.hostName = host;
+    config.services.openshell.user = "laptop";
+    config.lib = if host == "nebuchadnezzar" then {
+      matrixImages = {
+        sandbox = "localhost/matrix-openshell-sandbox:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        shells = [ "localhost/matrix-shell-notes:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ];
+        t3code = [ "localhost/matrix-t3code:cccccccccccccccccccccccccccccccc" ];
+        projectConfig = "/home/laptop/Matrix/projects.json";
+      };
+    } else {};
     lib.mkMerge = builtins.head;
     lib.escapeShellArg = value: "'${value}'";
+    pkgs.python3 = "/run/current-system/sw";
     pkgs.writeShellScript = name: text: text;
   }).config.security.sudo.extraRules;
 in builtins.mapAttrs (host: _: rules host) (import ../../helpers/host-data.nix {})
@@ -101,11 +113,25 @@ case "$tool" in
   systemctl)
     [[ $* == "is-active --quiet docker.service" && ${DOCKER_RUNNING:-1} == 1 ]]
     ;;
+  runuser)
+    [[ $1 == -u && $2 == laptop && $3 == -- ]]
+    shift 3
+    exec "$@"
+    ;;
   docker)
     [[ $DOCKER_HOST == unix:///run/docker.sock && $BUILDX_BUILDER == default ]]
     [[ -z ${DOCKER_CONTEXT:-} && -z ${DOCKER_CONFIG:-} && -z ${BUILDKIT_HOST:-} ]]
     if [[ $1 == "${PRUNE_FAIL:-}" ]]; then exit 1; fi
-    echo "reclaimed $1 space"
+    case "$1 $2" in
+      "image ls") printf '%s' "${DOCKER_IMAGES:-}" ;;
+      "container ls") [[ $* == 'container ls --all --quiet' ]]; printf 'running\nstopped\n' ;;
+      "container inspect")
+        [[ $* == 'container inspect --format {{.Image}} running stopped' ]]
+        printf 'active\nstale-container\n' ;;
+      "image rm") [[ $3 == --no-prune && $# == 4 ]] ;;
+      "image prune"|"builder prune") echo "reclaimed $1 space" ;;
+      *) exit 93 ;;
+    esac
     ;;
   findmnt)
     [[ $* == "--json --list --nofsroot --output SOURCE,TARGET" ]]
@@ -288,6 +314,8 @@ class MatrixBuild(unittest.TestCase):
             command = self.rules[host][0]["commands"][0]["command"]
             script, _ = command.rsplit(" ", 1)
             script = script.replace("/run/current-system/sw/bin", str(bin_dir))
+            script = re.sub(r"/nix/store/[^ /]+-docker_images.py",
+                            str(ROOT / "modules/server/openshell/docker_images.py"), script)
             script = script.replace(f"/home/{user}/Matrix", str(home / "Matrix"))
             script = script.replace("/run/matrix-build", str(home / "run"))
             helper = home / "system-job"
@@ -297,15 +325,18 @@ class MatrixBuild(unittest.TestCase):
             "mjolnir": dict(system="nixos", ip="192.0.2.1", port=2222, user="sam"),
             "phone": dict(system="android", ip="192.0.2.2", port=22, user="sam", adbPort=5555),
         }))
-        for name in ("bash", "ln", "mkdir", "readlink", "rm", "sleep"):
-            (bin_dir / name).symlink_to(shutil.which(name))
+        # A copied file logger wrapper would find itself first on the test PATH.
+        tools = os.pathsep.join(folder for folder in os.get_exec_path()
+                                if not (Path(folder) / ".fct-shims").exists())
+        for name in ("bash", "ln", "mkdir", "python3", "readlink", "rm", "sleep"):
+            (bin_dir / name).symlink_to(shutil.which(name, path=tools))
         for name, script in [("matrix", PREAMBLE + self.matrix), ("stub", STUB),
                              ("worker", (MODULE / "build-worker.sh").read_text())]:
             path = bin_dir / name
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
         for name in ("ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env "
-                     "curl vulnix logger systemctl findmnt df").split():
+                     "curl vulnix logger systemctl runuser findmnt df").split():
             (bin_dir / name).symlink_to("stub")
         self.mounts()
         (self.root / "tmp").mkdir()
@@ -669,6 +700,45 @@ class MatrixBuild(unittest.TestCase):
         self.assertIn("Docker image cleanup failed", output)
         self.assertIn("reclaimed builder space", output)
         self.assertEqual(calls.read_text().count("nix-collect-garbage -d"), 4)
+
+    def test_clean_only_removes_obsolete_matrix_images(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        base = "localhost/matrix-t3code-project:" + "d" * 32
+        (self.local / "Matrix/projects.json").write_text(json.dumps(dict(image=base, packageBuilder="builder")))
+        state = self.local / ".local/state/matrix/project-shell"
+        state.mkdir(parents=True)
+        (state / "work.packages").write_text("-go\njdk\n")
+        key = json.dumps([base, "builder", ["-go", "jdk"]])
+        saved = hashlib.sha256(key.encode()).hexdigest()[:24]
+        images = [
+            "sandbox localhost/matrix-openshell-sandbox:" + "a" * 32,
+            "notes localhost/matrix-shell-notes:" + "b" * 32,
+            "server localhost/matrix-t3code:" + "c" * 32,
+            "base " + base,
+            "saved localhost/matrix-project-tools:" + saved,
+            "active localhost/matrix-t3code:" + "1" * 32,
+            "stale-container localhost/matrix-shell-notes:" + "2" * 32,
+            "alias localhost/matrix-openshell-sandbox:" + "3" * 32,
+            "alias my-backup:latest",
+            "manual localhost/matrix-t3code-project:keep",
+            "foreign other/matrix-t3code:" + "4" * 32,
+            "other localhost/matrix-other:" + "5" * 32,
+            "old localhost/matrix-t3code-project:" + "6" * 32,
+            "old-tools localhost/matrix-project-tools:" + "9" * 24,
+            "retired localhost/matrix-shell-planner:" + "7" * 32,
+        ]
+        output = self.call("clean", DOCKER_IMAGES="\n".join(images))
+        calls = (self.local / "calls").read_text().splitlines()
+        self.assertEqual([line for line in calls if line.startswith("docker image rm")],
+                         [f"docker image rm --no-prune {name}" for name in ("old", "old-tools", "retired")],
+                         output)
+
+    def test_clean_skips_matrix_images_if_project_settings_are_missing(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        output = self.call("clean", DOCKER_IMAGES="old localhost/matrix-t3code:" + "1" * 32)
+        self.assertIn("Matrix image cleanup failed", output)
+        self.assertNotIn("docker image rm", (self.local / "calls").read_text())
+        self.assertIn("reclaimed builder space", output)
 
     def test_clean_empties_home_trash_without_following_links_or_visiting_drives(self):
         trash = self.local / ".local/share/Trash"
