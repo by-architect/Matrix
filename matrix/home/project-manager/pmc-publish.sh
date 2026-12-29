@@ -975,7 +975,8 @@ test_app_id() {
   id="$base.test.v${coming//./_}"
   if [[ ${PMC_TEST_PER_VERSION:-0} == 1 ]] ||
     { [[ -s $index ]] && jq -e --arg id "$id" '.packages[$id] != null' "$index" >/dev/null; } ||
-    compgen -G "$PMC_FDROID_TEST_REPO/repo/$base.test.v*_*_*_*.apk" >/dev/null; then
+    compgen -G "$PMC_FDROID_TEST_REPO/repo/$base.test.v*_*_*_*.apk" >/dev/null ||
+    compgen -G "$PMC_FDROID_TEST_REPO/cache/withdrawn/$base.test.v*_*_*_*.apk" >/dev/null; then
     printf '%s\n' "$id"
   else
     printf '%s\n' "$base.test"
@@ -1006,8 +1007,8 @@ highest_test_code() {
     code="$(jq -r --arg id "$id" '[.packages[$id][]?.versionCode | tonumber] | max // 0' "$index")"
     if [[ $code =~ ^[0-9]{1,10}$ ]] && (( code > high )); then high="$code"; fi
   fi
-  for f in "$PMC_FDROID_TEST_REPO/repo/$id"_*.apk; do
-    [[ -f $f ]] || continue
+  for f in "$PMC_FDROID_TEST_REPO/repo/$id"_*.apk "$PMC_FDROID_TEST_REPO/cache/withdrawn/$id"_*.apk; do
+    [[ -f $f && ${f##*/} =~ ^${id//./\\.}_[1-9][0-9]*\.apk$ ]] || continue
     code="${f##*_}"
     code="${code%.apk}"
     if [[ $code =~ ^[0-9]{1,10}$ ]] && (( code > high )); then high="$code"; fi

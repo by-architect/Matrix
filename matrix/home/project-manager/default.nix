@@ -16,6 +16,7 @@
 #      its own (scripts/build-apk-release, run-apk-debug, …) does a step in
 #      place of pmc. By default missing values stop the command. --ask
 #      enables questions. pmc test sends the next signed test to testers.
+#      pmc repo manage lists both shared repositories from any folder.
 #      pmc publish and republish use a versioned file in builds/ and only
 #      the selected stores. `pmc publish --status` reads their progress.
 #      `pmc build -m` builds the branch on another of your machines
@@ -353,6 +354,7 @@ let
         items = [
           { action = "run [debug] [<device>]"; desc = "Build and start the debug version. Android uses the selected phone or emulator"; }
           { action = "test"; desc = "Choose the next test number, sign one ARM64 APK and upload to the test repository"; }
+          { action = "repo manage"; desc = "List apps and versions in test and myrepo from any folder. Use pmc repo edit or remove to change them"; }
           { action = "publish <destination>..."; desc = "Build and send a release to github, fdroid, myrepo, playstore or all"; }
           { action = "publish --status"; desc = "Show remote releases, test builds, F-Droid requests and pipelines, and Play review states"; }
           { action = "republish <destination>..."; desc = "Correct an existing release with a higher Android code and the same notes. Skip Play"; }
@@ -639,6 +641,31 @@ let
         }];
       }
       {
+        name = "repo";
+        description = "Manage the shared test and release repositories from any folder.";
+        usage = "pmc repo <manage|edit|remove> [test|myrepo] [app-id] ... [--ask]";
+        help = [
+          {
+            section = "Actions";
+            items = [
+              { action = "manage [test|myrepo] [app-id]"; desc = "Show uploaded apps and versions. Add --ask to pick a repository, app and action"; }
+              { action = "edit <repo> <app-id> <title|summary|description> <text>"; desc = "Change the store listing. Quote text with spaces. Use --lang for a translation (default en-US). Put -- before text starting with a dash"; }
+              { action = "edit <repo> <app-id> notes <version> <text>"; desc = "Change one build's notes without rebuilding its APK"; }
+              { action = "remove <repo> <app-id> <version>..."; desc = "Withdraw versions from test or myrepo by name, test-N or Android code. Use all for the whole app. Add --ask to confirm before uploading"; }
+            ];
+          }
+          {
+            section = "Notes";
+            items = [
+              { action = "repositories"; desc = "test and myrepo. Read public indexes first, or use local copies when offline"; }
+              { action = "changes"; desc = "Edits and removals sign and upload the index immediately. Test uploads refresh roadmap links. Use --ask to review first"; }
+              { action = "index URLs"; desc = "PMC_FDROID_TEST_REPO_URL and PMC_FDROID_REPO_URL override automatic discovery"; }
+              { action = "publisher"; desc = "Changes need synchronized repository files and scripts/publish-fdroid-manage.sh"; }
+            ];
+          }
+        ];
+      }
+      {
         name = "publish";
         description = "Build a signed Android release and send it only to the selected destinations.";
         usage = "pmc publish <github|fdroid|myrepo|playstore|all>... [--version X.Y.Z] [--ask]  |  pmc publish [destination] --status";
@@ -696,11 +723,11 @@ let
     # ssh, tar and tmux: pmc build -m (flock is util-linux's, which every
     # mkApp tool has). ps: the Gradle and Kotlin daemons started outside pmc.
     # Project shells supply authenticated gh and glab wrappers on PATH.
-    runtimeInputs = with pkgs; [ git curl gnused gawk gnugrep findutils openssh gnutar tmux procps ]
+    runtimeInputs = with pkgs; [ git curl diffutils gnused gawk gnugrep findutils openssh gnutar tmux procps ]
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.0.1"
+      PMC_VERSION="2.1.0"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"
@@ -776,7 +803,7 @@ in
       default = "${config.home.homeDirectory}/Opt/fdroid-repo";
       defaultText = lib.literalExpression "<home>/Opt/fdroid-repo";
       description = ''
-        Your F-Droid repository for `pmc publish myrepo`. It holds
+        Your release repository for `pmc publish myrepo` and `pmc repo manage myrepo`. It holds
         apps/<app>.conf and .yml, config.yml and repo/. `pmc publish myrepo` puts a release in it
         through the scripts/publish-apk-release of the project that names
         PMC_FDROID_REPO, which takes the folder from it. PMC_FDROID_REPO, set
@@ -789,7 +816,7 @@ in
       default = "${config.home.homeDirectory}/Opt/fdroid-test-repo";
       defaultText = lib.literalExpression "<home>/Opt/fdroid-test-repo";
       description = ''
-        The F-Droid repository for `pmc test`. This command
+        Your test repository for `pmc test` and `pmc repo manage test`. The test command
         puts a test build in it through the scripts/publish-apk-test
         of the project that names PMC_FDROID_TEST_REPO. PMC_FDROID_TEST_REPO,
         set before pmc runs, names another for one run.

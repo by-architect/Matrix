@@ -824,6 +824,25 @@ pm shell
 
 The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. Use `pmc build debug` to build or `pmc run debug` to build, install and start the app. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
 
+**Manage Android repositories from any folder**
+
+`pmc repo manage` lists the apps, version names and Android codes published in `test` and `myrepo`. It checks the public indexes first and labels local copies when offline. Add `--ask` for a menu that confirms each change. Without `--ask`, browsing is read-only and complete edit and removal commands take effect immediately.
+
+```sh
+pmc repo manage
+pmc repo manage test org.example.app.test
+pmc repo manage --ask
+pmc repo edit myrepo org.example.app title "Example Reader"
+pmc repo edit test org.example.app.test notes test-4 "Fixed login" --lang en-US
+pmc repo remove test org.example.app.test test-4
+pmc repo remove myrepo org.example.app 61 62
+pmc repo remove test org.example.app.test all
+```
+
+Copy the app ID from the list. Select a build by version name, `test-N` or Android code. When several builds have the same name, use their codes. Use `all` alone to withdraw the whole app. A missing version stops the command.
+
+Edits can change the `title`, `summary`, `description` or one build's `notes`. They default to `en-US` and persist across uploads. Changes need the machine with the synchronized repository, its signing key and `scripts/publish-fdroid-manage.sh`. The publisher checks the public index again, signs the updated index and uploads it. It keeps withdrawn APKs locally in `cache/withdrawn/` and refreshes test links on the GitHub roadmap.
+
 **Android builds and releases**
 
 Run these commands in the app's branch folder. Missing information stops the command and names the settings to supply. Add `--ask` to answer questions in a terminal. Use `pmc build test` or `pmc build release` when you only need a local file.

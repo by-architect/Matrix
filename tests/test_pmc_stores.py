@@ -27,6 +27,140 @@ VERSION = "2.0.0"
 COMMIT = "1" * 40
 
 
+class RepositoryTest(PmcCase):
+    """Manage both stores outside a checkout without building or uploading."""
+
+    def setUp(self):
+        super().setUp()
+        self.branch = self.home
+        self.test_app = APP + ".test"
+        self.main = self.home / "releases"
+        self.env.update(PMC_FDROID_TEST_REPO_URL="https://example.invalid/test",
+                        PMC_FDROID_REPO_URL="https://example.invalid/release")
+        for root, app, versions in [
+            (self.repo, self.test_app, [(4, "2.0.0-test.4"), (5, "2.0.0-test.5")]),
+            (self.main, APP, [(61, "1.3.2"), (62, "1.3.2"), (63, "1.3.2"), (64, "2.0.0")]),
+        ]:
+            (root / "repo").mkdir(parents=True)
+            (root / "repo/index-v1.json").write_text('{"packages":{}}')
+            listing = dict(packageName=app, localized={
+                "en-US": dict(name="Example", summary="Small app", description="Full description",
+                              whatsNew="Fixed login"),
+                "tr-TR": dict(name="Örnek", summary="Yeni sürüm")})
+            files = [dict(versionCode=n, versionName=v, apkName=f"{app}_{n}.apk") for n, v in versions]
+            (root / "public.json").write_text(json.dumps(dict(apps=[listing], packages={app: files})))
+        self.tool("curl", r"""
+[[ -z $OFFLINE ]] || exit 22
+case "$*" in
+    *example.invalid/test/index-v1.json*) cp "$PMC_FDROID_TEST_REPO/public.json" "${!#}" ;;
+    *example.invalid/release/index-v1.json*) cp "$PMC_FDROID_REPO/public.json" "${!#}" ;;
+    *) exit 99 ;;
+esac
+""")
+        folder = self.project.parent / "Store/scripts"
+        folder.mkdir(parents=True)
+        self.manager = folder / "publish-fdroid-manage.sh"
+        self.manager.write_text(SCRIPT + r"""
+# PMC_REPO_MANAGE=1
+[[ $# == 0 && $PMC_ASK == 0 && $PMC_ANSWER_SURE == y && $PMC_ANSWER_UPLOAD == y ]]
+[[ $PMC_ANSWER_CHECK == n && -z $PMC_ANSWER_FILES && -z $PMC_BUILD_PUBLISH ]]
+root=$PMC_FDROID_REPO
+if [[ $PMC_ANSWER_REPO == test ]]; then root=$PMC_FDROID_TEST_REPO; fi
+cmp -s "$root/public.json" "$PMC_REPO_SNAPSHOT"
+echo "$PMC_ANSWER_REPO $PMC_ANSWER_ACTION $PMC_ANSWER_PICK" >> "$LOG"
+if [[ $PMC_ANSWER_ACTION == edit ]]; then
+    echo "$PMC_ANSWER_FIELD $PMC_ANSWER_LOCALE $PMC_ANSWER_TEXT" >> "$LOG"
+fi
+""")
+
+    def test_global_listing_prefers_public_data_and_has_local_fallback(self):
+        self.assertIn("remove <repo>", self.pmc("repo", "-h").stdout)
+        result = self.pmc("repo", "manage", PMC_ANSWER_ACTION="remove", PMC_ANSWER_SURE="y")
+        for value in ("test (published)", "myrepo (published)", self.test_app, "2.0.0-test.4", "code 63"):
+            self.assertIn(value, result.stdout)
+        self.assertNotIn("Full description", result.stdout)
+        app = self.pmc("repo", "manage", "myrepo", APP).stdout
+        self.assertIn("Full description", app)
+        self.assertIn("Fixed login", app)
+        self.assertNotIn(self.test_app, app)
+        self.assertIn("Örnek", self.pmc("repo", "manage", "myrepo", "--lang=tr-TR").stdout)
+        offline = self.pmc("repo", "manage", "test", OFFLINE="1")
+        self.assertIn("local copy", offline.stdout)
+        self.assertIn("No apps", offline.stdout)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_remove_targets_only_explicit_versions_or_all(self):
+        self.pmc("repo", "remove", "test", self.test_app, "test-4", "4", PMC_ANSWER_FILES="unrelated.apk")
+        self.pmc("repo", "remove", "myrepo", APP, "62", "61")
+        self.pmc("repo", "remove", "main", APP, "2.0.0")
+        self.pmc("repo", "remove", "test", self.test_app, "all")
+        self.assertEqual(self.log.read_text().splitlines(), [
+            f"test versions {self.test_app}_4.apk",
+            f"main versions {APP}_62.apk {APP}_61.apk",
+            f"main versions {APP}_64.apk",
+            f"test versions {self.test_app}_5.apk {self.test_app}_4.apk"])
+
+    def test_incomplete_ambiguous_or_unknown_targets_do_nothing(self):
+        self.pmc("test", "--manage", success=False)
+        for args in [("remove",), ("remove", "test"), ("remove", "test", self.test_app),
+                     ("remove", "test", self.test_app, "all", "5"),
+                     ("remove", "test", self.test_app, "5", "9"),
+                     ("remove", "myrepo", APP, "1.3.2"), ("remove", "myrepo", APP, "../6"),
+                     ("remove", "test", APP, "all"), ("remove", "other", APP, "all"),
+                     ("edit", "myrepo", APP, "notes", "61"), ("edit", "myrepo", APP, "title", " "),
+                     ("edit", "myrepo", APP, "notes", "1.3.2", "Ambiguous"),
+                     ("edit", "myrepo", APP, "title", "Text", "--lang=../en")]:
+            with self.subTest(args=args):
+                result = self.pmc("repo", *args, success=False)
+                self.assertNotIn("No terminal", result.stderr)
+                if "1.3.2" in args:
+                    self.assertIn("Android code", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_invalid_public_file_and_repeated_test_number_stop_before_changes(self):
+        public = self.repo / "public.json"
+        index = json.loads(public.read_text())
+        versions = index["packages"][self.test_app]
+        versions[0]["apkName"] = "../other.apk"
+        public.write_text(json.dumps(index))
+        self.pmc("repo", "remove", "test", self.test_app, "all", success=False)
+        versions[0]["apkName"] = self.test_app + "_4.apk"
+        versions[1]["versionName"] = "2.1.0-test.4"
+        public.write_text(json.dumps(index))
+        self.pmc("repo", "remove", "test", self.test_app, "test-4", success=False)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_edit_passes_one_listing_or_one_build_and_its_language(self):
+        self.pmc("repo", "edit", "myrepo", APP, "title", "Example Pro")
+        self.pmc("repo", "edit", "test", self.test_app, "notes", "test-4", "Yeni sürüm", "--lang", "tr-TR")
+        self.pmc("repo", "edit", "myrepo", APP, "notes", "61", "--", "- Fixed login\n- Added tabs")
+        self.assertEqual(self.log.read_text().splitlines(), [
+            f"main edit {APP}", "title en-US Example Pro",
+            f"test edit {self.test_app}_4.apk", "notes tr-TR Yeni sürüm",
+            f"main edit {APP}_61.apk", "notes en-US - Fixed login", "- Added tabs"])
+
+    def test_ask_menu_waits_for_confirmation(self):
+        command = ["pmc", "repo", "manage", "--ask"]
+        settings = dict(cwd=self.home, env=self.env, capture_output=True, text=True,
+                        start_new_session=True, timeout=10)
+        piped = subprocess.run(command, input="1\n3\n1\ny\n", **settings)
+        self.assertNotEqual(piped.returncode, 0)
+        self.assertIn("No terminal", piped.stderr)
+        for confirmation in (b"\n", b"y\n"):
+            master, terminal = os.openpty()
+            try:
+                # test, remove, only app (automatically selected), newest version
+                os.write(master, b"1\n3\n1\n" + confirmation)
+                result = subprocess.run(command, stdin=terminal, **settings)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                if confirmation == b"\n":
+                    self.assertEqual(self.log.read_text(), "")
+            finally:
+                os.close(master)
+                os.close(terminal)
+        self.assertEqual(self.log.read_text(), f"test versions {self.test_app}_5.apk\n")
+
+
 class PublishTest(PmcCase):
     def setUp(self):
         super().setUp()
@@ -747,6 +881,14 @@ echo "$SET_NAME $SET_CODE" > "$PMC_OUTPUT/sample-test.apk"
 APP_ID=org.example.app.test
 echo "sent $PMC_ANSWER_TEST_ID $PMC_ANSWER_VERSION" >> "$LOG"
 """)
+
+    def test_withdrawn_test_number_is_never_reused(self):
+        self.setup_test_signer()
+        withdrawn = self.repo / "cache/withdrawn"
+        withdrawn.mkdir(parents=True)
+        (withdrawn / f"{APP}.test_1002000007.apk").touch()
+        self.pmc("test")
+        self.assertIn("build 2.0.0-test.8", self.log.read_text())
 
     def test_original_test_signer_can_have_a_debug_name(self):
         self.setup_test_signer(CERT.upper())

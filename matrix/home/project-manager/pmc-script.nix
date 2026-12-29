@@ -5108,6 +5108,7 @@
   }
 
   ${builtins.readFile ./pmc-publish.sh}
+  ${builtins.readFile ./pmc-repo.sh}
 
   # ---------------------------------------------------------------- dispatch
 
@@ -5164,10 +5165,13 @@
   esac
 
   ARGS=()
+  REPO_LANG=""
   while (( $# > 0 )); do
     case "$1" in
       --ask)         ASK=1; shift ;;
       --status)      STATUS_ONLY=1; shift ;;
+      --lang)        [[ -n ''${2:-} ]] || die "--lang needs a language such as en-US"; REPO_LANG="$2"; shift 2 ;;
+      --lang=*)      REPO_LANG="''${1#*=}"; [[ -n $REPO_LANG ]] || die "--lang needs a language such as en-US"; shift ;;
       --version)     [[ -n ''${2:-} ]] || die "--version needs x.y.z"; REQUESTED_VERSION="$2"; shift 2 ;;
       --version=*)   REQUESTED_VERSION="''${1#*=}"; [[ -n $REQUESTED_VERSION ]] || die "--version needs x.y.z"; shift ;;
       -o | --output) [[ -n ''${2:-} ]] || die "--output needs a folder"; OUTPUT="$(full_path "$2")"; shift 2 ;;
@@ -5204,7 +5208,9 @@
   # pmc [<kind>] <action> [<variant>]: a kind named first is one pmc knows
   # (apk, cmake, rust, …) or one of the project's scripts' (xpi, web, …);
   # named alone, what to do with it is asked.
-  mapfile -t OWN_KINDS < <(script_kinds)
+  # Repository management is global, including in a project with a repo script.
+  OWN_KINDS=()
+  if [[ $1 != repo ]]; then mapfile -t OWN_KINDS < <(script_kinds); fi
   # A publish-fdroid-* script must not hide the manual fdroid command.
   if [[ -n $(kind_name "$1") ]] || { in_list "$1" "''${OWN_KINDS[@]}" &&
       { [[ $1 != fdroid ]] || in_list "''${2:-}" build run publish; }; }; then
@@ -5220,6 +5226,7 @@
 
   command="$1"
   shift
+  if [[ -n $REPO_LANG && $command != repo ]]; then die "--lang is for pmc repo manage or edit."; fi
   # Debug and release are build shortcuts: `pmc release` is
   # `pmc build release`.
   case "$command" in
@@ -5233,7 +5240,7 @@
   # before them (`pmc -k key fdroid`); those options are pmc's and do not
   # apply to them.
   case "$command" in
-    run | build | build-publish | sign | test | publish | republish | forget | scripts) : ;;
+    run | build | build-publish | sign | test | publish | republish | forget | scripts | repo) : ;;
     fdroid) cmd_fdroid "$@" ;;
     limited) die "pmc limited takes its options after it: pmc limited --memory 12G <command>" ;;
     version) printf 'pmc %s\n' "$PMC_VERSION"; exit 0 ;;
@@ -5274,7 +5281,7 @@
   # run_script checks the full name after interactive or prefix selection.
   if [[ -n $MACHINE ]]; then
     memory_scope
-  elif [[ $command != forget && $command != scripts && $STATUS_ONLY == 0 ]]; then
+  elif [[ $command != forget && $command != scripts && $command != repo && $STATUS_ONLY == 0 ]]; then
     memory_scope "$command"
   fi
 
@@ -5284,6 +5291,7 @@
     build-publish) cmd_build_publish "$@" ;;
     sign) cmd_sign "$@" ;;
     test) cmd_test "$@" ;;
+    repo) cmd_repo "$@" ;;
     publish) publish_release "$@" ;;
     republish) REPUBLISH=1; publish_release "$@" ;;
     forget) cmd_forget ;;
