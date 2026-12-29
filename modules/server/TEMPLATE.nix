@@ -33,6 +33,8 @@
 #
 # Both `matrix shell notes codex` and `pm shell codex` paste images with
 # Ctrl+V in tmux. Use Alt+V after starting Codex inside the shell.
+# Both use the desktop Codex shortcuts. Press Esc then Vj"+y to copy
+# two prompt lines, or Ctrl+G to edit the prompt in Neovim.
 # For remote tmux, map the desktop's SSH name to its incoming address.
 # The server needs SSH access back to the desktop user running Wayland.
 #   services.openshell.sshClipboardClients.laptop = "192.0.2.10";
@@ -473,7 +475,7 @@ in
 # services.openshell.allowDriverConfig = false;           # Let a sandbox mount a Docker volume (sandbox create --driver-config-json)
 # services.openshell.claudePackage = pkgs-unstable.claude-code;  # Claude Code in the sandbox image
 # services.openshell.codexModel = <the newest model codexPackage knows>;  # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
-# services.openshell.codexPackage = <OpenAI's Codex build (modules/home-manager/apps/codex/package.nix)>;  # Codex in the sandbox image
+# services.openshell.codexPackage = <the shared Codex build (modules/home-manager/apps/codex/package.nix)>;  # Codex in the sandbox image
 # services.openshell.dataPath = "/var/lib/openshell";     # Folder where the gateway keeps its state, readable by root only.…
 # services.openshell.dnsName = …;                         # This machine's MagicDNS name, which the gateway's certificate names
 # services.openshell.port = 8016;                         # Port the gateway answers on; openshell connects here

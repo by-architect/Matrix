@@ -224,6 +224,7 @@ let
   '' + networkPolicy);
 
   # Codex's settings in the image: CLIProxyAPI on the host, the provider's key (codex-config.nix).
+  tools = import ./tool-config.nix { inherit pkgs lib; home = { }; };
   codexConfig = import ./codex-config.nix {
     inherit pkgs;
     port = cfg.proxyPort;
@@ -271,6 +272,7 @@ let
         "HOME=/sandbox"
         "USER=sandbox"
         "PATH=/bin:/usr/bin"
+        "VISUAL=${tools.codexEditor}"
         "LANG=C.UTF-8"
         "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
         # Claude Code sends nothing but its own requests: no telemetry, error
@@ -546,14 +548,13 @@ in
 
     codexPackage = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ../../home-manager/apps/codex/package.nix { };
-      defaultText = lib.literalExpression "OpenAI's Codex build (modules/home-manager/apps/codex/package.nix)";
+      default = pkgs-unstable.callPackage ../../home-manager/apps/codex/package.nix { };
+      defaultText = lib.literalExpression "the shared Codex build (modules/home-manager/apps/codex/package.nix)";
       description = ''
         Codex in the sandbox image.
 
         The only program the provider "codex" hands CLIProxyAPI's key to.
-        The same build as the home app's, newer than nixpkgs' (it knows
-        CLIProxyAPI's newest GPT model).
+        The same build as the home app, including visual prompt editing.
       '';
     };
 

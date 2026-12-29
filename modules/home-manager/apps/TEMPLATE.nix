@@ -6,6 +6,12 @@
 #   3. Import it in the hosts that want it, in the main user's home-manager:
 #        home-manager.users.${user}.imports = [ ../../modules/home-manager/apps/<app> ];
 #
+# For Codex, pass pkgs-unstable through Home Manager's extraSpecialArgs.
+#   imports = [ ../../modules/home-manager/apps/codex ../../modules/home-manager/apps/nvim ];
+#   programs.codex.cliproxyapi.url = "http://localhost:8017/v1";
+# Ctrl+G opens Neovim. On the desktop and in OpenShell, press Esc then
+# Vj"+y to copy two prompt lines. Alt+Enter focuses a pending question.
+#
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing user app.
 #

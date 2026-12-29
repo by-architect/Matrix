@@ -298,7 +298,7 @@ let
       # The owner sends the effective project environment to both create
       # and exec. A removed default must not leak back in through image ENV.
       Env = imageEnv ++ [ "PATH=/bin:/usr/bin" ]
-        ++ lib.optionals (!project) ([ "LANG=C.UTF-8" ] ++ agentEnv);
+        ++ lib.optionals (!project) ([ "LANG=C.UTF-8" "VISUAL=${tools.codexEditor}" ] ++ agentEnv);
     };
   };
   image = pkgs.dockerTools.streamLayeredImage (imageArgs false);

@@ -183,7 +183,10 @@ let
       editor = lib.findFirst has null [ "nvim" "vim" "nano" ];
       defaults = baseEnv
         // lib.optionalAttrs (editor != null) { EDITOR = editor; VISUAL = editor; }
-        // lib.optionalAttrs (selected shell "codex") { CODEX_HOME = codexHome; }
+        // lib.optionalAttrs (selected shell "codex") {
+          CODEX_HOME = codexHome;
+          VISUAL = if has "nvim" then "nvim" else toString tools.codexEditor;
+        }
         // lib.optionalAttrs (has "git") { GIT_CONFIG_SYSTEM = "/etc/gitconfig"; }
         // lib.optionalAttrs (selected shell "gh") { GH_NO_UPDATE_NOTIFIER = "1"; }
         // lib.optionalAttrs (selected shell "glab") {

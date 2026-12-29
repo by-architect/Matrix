@@ -251,8 +251,12 @@ alternate_screen = "always"
 vim_mode_default = true
 notifications = true
 other = "local-only"
+[tui.keymap.global]
+copy = ["ctrl-shift-c"]
 [tui.keymap.chat]
 increase_reasoning_effort = ["shift-up"]
+[tui.keymap.vim_normal]
+redo = ["ctrl-r"]
 """)
         helper = self.home / "merge.pyz"
         helper.write_bytes(b"test helper")
@@ -269,7 +273,9 @@ increase_reasoning_effort = ["shift-up"]
             "model": "test-model", "model_reasoning_effort": "max",
             "project_doc_fallback_filenames": ["CLAUDE.md"],
             "tui": {"vim_mode_default": True, "alternate_screen": "always", "notifications": True,
-                    "keymap": {"chat": {"increase_reasoning_effort": ["shift-up"]}}},
+                    "keymap": {"global": {"copy": ["ctrl-shift-c"]},
+                               "chat": {"increase_reasoning_effort": ["shift-up"]},
+                               "vim_normal": {"redo": ["ctrl-r"]}}},
         })
 
     def test_missing_or_invalid_host_preferences_keep_local_settings(self):
@@ -282,11 +288,16 @@ increase_reasoning_effort = ["shift-up"]
     def test_project_editors_are_limited_to_installed_commands(self):
         (self.home / ".claude").mkdir()
         (self.home / ".claude/settings.json").write_text(json.dumps({
-            "env": {"EDITOR": "vim", "VISUAL": "host-only", "OTHER": "not-for-sandbox"}}))
+            "env": {"EDITOR": "vim", "VISUAL": "vim", "OTHER": "not-for-sandbox"}}))
         s = shell.Session(self.gateway, "Sample")
         s.name = "sample"
         self.assertIn("EDITOR=vim", s.execute)
         self.assertIn("VISUAL=nvim", s.execute)
+        s.selection = ["-neovim"]
+        self.assertIn("VISUAL=vim", s.execute)
+        s.selection = []
+        s.access.settings["env"]["VISUAL"] = "nano"
+        self.assertIn("VISUAL=nano", s.execute)
         with patch.object(s, "probe", return_value=None), patch.object(shell, "output", return_value=""):
             s.prepare_codex()
         self.assertIn("EDITOR=nvim", s.execute)

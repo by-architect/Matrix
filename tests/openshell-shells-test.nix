@@ -1,13 +1,29 @@
 # Evaluate the actual NixOS modules without a host vault, Docker or a running gateway.
-{ nixpkgs ? <nixpkgs> }:
+{ nixpkgs ? <nixpkgs>, nixpkgs-unstable ? null }:
 let
   pkgs = import nixpkgs { };
+  # Offline shells may only have the stable input. Supply both pins to
+  # check the version and package used by the actual hosts.
+  unstable = if nixpkgs-unstable == null then pkgs else import nixpkgs-unstable { };
+  codex = unstable.callPackage ../modules/home-manager/apps/codex/package.nix { };
+  shared = builtins.fromTOML (builtins.readFile ../modules/home-manager/apps/codex/claude-defaults.toml);
   inherit (pkgs) lib;
+  desktop = import ../modules/home-manager/apps/codex {
+    inherit lib;
+    pkgs = pkgs // { writeShellScriptBin = _: text: text; };
+    pkgs-unstable = unstable;
+    config = {
+      home.homeDirectory = "/home/owner";
+      programs.codex.cliproxyapi.apiKey = "";
+      lib.dag.entryAfter = _: script: script;
+    };
+  };
+  launcher = lib.splitString "\n" (builtins.head desktop.config.home.packages);
   desktops = { laptop = "192.0.2.10"; };
   baseEnv = { HOME = "/sandbox"; SHELL = "/bin/bash"; XDG_CONFIG_HOME = "/sandbox/.config"; };
   base = import (nixpkgs + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
-    specialArgs.pkgs-unstable = pkgs;
+    specialArgs.pkgs-unstable = unstable;
     modules = [
       ../modules/server/openshell
       {
@@ -75,7 +91,8 @@ let
                 && lib.hasInfix "sandbox/.codex/AGENTS.md" args.extraCommands
                 && !(lib.hasInfix "sandbox/.claude/CLAUDE.md" args.extraCommands)
                 && lib.elem "CODEX_HOME=/sandbox/.codex" args.config.Env
-                && lib.elem (final.callPackage ../modules/home-manager/apps/codex/package.nix { }) args.contents
+                && lib.elem codex args.contents
+                && lib.any (v: lib.hasPrefix "VISUAL=" v && lib.hasSuffix "-codex-nvim" v) args.config.Env
                 && lib.all (name: lib.hasInfix "etc/openshell/${name}" args.extraCommands) [ "gh" "glab" ]
                 && lib.elem final.dockerTools.caCertificates args.contents
                 && !(lib.hasInfix "sandbox/.config/nvim" args.extraCommands)
@@ -146,6 +163,7 @@ let
   };
   withTools = configure (laptop.services.openshell.shells ++ [
     { name = "editors"; packages = [ pkgs.vim pkgs.neovim ]; environment.EDITOR = "vim"; }
+    { name = "draft"; packages = [ pkgs.codex pkgs.neovim ]; }
     { name = "github"; packages = [ pkgs.gh ]; providers = [ "matrix-github" "example" ]; }
     { name = "both"; packages = [ pkgs.codex (pkgs.runCommand "claude-code-1" { } "mkdir $out") ];
       skills = [ ../matrix/skills/matrix ]; }
@@ -344,6 +362,14 @@ assert lib.hasInfix "matrix-shell-planner:" plannerService.preStart;
 assert rejected "'bad-skill'";
 assert rejected "'skill-overlap'";
 assert (codexConfig false).sandbox_workspace_write.writable_roots == skillPaths;
+assert lib.all (project: (codexConfig project).tui == shared.tui) [ true false ];
+assert lib.hasInfix "claude-defaults.toml" desktop.config.home.activation.codexSettings;
+assert lib.elem "export VISUAL=${lib.getExe pkgs.neovim}" launcher;
+assert lib.elem ''exec ${lib.getExe codex} "$@"'' launcher;
+assert shared.tui.vim_mode_default;
+assert builtins.head shared.tui.keymap.chat.edit_queued_message == "alt-enter";
+assert shared.tui.keymap.vim_normal.redo == [ "ctrl-r" ];
+assert tools.draft.environment.VISUAL == "nvim";
 assert !((codexConfig false) ? model_reasoning_effort);
 assert (codexConfig true).model_reasoning_effort == "max";
 assert (codexConfig false).model_providers.cliproxyapi.model_catalog_url == "http://host.openshell.internal:8017/v1/models";
@@ -364,9 +390,11 @@ assert manager.providers == [ "matrix-github" "matrix-gitlab" "codex" ] && !mana
 assert map lib.getName manager.packages == [ "git" "gh" "glab" "codex" "matrix-shell-client" ];
 assert lib.hasInfix "matrix tasks list" manager.agentInstructions && tools.empty.agentInstructions == "";
 assert lib.elem withTools.services.openshell.codexPackage manager.packages;
-assert lib.versionAtLeast withTools.services.openshell.codexPackage.version "0.179.0";
+assert withTools.services.openshell.codexPackage == codex && codex.tests ? vim;
+assert nixpkgs-unstable == null || lib.versionAtLeast codex.version "0.180.0";
 assert manager.environment == baseEnv // {
   CODEX_HOME = "/sandbox/.codex";
+  VISUAL = toString (import ../modules/server/openshell/tool-config.nix { inherit pkgs lib; home = {}; }).codexEditor;
   GH_NO_UPDATE_NOTIFIER = "1";
   GITLAB_HOST = "gitlab.com";
   GIT_CONFIG_SYSTEM = "/etc/gitconfig";
@@ -412,6 +440,7 @@ assert toolUnits.matrix-openshell-shell-project-manager.serviceConfig.Restart ==
 assert lib.hasInfix "Reader" git && lib.hasInfix "main" git && !(lib.hasInfix "private" git);
 assert lib.all (file: lib.hasInfix "relativenumber" file && lib.hasInfix "<C-d>zz" file)
   [ files.nvimConfig files.vimConfig ];
+assert lib.all (part: lib.hasInfix part files.nvimConfig) [ "darcula-solid" "osc52" "auto-pairs.lua" ];
 assert !(lib.hasInfix "delta" git) && lib.hasInfix "delta" (files.gitConfig true);
 assert lib.hasInfix "mail_root=/sandbox/Mail" mail && lib.hasInfix "synchronize_flags=false" mail;
 assert lib.hasInfix "path=/sandbox/.local/" mail && lib.hasInfix "notmuch new --quiet" files.notmuchLauncher;

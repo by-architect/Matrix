@@ -367,6 +367,7 @@ After fixing a startup failure, run `sudo systemctl reset-failed docker-matrix-s
 | --- | --- |
 | Paste a screenshot in `matrix shells project-manager codex` or `pm shell codex` | **Ctrl+V** |
 | Paste after starting Codex inside `matrix shell project-manager` or `pm shell` | **Alt+V** |
+| Copy selected text from the Codex prompt to the desktop clipboard | Type `"+y` in Visual mode |
 | Copy the latest Codex reply | **Alt+Y** or `/copy` |
 | Copy selected text in Ghostty | Hold **Shift** while selecting, then press **Ctrl+Shift+C** |
 | Paste text in Ghostty, including over SSH | **Ctrl+Shift+V** |
@@ -376,6 +377,14 @@ On a local Wayland desktop, the image shortcuts also paste text and copied files
 Over SSH, image paste supports PNG, JPEG and WebP. Connect from nebuchadnezzar to mjolnir and attach to tmux. Only one client can be attached to the pane when you paste. The host checks the attached client each time and uses SSH back to that desktop to read just the image. The sandbox never gets access to the desktop clipboard.
 
 To configure another server, set `services.openshell.sshClipboardClients.laptop = "192.0.2.10";` with the desktop's SSH name and address. The old `services.t3code.sshClipboardClients` setting still works. The desktop needs `wl-paste` and a user systemd session with `WAYLAND_DISPLAY`.
+
+#### Editing a Codex prompt
+
+Desktop Codex, OpenShell and T3 use the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml) and [Codex build](modules/home-manager/apps/codex/package.nix). Press **Alt+Enter** to focus the next question or edit the last queued message when no questions remain. **Enter** submits your answer.
+
+Press **Esc** for Normal mode. Use `v` to select characters or **Shift+V** to select whole lines. For example, `Vj"+y` copies the current line and the next one to the desktop clipboard. Plain `y` keeps the selection in Codex for `p`. Use `d` to delete, `c` to change or **Esc** to cancel. In Normal mode, `u` undoes an edit and **Ctrl+R** redoes it. In Insert mode, **Ctrl+R** searches prompt history.
+
+**Ctrl+G** opens the prompt in Neovim. Save and close with `:wq` to return to Codex. The desktop uses your normal configuration. Shells use the same editing options, navigation keys, Darcula theme and automatic bracket pairs without downloading plugins at startup.
 
 #### Editing shared skills
 
@@ -391,7 +400,7 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 
 | Package | What the shell gets |
 | --- | --- |
-| `pkgs.neovim`, `pkgs.vim` | Portable editing options and shortcuts without plugin downloads. The first available editor among `nvim`, `vim` and `nano` sets `EDITOR` and `VISUAL`. |
+| `pkgs.neovim`, `pkgs.vim` | The first available editor among `nvim`, `vim` and `nano` sets `EDITOR` and `VISUAL`. Shells with Codex default `VISUAL` to Neovim even when it is missing from the command path. |
 | `pkgs.tmux` | The host's shared terminal settings and keys when configured. |
 | `pkgs.git` | Git identity, default branch and submodule preferences, plus the delta pager if installed. Host signing keys and credential helpers stay outside. |
 | `pkgs.gh`, `pkgs.glab` | Each tool gets the permissions of its account token, including writes, even with `network = false`. GitLab also gets the host selection and display preferences. |
