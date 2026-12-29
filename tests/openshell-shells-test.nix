@@ -5,7 +5,8 @@ let
   # Offline shells may only have the stable input. Supply both pins to
   # check the version and package used by the actual hosts.
   unstable = if nixpkgs-unstable == null then pkgs else import nixpkgs-unstable { };
-  codex = unstable.callPackage ../modules/home-manager/apps/codex/package.nix { };
+  # Both launch paths must use the stock package so Nix can fetch it from the cache.
+  codex = unstable.codex;
   shared = builtins.fromTOML (builtins.readFile ../modules/home-manager/apps/codex/claude-defaults.toml);
   inherit (pkgs) lib;
   desktop = import ../modules/home-manager/apps/codex {
@@ -381,8 +382,12 @@ assert lib.all (project: (codexConfig project).tui == shared.tui) [ true false ]
 assert lib.hasInfix "claude-defaults.toml" desktop.config.home.activation.codexSettings;
 assert lib.elem "export VISUAL=${lib.getExe pkgs.neovim}" launcher;
 assert lib.elem ''exec ${lib.getExe codex} "$@"'' launcher;
+assert desktop.options.programs.codex.cliproxyapi.model.default == withTools.services.openshell.codexModel;
 assert shared.tui.vim_mode_default;
-assert builtins.head shared.tui.keymap.chat.edit_queued_message == "alt-enter";
+assert shared.tui.keymap.chat.edit_queued_message == [ "alt-enter" "alt-up" ];
+assert lib.elem "ctrl-g" shared.tui.keymap.global.open_external_editor;
+assert shared.tui.keymap.composer.history_search_previous == [ "ctrl-r" ];
+assert shared.tui.keymap.vim_normal.undo == [ "u" ];
 assert shared.tui.keymap.vim_normal.redo == [ "ctrl-r" ];
 assert tools.draft.environment.VISUAL == "nvim";
 assert !((codexConfig false) ? model_reasoning_effort);
@@ -405,7 +410,7 @@ assert manager.providers == [ "matrix-github" "matrix-gitlab" "codex" ] && !mana
 assert map lib.getName manager.packages == [ "git" "gh" "glab" "codex" "matrix-shell-client" ];
 assert lib.hasInfix "matrix tasks list" manager.agentInstructions && tools.empty.agentInstructions == "";
 assert lib.elem withTools.services.openshell.codexPackage manager.packages;
-assert withTools.services.openshell.codexPackage == codex && codex.tests ? vim;
+assert withTools.services.openshell.codexPackage == codex;
 assert nixpkgs-unstable == null || lib.versionAtLeast codex.version "0.180.0";
 assert manager.environment == baseEnv // {
   CODEX_HOME = "/sandbox/.codex";

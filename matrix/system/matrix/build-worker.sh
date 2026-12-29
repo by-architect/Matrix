@@ -45,7 +45,10 @@ finish() {
     logs=("${logs[@]:1}")
   done
   printf '\nmatrix %s %s finished (exit %s)\n' "$action" "$host" "$rc"
-  printf '%s\n' "$rc" > "$log.status"
+  # The monitor notices a finished security check by this file, even if
+  # the job took less than one poll. Publish only a complete result.
+  printf '%s\n' "$rc" > "$log.status.tmp"
+  mv -f -- "$log.status.tmp" "$log.status"
 }
 trap finish EXIT
 trap 'exit 129' HUP
@@ -240,13 +243,16 @@ elif [[ $action == security-update ]]; then
   }
   current="$(pins "$MATRIX_RUNNING_LOCK")"
   candidate="$(pins flake.lock)"
+  previous="${log%/*}/security-last-trial"
   if [[ $candidate == "$current" ]]; then
+    pmc limited "$MATRIX_SECURITY_CHECK" latest "$trial"
+    # If a previously rejected candidate comes back, check its fixes again.
+    rm -f -- "$previous"
     echo "Already running the latest Nixpkgs revisions. Waiting for fixes."
     exit 0
   fi
   # Do not rebuild the same unsuccessful candidate every hour. A change
   # to the system, checkout, pins or findings warrants another look.
-  previous="${log%/*}/security-last-trial"
   key="$( { printf '%s\n' "$base" "$candidate"; cat "$trial/findings.json"; } | sha256sum)"
   if [[ -f $previous && $(cat "$previous") == "$key" ]]; then
     echo "This candidate failed the security check. Waiting for changes."

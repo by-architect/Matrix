@@ -626,6 +626,15 @@ class MatrixBuild(unittest.TestCase):
         self.assertIn("Waiting for changes", self.call("security-update", VERIFY_RC="2"))
         self.assertTrue(systems()[running]["problems"][0]["held"], "the hourly check keeps the mark")
 
+        # If the proposed revisions disappear, the earlier fix is no longer available.
+        rejected = candidate.read_bytes()
+        candidate.write_bytes((self.local / "running.lock").read_bytes())
+        self.assertIn("Already running", self.call("security-update"))
+        self.assertFalse(systems()[running]["problems"][0]["held"])
+        candidate.write_bytes(rejected)
+        self.assertIn("introduces new", self.call("security-update", VERIFY_RC="2"))
+        self.assertTrue(systems()[running]["problems"][0]["held"])
+
         # The fixed system has a list of its own before the switch to it.
         after.write_text("[]")
         candidate.write_text(candidate.read_text().replace('"next"', '"last"'))
@@ -633,6 +642,27 @@ class MatrixBuild(unittest.TestCase):
         self.call("security-update")
         [fixed] = set(systems()) - {running}
         self.assertEqual(systems()[fixed]["problems"], [])
+
+    def test_each_security_scan_refreshes_the_report_even_without_a_build(self):
+        self.security_fixture()
+        (self.root / "candidate").write_bytes((self.local / "running.lock").read_bytes())
+        report = self.local / ".local/state/matrix/security-open.json"
+        running = str((self.local / "current-system").resolve())
+        self.call("security-update")
+        saved = json.loads(report.read_text())
+        saved["systems"][running]["checked"] = 1
+        report.write_text(json.dumps(saved))
+        self.call("security-update")
+        entry = json.loads(report.read_text())["systems"][running]
+        self.assertGreater(entry["checked"], 1)
+        self.assertEqual(entry["problems"], saved["systems"][running]["problems"])
+        # A failed scan keeps the last good list. A clean scan clears it.
+        (self.root / "before").write_text("[]")
+        self.call("security-update", SCAN_RC="2", code=1)
+        self.assertEqual(json.loads(report.read_text())["systems"][running], entry)
+        self.call("security-update", SCAN_RC="0")
+        self.assertEqual(json.loads(report.read_text())["systems"][running]["problems"], [])
+        self.assertNotIn("nix build", (self.local / "calls").read_text())
 
     def test_security_update_applies_existing_fix_and_does_not_republish(self):
         self.security_fixture()
@@ -657,6 +687,9 @@ class MatrixBuild(unittest.TestCase):
     def test_security_push_failure_or_changed_main_prevents_switch(self):
         self.security_fixture()
         self.call("security-update", PUSH_RC="34", code=34)
+        systems = json.loads((self.local / ".local/state/matrix/security-open.json").read_text())["systems"]
+        running = str((self.local / "current-system").resolve())
+        self.assertTrue(systems[running]["problems"][0]["held"], "the fix exists even though it could not be installed")
         self.assertEqual((self.local / "Matrix/flake.lock").read_bytes(), (self.local / "running.lock").read_bytes())
         self.assertIn("Main changed", self.call("security-update", RACE="someone-else", code=1))
         self.assertNotIn("sudo ", (self.local / "calls").read_text())

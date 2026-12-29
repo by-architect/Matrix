@@ -494,7 +494,7 @@ let
         items = [
           { action = "general"; desc = "One summary: firewall, open ports, SSH, logins, VPN, Tor, tailnet, watchers"; }
           { action = "system"; desc = "The machine itself: disk encryption, Secure Boot, system age, reboot, sudo, accounts, antivirus"; }
-          { action = "packages"; desc = "Packages with a known security problem that no update fixes yet"; }
+          { action = "packages"; desc = "Packages waiting for security fixes and fixes held back at the last check"; }
           { action = "port"; desc = "Every listening port: what it is bound to, and whether the firewall lets it in"; }
           { action = "login"; desc = "SSH login attempts by source: accepted, failed, unknown users, probes"; }
           { action = "knock"; desc = "Who was turned away by the firewall or the tailnet's rules, and at which ports"; }

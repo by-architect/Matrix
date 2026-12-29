@@ -1110,11 +1110,12 @@
   #   current   false when the system was switched since
   #   run       how the last security update ended. One that fails installs
   #             nothing, so fixes that are out stay out
-  #   held      a fix is out, but its update was refused: it would bring a new
-  #             problem
+  #   held      a fix was found in a candidate but has not been installed
   packages_json() {
-    local saved system log="" f at=0 ok=true why=""
-    saved="$(jq -c . "$SECURITY_OPEN_FILE" 2>/dev/null || true)"
+    local saved=/dev/null system log="" f at=0 ok=true why=""
+    # Even one system's advisories can exceed the size of a command argument.
+    # Let jq read the file directly. Before the first scan there is no file.
+    if [ -e "$SECURITY_OPEN_FILE" ]; then saved="$SECURITY_OPEN_FILE"; fi
     system="$(readlink -f /run/current-system 2>/dev/null || true)"
     for f in "$HOME/.local/state/matrix/builds"/security-*.log; do
       [ -r "$f.status" ] && log="$f"
@@ -1128,18 +1129,19 @@
           why="$(grep -vE '^(matrix security-update .* finished \(exit [0-9]+\)|[[:space:]]*)$' "$log" | tail -n 1 | tr -d '\000-\037' || true)" ;;
       esac
     fi
-    jq -n -c --argjson saved "''${saved:-null}" --arg system "$system" --argjson at "$at" --argjson ok "$ok" --arg why "$why" '
-      (($saved // {}).systems // {}) as $systems
+    jq -n -c --slurpfile saved "$saved" --arg system "$system" --argjson at "$at" --argjson ok "$ok" --arg why "''${why:0:500}" '
+      ($saved[0].systems // {}) as $systems
       | ($systems[$system] // ([$systems[]] | max_by(.checked))) as $entry
       | {
           checked: ($entry.checked // null),
           current: ($systems | has($system)),
           run: (if $at == 0 then null else { ok: $ok, at: $at, why: $why } end),
           packages: ([$entry.problems[]?]
-            | group_by([.name, .version])
+            # One update can fix only some reports for the same package.
+            | group_by([.name, .version, (.held // false)])
             | map({
                 name: .[0].name, version: .[0].version,
-                score: (map(.score // 0) | max), held: all(.[]; .held), since: (map(.since) | min),
+                score: (map(.score // 0) | max), held: (.[0].held // false), since: (map(.since) | min),
                 problems: (sort_by([-(.score // 0), .cve]) | map({ cve, score, text }))
               })
             | sort_by([-.score, .name, .version]))
@@ -1150,8 +1152,8 @@
   cmd_shield_packages() {
     shield_options packages "$@" || return 1
     local facts checked name version score problems since held role
+    if [ "$SHIELD_JSON_OUT" -eq 1 ]; then packages_json | jq .; return; fi
     facts="$(packages_json)"
-    if [ "$SHIELD_JSON_OUT" -eq 1 ]; then jq . <<< "$facts"; return 0; fi
 
     checked="$(jq -r '.checked // 0' <<< "$facts")"
     table_begin "no fix yet on $CURRENT_HOST"

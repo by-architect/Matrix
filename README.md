@@ -254,7 +254,9 @@ The three most recent checks have their own `~/.local/state/matrix/builds/securi
 3. Matrix refreshes the vault, builds the proposed system and checks it again. At least one affected package must change and lose a reported problem. A new package and vulnerability match blocks the update. A failed scan or build stops the job.
 4. Matrix commits and pushes only the tested `flake.lock` change, pulls it into `~/Matrix` and switches the local system. A failed push or a different revision on `main` stops the switch. If another host has already published the fix, Matrix can apply it without another commit. Just before the switch, the **Matrix** room gets the host and the names of the packages whose security reports cleared. The message announces the start. The build log shows whether the switch succeeded.
 
-Matrix keeps the problems it could not fix in `~/.local/state/matrix/security-open.json`, with their severity and the day each was first seen. They leave the list once a fix is installed. A fix that is out but whose update would bring a new problem shows as held back.
+Each successful scan refreshes `~/.local/state/matrix/security-open.json`, even when the package revisions are unchanged. A clean scan clears the list for that system. If a scan fails, Matrix keeps the last good report and shows the failure.
+
+Open `matrix monitor --tab security` and use **←/→** to select a machine. The **No fix yet** panel refreshes when that machine finishes a scheduled or manual security check. It shows packages still waiting for a fix in the configured Nixpkgs branches, worst first. Select the panel and press **Enter** for the individual reports and when each package was first flagged. Fixes found in an update that could not be installed appear separately as **held back**.
 
 Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart.
 
@@ -419,7 +421,7 @@ After fixing a startup failure, run `sudo systemctl reset-failed docker-matrix-s
 | --- | --- |
 | Paste a screenshot in `matrix shells project-manager codex` or `pm shell codex` | **Ctrl+V** |
 | Paste after starting Codex inside `matrix shell project-manager` or `pm shell` | **Alt+V** |
-| Copy selected text from the Codex prompt to the desktop clipboard | Type `"+y` in Visual mode |
+| Copy part of the Codex prompt to the desktop clipboard | Press **Ctrl+G**, select text in Neovim and type `"+y` |
 | Copy the latest Codex reply | **Alt+Y** or `/copy` |
 | Copy selected text in Ghostty | Hold **Shift** while selecting, then press **Ctrl+Shift+C** |
 | Paste text in Ghostty, including over SSH | **Ctrl+Shift+V** |
@@ -432,11 +434,13 @@ To configure another server, set `services.openshell.sshClipboardClients.laptop 
 
 #### Editing a Codex prompt
 
-Desktop Codex, OpenShell and T3 use the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml) and [Codex build](modules/home-manager/apps/codex/package.nix). Press **Alt+Enter** to focus the next question or edit the last queued message when no questions remain. **Enter** submits your answer.
+Desktop Codex, OpenShell and T3 use `pkgs-unstable.codex` and the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml). The package follows the repository's Nixpkgs update without a local patch.
 
-Press **Esc** for Normal mode. Use `v` to select characters or **Shift+V** to select whole lines. For example, `Vj"+y` copies the current line and the next one to the desktop clipboard. Plain `y` keeps the selection in Codex for `p`. Use `d` to delete, `c` to change or **Esc** to cancel. In Normal mode, `u` undoes an edit and **Ctrl+R** redoes it. In Insert mode, **Ctrl+R** searches prompt history.
+- **Alt+Enter** focuses the next question or edits the last queued message when no questions remain. **Enter** submits your answer.
+- Press **Esc** for Normal mode. Use `u` to undo, **Ctrl+R** to redo, `yy` to copy a line inside Codex and `p` to paste it. In Insert mode, **Ctrl+R** searches prompt history.
+- For Visual mode, press **Ctrl+G** to open the draft in Neovim. Use `v` for characters or **Shift+V** for lines, then `"+y` to copy to the desktop clipboard. For example, `Vj"+y` copies two lines. Type `:wq` and press **Enter** to return to Codex.
 
-**Ctrl+G** opens the prompt in Neovim. Save and close with `:wq` to return to Codex. The desktop uses your normal configuration. Shells use the same editing options, navigation keys, Darcula theme and automatic bracket pairs without downloading plugins at startup.
+The desktop uses your normal Neovim configuration. Shells use the same editing options, navigation keys, Darcula theme and automatic bracket pairs without downloading plugins at startup.
 
 #### Editing shared skills
 

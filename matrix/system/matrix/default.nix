@@ -643,7 +643,7 @@ let
       description = {
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
         update = "Pull main in ~/Matrix, update the flake, commit only flake.lock, push and rebuild.";
-        security-update = "Scan the running system, try fresh Nixpkgs and apply the result if a reported problem clears.";
+        security-update = "Check for security fixes and install a tested update. Each check refreshes the No fix yet panel in matrix monitor --tab security.";
         clean = "Delete old system and user generations, collect unused Nix files and clean up Docker. Local runs permanently empty your home Trash.";
       }.${name};
       help = [{
