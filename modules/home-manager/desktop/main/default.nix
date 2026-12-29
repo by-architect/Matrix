@@ -1,4 +1,4 @@
-# desktop/main — the Hyprland desktop itself, for this user.
+# desktop/main — Hyprland with Ctrl + Volume for the player and Shift + Volume for the phone.
 #
 # How it works:
 #   1. Installs the desktop tools: screenshots, clipboard, Qt/GTK parts, fonts.
@@ -9,6 +9,8 @@
 #   4. hypridle dims the screen after 50 s idle, then locks it and turns it off.
 #   5. (A new file in ~/Downloads going onto the clipboard is the host file's inotify rule, with
 #      matrix/home/inotify.)
+#   6. Volume Up and Down change the computer's output. Hold Shift for Android
+#      media volume or Ctrl for the player shown in the media panel.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/desktop/main ];
 #              Also import modules/system/apps/desktop in the system configuration.

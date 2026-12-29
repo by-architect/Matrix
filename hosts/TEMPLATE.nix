@@ -1320,7 +1320,7 @@ in
 
       # ── Desktop and programs ────────────────────────────────────────────
       # ../../modules/home-manager/desktop/dank-material-shell  # The bar, launcher, notifications and lock screen
-      # ../../modules/home-manager/desktop/main           # The Hyprland desktop itself, for this user
+      # ../../modules/home-manager/desktop/main           # Hyprland with Ctrl + Volume for the player and Shift + Volume for the phone
 
       # ── Package sets (profiles/home) ────────────────────────────────────
       # ../../profiles/home/cli-android.nix               # Build Android apps on a machine with no screen (a server)
@@ -1645,7 +1645,7 @@ in
     # programs.desktop.monitors = [ "eDP-1,highres,0x0,1.6" "DP-2,highres,auto,1" ",highres,auto,1.6" ];  # Screens, as Hyprland monitor lines: name,size,position,scale
     # programs.desktop.phone.address = …;                 # The phone's Tailscale address
     # programs.desktop.phone.sshPort = …;                 # The port the phone's SSH server listens on
-    # programs.desktop.phone.user = …;                    # The phone's login user, which the key presses log in as over SSH
+    # programs.desktop.phone.user = …;                    # Phone login for Shift + Volume over SSH
     # programs.desktop.touchpadDevice = "asue1209:00-04f3:319f-touchpad";  # The touchpad's device name, so it can be turned on and off
     # programs.desktop.workspaces = [ "10, monitor:DP-2, default:true" ];  # Which workspace opens on which screen (Hyprland rules)
   };
