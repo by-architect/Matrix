@@ -82,7 +82,7 @@ in
     # ../../modules/system/services/snapcast              # Sends this machine's sound to the other machines, and plays theirs (`matrix voice`)
 
     # ── Server apps ───────────────────────────────────────────────────────
-    # ../../modules/server/agent                          # The agent behind the assistant room and the voice service: Claude, with the agent tools
+    # ../../modules/server/agent                          # The model and tools shared by the assistant room and the voice service
     # ../../modules/server/agent-tools                    # The tools the agent can use (an MCP server)
     # ../../modules/server/anythingllm                    # A web app for chatting with AI models; the bots here ask it
     # ../../modules/server/assistant                      # A Matrix room where you ask the agent for anything
@@ -828,8 +828,8 @@ in
   # services.openshell.address = …;                       # This machine's Tailscale address, which the gateway's certificate names
   # services.openshell.allowDriverConfig = false;         # Let a sandbox mount a Docker volume (sandbox create --driver-config-json)
   # services.openshell.claudePackage = pkgs-unstable.claude-code;  # Claude Code in the sandbox image
-  # services.openshell.codexModel = <the newest model codexPackage knows>;  # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
-  # services.openshell.codexPackage = <the shared Codex build (modules/home-manager/apps/codex/package.nix)>;  # Codex in the sandbox image
+  # services.openshell.codexModel = "gpt-6.3-astra";      # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
+  # services.openshell.codexPackage = pkgs-unstable.codex;  # Codex in the sandbox image
   # services.openshell.dataPath = "/var/lib/openshell";   # Folder where the gateway keeps its state, readable by root only.…
   # services.openshell.dnsName = …;                       # This machine's MagicDNS name, which the gateway's certificate names
   # services.openshell.port = 8016;                       # Port the gateway answers on; openshell connects here
@@ -1560,7 +1560,7 @@ in
 
     # ---- modules/home-manager/apps/codex -------------------------------
     # programs.codex.cliproxyapi.apiKey = "";             # CLIProxyAPI's client key (services.cliproxyapi.apiKey on its machine);…
-    # programs.codex.cliproxyapi.model = <the newest model the packaged Codex knows>;  # The model Codex starts with: one CLIProxyAPI lists (GET <url>/models)
+    # programs.codex.cliproxyapi.model = "gpt-6.3-astra";  # The model Codex starts with: one CLIProxyAPI lists (GET <url>/models)
     # programs.codex.cliproxyapi.url = …;                 # CLIProxyAPI's OpenAI-style address, which Codex sends every request to.…
 
     # ---- modules/home-manager/apps/deemix ------------------------------

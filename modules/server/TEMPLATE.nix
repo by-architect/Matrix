@@ -25,7 +25,8 @@
 # run them through one private worker. Keep the model key on the host.
 #   imports = [ ../../matrix/system/assistant-shell ];
 #   services.agent.phoneAddress = net.hosts.logos.ip;
-#   services.agent.model = "claude-sonnet-5-6";
+#   services.agent.model = "gpt-6.3-astra(high)";
+#   services.agentTools.vision.model = config.services.agent.model;
 #   services.agent.promptSkill = ../../matrix/shell-skills/personal-assistant;
 # For a shell that needs just one direct connection, set its tcp entry
 # alongside its other settings and leave network off.
@@ -33,8 +34,8 @@
 #
 # Both `matrix shell notes codex` and `pm shell codex` paste images with
 # Ctrl+V in tmux. Use Alt+V after starting Codex inside the shell.
-# Both use the desktop Codex shortcuts. Press Esc then Vj"+y to copy
-# two prompt lines, or Ctrl+G to edit the prompt in Neovim.
+# Both use the desktop Codex shortcuts. Press Ctrl+G to open the draft
+# in Neovim, then Vj"+y to copy two lines to the desktop clipboard.
 # For remote tmux, map the desktop's SSH name to its incoming address.
 # The server needs SSH access back to the desktop user running Wayland.
 #   services.openshell.sshClipboardClients.laptop = "192.0.2.10";
@@ -208,7 +209,7 @@ in
 # all in place.
 #
 # ---- modules/server/agent ----------------------------------------------
-# The agent behind the assistant room and the voice service: Claude, with the agent tools
+# The model and tools shared by the assistant room and the voice service
 # services.agent.apiKey = config.services.cliproxyapi.apiKey;  # Bearer key for endpoint: the key CLIProxyAPI's clients send
 # services.agent.endpoint = "http://127.0.0.1:${cliproxyapi port}/v1/chat/completions";  # OpenAI-style chat API the agent asks: this host's CLIProxyAPI
 # services.agent.historyTurns = 12;                       # Exchanges a conversation remembers
@@ -484,8 +485,8 @@ in
 # services.openshell.address = …;                         # This machine's Tailscale address, which the gateway's certificate names
 # services.openshell.allowDriverConfig = false;           # Let a sandbox mount a Docker volume (sandbox create --driver-config-json)
 # services.openshell.claudePackage = pkgs-unstable.claude-code;  # Claude Code in the sandbox image
-# services.openshell.codexModel = <the newest model codexPackage knows>;  # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
-# services.openshell.codexPackage = <the shared Codex build (modules/home-manager/apps/codex/package.nix)>;  # Codex in the sandbox image
+# services.openshell.codexModel = "gpt-6.3-astra";        # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
+# services.openshell.codexPackage = pkgs-unstable.codex;  # Codex in the sandbox image
 # services.openshell.dataPath = "/var/lib/openshell";     # Folder where the gateway keeps its state, readable by root only.…
 # services.openshell.dnsName = …;                         # This machine's MagicDNS name, which the gateway's certificate names
 # services.openshell.port = 8016;                         # Port the gateway answers on; openshell connects here

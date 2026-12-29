@@ -1,12 +1,9 @@
 #!/usr/bin/env python3
 """The assistant room: messages in, the agent, answers out.
 
-"what is on tomorrow", "send Ayşe a text that I'm late", "what is the weather
-like": a message from one of the allowed accounts goes to the agent
-(agent.py: a Claude model through CLIProxyAPI, with every tool the
-agent-tools server offers -- Nextcloud, chats, GitHub issues, music, the web),
-and its answer is posted back. This program needs to know about none of the
-tools.
+Messages from allowed accounts go to agent.py, which asks the configured
+model through CLIProxyAPI and handles tool calls. This program posts the
+answer back to the room.
 
 Each room is its own conversation (agent.py keeps it in a file named after
 the room), so "move that one to Friday" knows what "that one" was. `!reset`
@@ -19,10 +16,9 @@ photo waits `attachmentWait` seconds for the text that usually follows it
 ("add this to my calendar"), so the two go as one request; a voice message
 is the request itself and goes at once.
 
-When the Claude subscription's limit is used up, the answer is "Limit
-reached", with the time it resets: nobody is kept waiting for hours. Nothing
-is retried by itself either: a turn that failed half-way may already have
-sent a message, and running it again would send it twice.
+When the subscription reaches its usage limit, the reply includes the reset
+time if available. The assistant never retries automatically because a tool
+may already have sent a message.
 
 It answers only senders named in its configuration: the agent behind it can
 send messages and emails as the user, and a room invitation is not
@@ -234,7 +230,7 @@ async def answer(matrix, agent, config, room_id, body, reset):
     except LimitReached as limit:
         until = f" until {limit.reset_text()}" if limit.reset_known else ""
         log.warning("%s: limit reached%s", room_id, until)
-        reply = (f"Claude limit reached{until}. Stopped without retrying. "
+        reply = (f"Usage limit reached{until}. Stopped without retrying. "
                  "Check any earlier actions before repeating them.")
     except asyncio.TimeoutError:
         reply = (f"The agent did not answer within {config['agent']['httpTimeout'] // 60} minutes. "

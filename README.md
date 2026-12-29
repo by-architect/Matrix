@@ -57,7 +57,9 @@ files copy nebuchadnezzar:Documents/notes.txt logos:Download/notes-copy.txt
 
 Apply the updated configurations with `matrix build logos` and `matrix build mjolnir` once the changes are on main. Logos installs the [Dicio voice client](#dicio) and supplies the shared storage links, music player and SMS bridge. Mjolnir runs the shell and connects the existing room and voice services. The assistant stays available when nebuchadnezzar is off. Files on that computer need it online.
 
-The model in `hosts/mjolnir/default.nix` is `claude-sonnet-5-6`. Check that the local CLIProxyAPI lists that exact name. The first quota response stops the request without retry or model change. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
+The room, voice, terminal and photos share `services.agent.model` in `hosts/mjolnir/default.nix`. It is set to `gpt-6.3-astra(high)`. CLIProxyAPI lists the model as `gpt-6.3-astra` and reads `(high)` as the reasoning level. Use `codex debug models` on mjolnir to check the available models and levels.
+
+The first usage limit stops the request without retrying or changing models. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
 
 </details>
 
@@ -419,7 +421,7 @@ After fixing a startup failure, run `sudo systemctl reset-failed docker-matrix-s
 | --- | --- |
 | Paste a screenshot in `matrix shells project-manager codex` or `pm shell codex` | **Ctrl+V** |
 | Paste after starting Codex inside `matrix shell project-manager` or `pm shell` | **Alt+V** |
-| Copy selected text from the Codex prompt to the desktop clipboard | Type `"+y` in Visual mode |
+| Copy part of the Codex prompt to the desktop clipboard | Press **Ctrl+G**, select text in Neovim and type `"+y` |
 | Copy the latest Codex reply | **Alt+Y** or `/copy` |
 | Copy selected text in Ghostty | Hold **Shift** while selecting, then press **Ctrl+Shift+C** |
 | Paste text in Ghostty, including over SSH | **Ctrl+Shift+V** |
@@ -432,11 +434,13 @@ To configure another server, set `services.openshell.sshClipboardClients.laptop 
 
 #### Editing a Codex prompt
 
-Desktop Codex, OpenShell and T3 use the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml) and [Codex build](modules/home-manager/apps/codex/package.nix). Press **Alt+Enter** to focus the next question or edit the last queued message when no questions remain. **Enter** submits your answer.
+Desktop Codex, OpenShell and T3 use `pkgs-unstable.codex` and the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml). The package follows the repository's Nixpkgs update without a local patch.
 
-Press **Esc** for Normal mode. Use `v` to select characters or **Shift+V** to select whole lines. For example, `Vj"+y` copies the current line and the next one to the desktop clipboard. Plain `y` keeps the selection in Codex for `p`. Use `d` to delete, `c` to change or **Esc** to cancel. In Normal mode, `u` undoes an edit and **Ctrl+R** redoes it. In Insert mode, **Ctrl+R** searches prompt history.
+- **Alt+Enter** focuses the next question or edits the last queued message when no questions remain. **Enter** submits your answer.
+- Press **Esc** for Normal mode. Use `u` to undo, **Ctrl+R** to redo, `yy` to copy a line inside Codex and `p` to paste it. In Insert mode, **Ctrl+R** searches prompt history.
+- For Visual mode, press **Ctrl+G** to open the draft in Neovim. Use `v` for characters or **Shift+V** for lines, then `"+y` to copy to the desktop clipboard. For example, `Vj"+y` copies two lines. Type `:wq` and press **Enter** to return to Codex.
 
-**Ctrl+G** opens the prompt in Neovim. Save and close with `:wq` to return to Codex. The desktop uses your normal configuration. Shells use the same editing options, navigation keys, Darcula theme and automatic bracket pairs without downloading plugins at startup.
+The desktop uses your normal Neovim configuration. Shells use the same editing options, navigation keys, Darcula theme and automatic bracket pairs without downloading plugins at startup.
 
 #### Editing shared skills
 

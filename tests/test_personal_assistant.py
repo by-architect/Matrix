@@ -23,6 +23,7 @@ except ImportError:
 
 
 ROOT = Path(__file__).resolve().parents[1]
+MODEL = "gpt-6.3-astra(high)"
 
 
 def generated(name):
@@ -106,18 +107,18 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         @registry.tool("picture", "inspect a photo")
         async def picture(args):
             reader = Reader({"vision": {"url": str(server.make_url("/v1")),
-                                       "model": "sonnet", "apiKey": "host-only"}}, self.context)
+                                       "model": MODEL, "apiKey": "host-only"}}, self.context)
             return await reader.ask_vision([], "Describe")
 
         registry.tool("github_cli", "host only")(action)
         tools_nextcloud.register(registry, {}, self.context)
         self.host = agent_server.Server(registry, self.context, "network-only")
-        cfg = {"model": "sonnet", "endpoint": self.endpoint, "httpTimeout": 4, "apiKey": "host-only"}
+        cfg = {"model": MODEL, "endpoint": self.endpoint, "httpTimeout": 4, "apiKey": "host-only"}
         await self.site(self.host.assistant_app(cfg), directory / "tools.sock")
         self.session = await self.enterAsyncContext(aiohttp.ClientSession(
             connector=aiohttp.UnixConnector(path=str(directory / "tools.sock"))))
         self.worker = agent.Agent(self.session, dict(
-            prompt="Owner {datetime}", model="sonnet", mcpUrl="http://localhost/mcp",
+            prompt="Owner {datetime}", model=MODEL, mcpUrl="http://localhost/mcp",
             endpoint="http://localhost/v1/chat/completions", httpTimeout=4,
         ), str(directory / "history"), command=shell_agent.run_command)
         socket = str(directory / "assistant.sock")
@@ -154,12 +155,27 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(prompt.startswith(text + " "))
                 self.assertNotIn("{datetime}", prompt)
 
+    async def test_room_reply_and_usage_limit(self):
+        matrix = SimpleNamespace(user_id="@bot:test", send_text=AsyncMock(), _request=AsyncMock())
+        config = {"allowedSenders": ["@owner:test"], "prefix": ""}
+        locks = collections.defaultdict(asyncio.Lock)
+        self.answers.extend([{"content": "ready"}, 429])
+        for text in ("Say ready", "Again"):
+            event = {"type": "m.room.message", "sender": "@owner:test",
+                     "content": {"msgtype": "m.text", "body": text}}
+            await assistant.handle(matrix, self.client, config, {}, locks, {}, "!room:test", event)
+        self.assertEqual([r["model"] for r in self.rounds], [MODEL, MODEL])
+        first, second = matrix.send_text.await_args_list
+        self.assertEqual(first, call("!room:test", "ready"))
+        self.assertEqual(second.args[0], "!room:test")
+        self.assertTrue(second.args[1].startswith("Usage limit reached."))
+
     async def test_first_limit_no_retry_no_fallback(self):
         self.answers.append(429)
         with self.assertRaises(agent.LimitReached) as raised:
             await self.client.ask("terminal", "test")
         self.assertFalse(raised.exception.reset_known)
-        self.assertEqual([r["model"] for r in self.rounds], ["sonnet"])
+        self.assertEqual([r["model"] for r in self.rounds], [MODEL])
         self.assertEqual(self.worker.load("terminal"), [])
 
     async def test_later_limit_does_not_repeat_an_action(self):
@@ -176,7 +192,7 @@ class WorkerTest(unittest.IsolatedAsyncioTestCase):
         self.answers.extend([functions(("picture", {}), ("action", {})), 429])
         with self.assertRaises(agent.LimitReached):
             await self.client.ask("terminal", "read photo")
-        self.assertEqual(len(self.rounds), 2)
+        self.assertEqual([r["model"] for r in self.rounds], [MODEL, MODEL])
         self.assertEqual(self.actions, [])
 
     async def test_ambiguity_stops_batch_and_only_allows_a_question(self):

@@ -1,10 +1,9 @@
-# agent — the agent behind the assistant room and the voice service: Claude, with the agent tools.
+# agent — the model and tools shared by the assistant room and the voice service.
 #
 # How it works:
-#   1. agent.py asks a model through CLIProxyAPI (the Claude subscription), by
-#      default Claude Haiku 5.5 thinking at xhigh effort, and offers it every
-#      tool agent-tools serves (its MCP server). It runs the tool calls the
-#      model makes and asks again, until the model answers in words.
+#   1. agent.py asks the configured model through CLIProxyAPI. It offers the
+#      tools from the agent-tools MCP server and sends their results back
+#      to the model until it answers in words.
 #   2. Each conversation (a Matrix room, a phone) is a file of its own: the
 #      last `historyTurns` exchanges, the newest with their tool results.
 #   3. {datetime} in `prompt` becomes the current time on every question.
@@ -29,13 +28,13 @@ in
     model = lib.mkOption {
       type = lib.types.str;
       default = "claude-haiku-5-5(xhigh)";
-      example = "claude-sonnet-5-6";
+      example = "gpt-6.3-astra(high)";
       description = ''
         Model that answers and calls the tools.
 
-        One CLIProxyAPI lists (GET /v1/models). "(xhigh)" is CLIProxyAPI's
-        thinking level, whatever the request asks: low, medium, high, xhigh
-        or max.
+        Choose a model from CLIProxyAPI's GET /v1/models list. Append a
+        supported reasoning level in parentheses, such as "(high)", to
+        override the effort in the request.
       '';
     };
 
