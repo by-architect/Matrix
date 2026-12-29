@@ -33,4 +33,5 @@ Files:
 - Review the current uncommitted changes. Update pending entries without duplicating them, keep unrelated pending entries and leave unrelated edits out. List both paths for a rename.
 - A plain path selects the whole file. For shared files, use `pm c --hunks <path>` and select separate numbered edits as above. Assign each edit only once. If edits cannot be separated, flag the overlap instead of guessing.
 - First check `pm c -h` for support. Older versions treat preview flags as commit messages. Only use `--hunks` and `pm c --dry-run` when listed in help. Validate the draft with the preview when available.
+- During a merge, put the resolved conflicts in the first entry and keep later work separate. Include every edit when splitting a resolved file. Check both sides and review the automatic changes shown by `pm c --dry-run` when the installed version supports merges.
 - Leave committing to the user. Never run `pm c` to commit, `pm sent`, `git add`, `git commit` or any other Git write command.

@@ -631,6 +631,19 @@ A single entry can omit `Files:` to include all changes in this repository. For 
 
 After each success, `pm c` removes that entry and updates the remaining edit numbers. If a commit fails, fix the problem and run `pm c` again. The draft disappears after the last success.
 
+**During a merge**, resolve the text conflicts and list those files in the first entry of `Commit.md`. This example covers a conflict in `src/login.py`.
+
+```md
+[FIX] Resolve login changes
+
+Files:
+- src/login.py
+```
+
+Run `pm c --dry-run` to review the full merge, including changes Git merged automatically. Run `pm c` to finish the merge with the first message and commit the remaining entries separately. If you split a resolved file, assign every edit and put all changes needed for the merge in the first entry.
+
+Leftover conflict markers block the merge. Resolve and stage binary, deletion and other non-text conflicts yourself. List any files you staged yourself in the first entry. If Git has no record of its automatic result, list all staged files. Finish a cherry-pick or revert separately.
+
 Use `pm c "message"` for one manual commit across the checkout and its nested repositories. This leaves drafts in place. Use `pm sent <branch>` to commit the draft, sync with the branch and push, or `pm sent "message" <branch>` for a manual message.
 
 #### OpenShell projects on nebuchadnezzar and mjolnir

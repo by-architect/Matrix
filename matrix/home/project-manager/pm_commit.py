@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -11,6 +12,7 @@ from dataclasses import dataclass, field
 
 DRAFTS = ("Commit.md", "commit.md", "commit-changes.md")
 TYPE = r"\[(?:FEATURE|FIX)\]"
+UNMERGED = {b"DD", b"AU", b"UD", b"UA", b"DU", b"AA", b"UU"}
 
 
 def git(*args, data=None, index=None):
@@ -106,12 +108,85 @@ class Changes:
         return b"".join(lines)
 
 
+def check_resolution(path, content):
+    # Match Git's marker width, including diff3 base markers and CRLF files.
+    size = git("check-attr", "-z", "conflict-marker-size", "--", path).split(b"\0")[2]
+    width = (int(size) if size.isdigit() else 0) or 7
+    marker = rb"^([<=>|])\1{%d}(?:[ \t\r]|$)" % (width - 1)
+    if width <= len(content) and re.search(marker, content, re.MULTILINE):
+        raise ValueError(f"Remove the remaining merge conflict markers in {path}")
+
+
+def check_staged_merge(index=None):
+    # A file staged with the markers intact can exactly match AUTO_MERGE.
+    # Check the index itself, including paths outside the draft.
+    try:
+        git("-c", "core.whitespace=-trailing-space,-space-before-tab", "diff",
+            "--cached", "--check", "--no-color", "--no-ext-diff", "--no-textconv", index=index)
+    except subprocess.CalledProcessError as error:
+        if error.returncode != 2 or not error.stdout:
+            raise
+        details = os.fsdecode(error.stdout).rstrip()
+        raise ValueError(f"Check the staged merge for conflict markers.\n{details}") from error
+
+
+def prepare_merge(first, changed):
+    # AUTO_MERGE records the original automatic result, before any manual
+    # staging. Never silently include extra staged work in the merge.
+    auto = git("rev-parse", "--revs-only", "AUTO_MERGE^{tree}").strip().decode()
+    manual = set()
+    if auto:
+        paths = git("diff", "--cached", "--no-renames", "--diff-filter=u",
+                    "--name-only", "-z", auto, "--")
+        manual = {os.fsdecode(p) for p in paths.split(b"\0") if p}
+        # A resolution staged exactly as HEAD disappears from git status.
+        for path in manual & first.files.keys():
+            changed.setdefault(path, b"M ")
+    conflicts = set()
+    for path, status in changed.items():
+        if status in UNMERGED:
+            if path not in first.files:
+                raise ValueError(f"List the resolved merge conflict {path} in the first entry")
+            file = Path(path)
+            if status not in (b"UU", b"AA") or file.is_symlink() or not file.is_file():
+                raise ValueError(f"Resolve and stage the merge conflict in {path} manually")
+            content = file.read_bytes()
+            if b"\0" in content:
+                raise ValueError(f"Resolve and stage the binary merge conflict in {path} manually")
+            check_resolution(path, content)
+            conflicts.add(path)
+            changed[path] = b" M"
+        elif status[:1] not in (b" ", b"?"):
+            automatic = auto and path not in manual
+            if path not in first.files:
+                if not automatic:
+                    raise ValueError(f"Review staged file {path} and list it in the merge entry or unstage it")
+                # Include the staged version even if the working file has
+                # other edits. Show it in the preview alongside resolutions.
+                first.files[path] = None
+                changed[path] = b"M "
+            elif first.files[path]:
+                raise ValueError(f"Keep the already staged merge result for {path} in one entry")
+            elif automatic and status in (b"AM", b"MM"):
+                # A whole-file selection explicitly includes edits on top
+                # of a file Git added or modified during this merge.
+                changed[path] = b" M"
+    if auto and conflicts:
+        # A merge driver can leave one side untouched with no markers at
+        # all. Never silently accept that side as a resolution.
+        edited = git("diff", "--no-renames", "--name-only", "-z", auto, "--", *sorted(conflicts))
+        untouched = conflicts - {os.fsdecode(p) for p in edited.split(b"\0") if p}
+        if untouched:
+            raise ValueError(f"Resolve and stage the unchanged conflict in {min(untouched)} manually")
+    check_staged_merge()
+    return conflicts
+
+
 def plan(entries):
-    # Git would otherwise allow a private index to replace the staged result
-    # of an in-progress merge with just the files from this draft.
     git_dir = Path(os.fsdecode(git("rev-parse", "--absolute-git-dir").rstrip(b"\n")))
-    if any((git_dir / name).exists() for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD")):
-        raise ValueError("Finish the current merge, cherry-pick or revert before committing a draft")
+    if any((git_dir / name).exists() for name in ("CHERRY_PICK_HEAD", "REVERT_HEAD")):
+        raise ValueError("Finish the current cherry-pick or revert before committing a draft")
+    merging = (git_dir / "MERGE_HEAD").is_file()
 
     # NUL-delimited paths and disabled rename detection keep paths literal and
     # make both halves of a rename explicit, including a staged deletion.
@@ -127,10 +202,11 @@ def plan(entries):
         # A staged deletion with a new working copy has two status records.
         changed[path] = record[:2] if path not in changed else b"DA"
     if not entries[0].files:
-        if not changed:
+        if not changed and not merging:
             raise ValueError("Nothing to commit")
         entries[0].files = dict.fromkeys(changed)
 
+    conflicts = prepare_merge(entries[0], changed) if merging else set()
     changes = {}
     claimed = {}
     for entry in entries:
@@ -151,17 +227,26 @@ def plan(entries):
                     if n in claimed[path]:
                         raise ValueError(f"{path} change @{n} is listed more than once")
                     claimed[path].add(n)
+    for path in conflicts & changes.keys():
+        if len(claimed[path]) != len(changes[path].hunks):
+            raise ValueError(f"Assign every edit in the resolved merge conflict {path}")
+        check_resolution(path, changes[path].content(entries[0].files[path]))
     staged = {path for path in claimed if changed[path].endswith(b" ")}
-    return changes, staged
+    return changes, staged, merging
 
 
-def commit_entries(draft, text, entries, changes, staged, verbose):
+def commit_entries(draft, text, entries, changes, staged, merging, verbose):
     # A private index keeps other staged work out of every commit. The working
     # files are never rewritten, including files split between multiple entries.
     done = {}
     with tempfile.TemporaryDirectory(prefix="pm-commit-") as folder:
         index = Path(folder) / "index"
-        if git("rev-parse", "--revs-only", "HEAD").strip():
+        if merging:
+            # Start from Git's actual merge index, including automatic
+            # changes and deletions. A failed commit leaves it untouched.
+            source = os.fsdecode(git("rev-parse", "--git-path", "index").rstrip(b"\n"))
+            shutil.copyfile(source, index)
+        elif git("rev-parse", "--revs-only", "HEAD").strip():
             git("read-tree", "HEAD", index=index)
         else:
             git("read-tree", "--empty", index=index)
@@ -170,15 +255,19 @@ def commit_entries(draft, text, entries, changes, staged, verbose):
                 raise ValueError(f"{draft} changed while committing. Review the remaining entries.")
             whole = []
             for path, numbers in entry.files.items():
+                if merging and i == 0 and path in staged:
+                    continue
                 if not numbers:
                     whole.append(path)
                     continue
                 done.setdefault(path, set()).update(numbers)
                 change = changes[path]
                 blob = git("hash-object", "-w", "--stdin", data=change.content(done[path])).strip().decode()
-                git("update-index", "--cacheinfo", change.mode, blob, path, index=index)
+                git("update-index", "--add", "--cacheinfo", change.mode, blob, path, index=index)
             if whole:
                 git("add", "-A", "--", *whole, index=index)
+            if merging and i == 0:
+                check_staged_merge(index)
             title = entry.message.splitlines()[0]
             print(f"[{i + 1}/{len(entries)}] {title}", flush=True)
             output = git("commit", "--cleanup=whitespace", "-F", "-", index=index,
@@ -225,11 +314,13 @@ def main():
         raise ValueError(f"{draft} must be an untracked, regular draft file")
     text = draft.read_text()
     entries = parse_draft(text)
-    changes, staged = plan(entries)
+    changes, staged, merging = plan(entries)
+    if merging:
+        print("The first entry completes the merge and includes the files Git already staged.", flush=True)
     if args.dry_run:
         print("\n".join(entry.render({}) for entry in entries), end="")
     else:
-        commit_entries(draft, text, entries, changes, staged, args.verbose)
+        commit_entries(draft, text, entries, changes, staged, merging, args.verbose)
 
 
 if __name__ == "__main__":
