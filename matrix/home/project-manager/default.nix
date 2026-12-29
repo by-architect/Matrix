@@ -828,6 +828,8 @@ in
     systemd.user.slices = lib.mkIf cfg.pmc.enable {
       pmc = {
         Unit.Description = "pmc's builds: ${cfg.pmc.buildMemory} of RAM together, the rest on swap";
+        # The NixOS switch runs inside this slice. Restarting it would kill the switch.
+        Unit.X-SwitchMethod = "keep-old";
         Slice = {
           MemoryHigh = cfg.pmc.buildMemory;
           MemorySwapMax = "infinity";
