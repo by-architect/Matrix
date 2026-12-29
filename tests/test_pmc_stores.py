@@ -319,6 +319,10 @@ echo "repo $PMC_ANSWER_APP $PMC_ANSWER_VERSION $PMC_ANSWER_CODE ${PMC_ANSWER_FIL
         (self.project / "secrets").mkdir()
         self.key = self.project / "secrets/playstore.json"
         self.key.write_text("{}")
+        # A fixture must never read or refresh a developer's real vault.
+        self.vault = self.home / "vault.json"
+        self.env.update(MATRIX_VAULT_FILE=str(self.vault), MATRIX_VAULT_ACCESS=str(self.home / "access.json"))
+        self.tool("nx-vault", 'echo "unexpected pull" >> "$LOG"; exit 1')
 
     def test_requires_destination_and_valid_release_before_work(self):
         for args in [(), ("ftp",), ("github", "--version", "v2.0.0"), ("all,",), ("myrepo", "--", "x.apk")]:
@@ -647,6 +651,91 @@ echo "sent" >> "$LOG"
         self.assertIn(f"Play {APP} production sample.aab 2.0.0 11 Play notes", calls)
         self.assertIn("F-Droid 11 Main notes", calls)
         self.assertNotIn(".aab", next(c for c in calls if c.startswith("gh ")))
+
+    def use_play_vault(self):
+        account = dict(type="service_account", token_uri="https://oauth2.googleapis.com/token",
+                       client_email="publisher@example.invalid", private_key="sample-private\nsecond line")
+        self.vault.write_text(json.dumps({"version": 3, "items": {
+            "key-playstore": {"key": json.dumps(account, indent=2)},
+            "key-other": {"key": "unrelated-secret"}}}))
+        # Use the real credential reader, with only the Google connection mocked.
+        client = self.home / "pmc-play"
+        self.tool("pmc-play", r"""
+set -eu
+[[ $2 == - && $* != *sample-private* ]]
+if env | grep -Fq sample-private; then exit 88; fi
+python3 -I -B -c '
+from pathlib import Path
+import runpy,sys
+play = runpy.run_path(sys.argv[1])
+try:
+    info = play["service_account"](Path("-"))
+except play["PlayError"] as exc:
+    sys.exit(str(exc))
+assert info["private_key"] == "sample-private\nsecond line"
+' "${PLAY_CLIENT}"
+echo "vault $1" >> "$LOG"
+""" + client.read_text())
+        self.env.update(PLAY_CLIENT=str(ROOT / "matrix/home/project-manager/pmc_play.py"))
+
+    def test_all_and_status_read_shared_play_key_without_a_project_copy(self):
+        self.use_play_vault()
+        self.key.unlink()
+        status = self.pmc("publish", "playstore", "--status", "--version", VERSION)
+        self.assertIn("Play status", status.stdout)
+        sent = self.pmc("publish", "all", "--version", VERSION)
+        calls = self.log.read_text()
+        self.assertEqual([line for line in calls.splitlines() if line.startswith("vault ")],
+                         ["vault status", "vault check", "vault publish"])
+        self.assertLess(calls.index("vault check"), calls.index("build "))
+        self.assertIn(f"Play {APP} production sample.aab", calls)
+        for private in ("sample-private", "unrelated-secret"):
+            self.assertNotIn(private, status.stdout + status.stderr + sent.stdout + sent.stderr + calls)
+            for file in self.project.rglob("*"):
+                if file.is_file():
+                    self.assertNotIn(private.encode(), file.read_bytes())
+        self.assertFalse(self.key.exists())
+
+    def test_play_prefers_vault_and_never_uses_a_broken_or_duplicate_entry(self):
+        self.use_play_vault()
+        self.pmc("publish", "playstore", "--status")
+        self.assertEqual(self.log.read_text(), "vault status\n")
+        self.log.write_text("")
+        for item in [{"_duplicates": 2}, {}, {"key": "sample-private"},
+                     {"key": json.dumps({"type": "service_account", "token_uri": "https://example.invalid"})}]:
+            self.vault.write_text(json.dumps({"items": {"key-playstore": item}}))
+            result = self.pmc("publish", "all", success=False)
+            self.assertIn("key-playstore", result.stderr)
+            self.assertNotIn("sample-private", result.stdout + result.stderr)
+        self.vault.write_text("invalid sample-private")
+        result = self.pmc("publish", "playstore", success=False)
+        self.assertIn("matrix vault pull", result.stderr)
+        self.assertNotIn("sample-private", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_missing_vault_copy_is_refreshed_noninteractively_only_for_play(self):
+        self.use_play_vault()
+        self.key.unlink()
+        self.vault.rename(self.home / "server.json")
+        (self.home / "access.json").touch()
+        self.tool("nx-vault", r"""
+[[ $1 == pull && ! -t 0 && ! -v NX_VAULT_PASSWORD ]] || exit 1
+echo pull >> "$LOG"
+cp "$HOME/server.json" "$MATRIX_VAULT_FILE"
+""")
+        self.pmc("publish", "myrepo", "--status")
+        self.assertFalse(self.vault.exists())
+        self.pmc("publish", "playstore", "--status", NX_VAULT_PASSWORD="unused")
+        self.assertEqual(self.log.read_text(), "pull\nvault status\n")
+
+    def test_empty_vault_keeps_legacy_play_key_and_explains_missing_setup(self):
+        self.vault.write_text('{"items":{}}')
+        result = self.pmc("publish", "playstore", "--status")
+        self.assertIn("Play status", result.stdout)
+        self.key.unlink()
+        result = self.pmc("publish", "all", success=False)
+        self.assertIn("matrix vault key add playstore", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
 
     def test_reproducible_fdroid_release_reads_existing_github_asset_without_writing(self):
         recipe = {"githubBinary": "example/sample", "allowedSigners": [CERT], "previousCode": 10}
@@ -1036,6 +1125,20 @@ class PlayApiTest(unittest.TestCase):
 
     def reply(self, data, status=200):
         return Mock(status_code=status, json=Mock(return_value=data))
+
+    def test_legacy_file_and_vault_use_the_same_service_account_validation(self):
+        key = self.bundle.parent / "playstore.json"
+        for uri in ("https://oauth2.googleapis.com/token", "https://example.invalid/token"):
+            account = {"type": "service_account", "token_uri": uri, "private_key": "sample-private"}
+            key.write_text(json.dumps(account))
+            with patch.object(sys, "stdin", io.StringIO(key.read_text())):
+                for source in (key, Path("-")):
+                    if uri.startswith("https://oauth2.googleapis.com/"):
+                        self.assertEqual(play.service_account(source), account)
+                    else:
+                        with self.assertRaises(play.PlayError) as error:
+                            play.service_account(source)
+                        self.assertNotIn("sample-private", str(error.exception))
 
     def test_submit_validated_bundle_with_user_notes(self):
         self.session.request.side_effect = [

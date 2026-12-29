@@ -18,17 +18,27 @@ class PlayError(Exception):
     pass
 
 
+def service_account(key):
+    """A dash selects the private pipe from the Matrix vault reader."""
+    try:
+        info = json.load(sys.stdin) if key == Path("-") else json.loads(key.read_text(encoding="utf-8"))
+        if info["type"] != "service_account" or info["token_uri"] != "https://oauth2.googleapis.com/token":
+            raise ValueError
+        return info
+    except (ValueError, KeyError, TypeError, OSError):
+        source = "the key-playstore vault entry" if key == Path("-") else str(key)
+        raise PlayError(f"Expected one Google Play service account JSON key in {source}.") from None
+
+
 def connect(key):
     from google.auth.transport.requests import AuthorizedSession, Request
     from google.oauth2.service_account import Credentials
 
+    info = service_account(key)
     try:
-        info = json.loads(key.read_text(encoding="utf-8"))
-        if info["type"] != "service_account" or info["token_uri"] != "https://oauth2.googleapis.com/token":
-            raise ValueError
         credentials = Credentials.from_service_account_info(info, scopes=[SCOPE])
-    except (ValueError, KeyError, TypeError, OSError) as exc:
-        raise PlayError(f"Supply a Google Play service account key in {key}.") from exc
+    except (ValueError, KeyError, TypeError):
+        raise PlayError("Invalid Google Play service account. Import the complete JSON key from Google Cloud.") from None
     # Do this before a build so an invalid key cannot waste a build or a release.
     credentials.refresh(Request())
     return AuthorizedSession(credentials)

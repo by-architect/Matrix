@@ -6,6 +6,7 @@ RELEASE_CODE=""
 TEST_CERT_SHA256=""
 LEGACY_PUBLISHERS=0
 PLAY_KEY=""
+PLAY_VAULT=""
 PLAY_TRACK="${PMC_PLAY_TRACK:-production}"
 PLAY_BUNDLE=""
 REMOTE_VERSION=""
@@ -299,6 +300,55 @@ github_status() {
   fi
 }
 
+# Pick one source for the entire release. A host's vault copy lives in RAM
+# and disappears on reboot. Refresh it without prompting on a configured host.
+play_credentials() {
+  local vault="${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}" entry
+  PLAY_KEY="$(state_key)/secrets/playstore.json"
+  PLAY_VAULT=""
+  if [[ ! -e $vault && -r ${MATRIX_VAULT_ACCESS:-/var/lib/matrix-vault/access.json} ]] &&
+      command -v nx-vault >/dev/null; then
+    env -u NX_VAULT_PASSWORD nx-vault pull </dev/null >/dev/null 2>&1 ||
+      caution "Could not refresh the Matrix vault. Check matrix vault status."
+  fi
+  if [[ -e $vault ]]; then
+    # Never pass the key through a shell variable, the environment or argv.
+    entry="$(jq -ers '
+      if length != 1 or (.[0].items | type != "object") then error("invalid vault") else .[0].items end |
+      if has("key-playstore") | not then "missing"
+      elif .["key-playstore"]._duplicates then "duplicate"
+      else "vault" end
+    ' "$vault" 2>/dev/null)" || {
+      caution "Cannot read the Matrix vault. Run matrix vault pull on the host."
+      return 1
+    }
+    if [[ $entry == duplicate ]]; then
+      caution "Multiple key-playstore items. Keep one shared Google Play service account and run matrix vault pull."
+      return 1
+    elif [[ $entry == vault ]]; then
+      PLAY_VAULT="$vault"
+      PLAY_KEY="-"
+      return 0
+    fi
+  fi
+  if [[ -s $PLAY_KEY ]]; then return 0; fi
+  caution "Missing Google Play service account. Run matrix vault pull on the host, or import the Google JSON with matrix vault key add playstore < \"$PLAY_KEY\""
+  return 1
+}
+
+play_request() {
+  local action="$1"
+  shift
+  local -a cmd=("$PMC_PLAY" "$action" "$PLAY_KEY" "$APP_ID" "$PLAY_TRACK" "$@")
+  if [[ -z $PLAY_VAULT ]]; then
+    "${cmd[@]}"
+  else
+    # Only the selected field reaches the Play client, including on upload.
+    jq -erj '.items["key-playstore"] | select(._duplicates == null) | .key | strings | select(length > 0)' \
+      "$PLAY_VAULT" 2>/dev/null | "${cmd[@]}"
+  fi
+}
+
 publish_status() {
   local version spec
   enter_branch top
@@ -326,9 +376,9 @@ publish_status() {
   if selected fdroid; then step "F-Droid"; fdroid_status; fi
   if selected playstore; then
     step "Google Play"
-    PLAY_KEY="$(state_key)/secrets/playstore.json"
-    if [[ ! -s $PLAY_KEY ]]; then info "Not configured. Missing $PLAY_KEY."
-    else "$PMC_PLAY" status "$PLAY_KEY" "$APP_ID" "$PLAY_TRACK" "$REQUESTED_VERSION" || caution "Play status unavailable."; fi
+    if play_credentials; then
+      play_request status "$REQUESTED_VERSION" || caution "Play status unavailable."
+    fi
   fi
 }
 
@@ -825,9 +875,8 @@ publish_release() {
   if selected playstore; then
     BUILD_AAB=1
     need bundletool
-    PLAY_KEY="$(state_key)/secrets/playstore.json"
-    [[ -s $PLAY_KEY ]] || die "Missing Google Play service account key: $PLAY_KEY."
-    "$PMC_PLAY" check "$PLAY_KEY" "$APP_ID" "$PLAY_TRACK" "$REQUESTED_VERSION" > "$WORK/play.json" ||
+    play_credentials || die "Configure key-playstore before building."
+    play_request check "$REQUESTED_VERSION" > "$WORK/play.json" ||
       die "Google Play is not ready for this update. Check pmc publish playstore --status."
     remote_build_info "Google Play" "$(jq -r '.name // empty' "$WORK/play.json")" "$(jq -r '.code // empty' "$WORK/play.json")"
   fi
@@ -851,7 +900,7 @@ publish_release() {
     case "$f" in
       github) github_send "${APKS_FOR_GITHUB[@]}" ;;
       myrepo) myrepo_send "$RELEASE_APK" ;;
-      playstore) "$PMC_PLAY" publish "$PLAY_KEY" "$APP_ID" "$PLAY_TRACK" "$PLAY_BUNDLE" \
+      playstore) play_request publish "$PLAY_BUNDLE" \
         "$VERSION_NAME" "$VERSION_CODE" "$WORK/release.json" || die "Play submission failed. Check pmc publish --status." ;;
       fdroid) fdroid_send "$RELEASE_APK" ;;
     esac

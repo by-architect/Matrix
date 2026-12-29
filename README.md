@@ -883,8 +883,21 @@ For Flutter projects, pmc prefers `<project>/tools/flutter/bin/flutter` when ava
 | `github` | The signed ARM64 APK and any checksum files on a new `vX.Y.Z` release. Push the source commit first. GitHub notes come from commit titles. |
 | `myrepo` | The new APK and `fdroid` notes go straight to the configured repository. Each app needs its `apps/<app>.conf` and `.yml`. |
 | `fdroid` | A GitLab merge request on `fdroid/fdroiddata` with the pinned source and `fdroid` notes. Sign in with `glab`. pmc finds or creates a GitLab fork. Set `PMC_FDROID_FORK_ID` to select one by project number. For a new listing, provide `fdroid/<applicationId>.yml` or `builds/fdroid-<applicationId>.yml` with the build recipe. The manual wizard is available with `pmc fdroid --ask`. |
-| `playstore` | A signed Android App Bundle and the `playstore` notes, submitted for review on `production` by default. Set `PMC_PLAY_TRACK` to choose another track. Give a Google Play service account permission to release updates and save its key in `secrets/playstore.json`. |
+| `playstore` | A signed Android App Bundle and the `playstore` notes, submitted for review on `production` by default. Set `PMC_PLAY_TRACK` to choose another track. All projects use the shared `key-playstore` vault entry. |
 | `all` | All four destinations share one build. Only a selection that includes Play builds a bundle. |
+
+**Set up Google Play once on the host**
+
+Enable the Google Play Android Developer API in Google Cloud. In Play Console, invite the service account's email and grant it release access to each app it should publish. Save the complete Google Cloud service account JSON file in the project's `secrets/` folder. Keep the Android signing key in its existing location.
+
+Import the JSON on a host signed in to Matrix Vaultwarden. Then check access from the app's branch folder.
+
+```sh
+matrix vault key add playstore < ~/Projects/Example/secrets/playstore.json
+pmc publish playstore --status
+```
+
+To rotate the key, use `matrix vault key edit playstore` with the replacement JSON on standard input. Run `matrix vault pull` on other publishing hosts. After a reboot, pmc tries to refresh a missing vault copy automatically. It reads only the `key` field of `key-playstore` into the Play client at runtime. Existing projects can still use `secrets/playstore.json` when the entry is absent. A duplicate or invalid vault entry stops publication before the build.
 
 When F-Droid compares its build with the signed GitHub APK, run `pmc publish github fdroid` together or publish the matching APK on GitHub first. For corrections to that APK, use `pmc republish github fdroid` so both stores use the same higher version code.
 

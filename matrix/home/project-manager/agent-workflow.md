@@ -50,5 +50,5 @@ Files:
 }
 ```
 
-- Include `applicationId` or a numeric `versionCode` only when needed. Check `pmc publish --status` for existing releases and signing fingerprints. Keep credentials in the project's `secrets/` folder.
+- Include `applicationId` or a numeric `versionCode` only when needed. Check `pmc publish --status` for existing releases and signing fingerprints. Keep project signing keys in `secrets/`. Google Play uses the shared `key-playstore` vault entry on the publishing host.
 - Preparing notes alone does not authorize a release. Publish only when asked. For a correction, keep the version name and notes and use `pmc republish <destination>`. It raises the Android version code and skips Google Play.

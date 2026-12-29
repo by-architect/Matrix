@@ -691,7 +691,8 @@ let
               { action = "fdroid"; desc = "Open a GitLab merge request on fdroiddata. A first submission needs fdroid/<applicationId>.yml or builds/fdroid-<applicationId>.yml"; }
               { action = "reproducible builds"; desc = "When F-Droid checks the signed GitHub APK, include github or publish the matching APK first"; }
               { action = "GitLab fork"; desc = "Use your existing fdroiddata fork or create one. Set PMC_FDROID_FORK_ID to choose a specific fork by number"; }
-              { action = "playstore"; desc = "Use secrets/playstore.json to submit a signed AAB for review. The default track is production (PMC_PLAY_TRACK)"; }
+              { action = "playstore"; desc = "Use the shared key-playstore vault entry to submit a signed AAB for review. The default track is production (PMC_PLAY_TRACK)"; }
+              { action = "Play setup"; desc = "Import the service account JSON once with matrix vault key add playstore < secrets/playstore.json. Refresh other hosts with matrix vault pull"; }
               { action = "all"; desc = "Build once for all four stores. Multiple names separated by commas or spaces select a subset"; }
               { action = "--status"; desc = "Show releases, signing fingerprints, F-Droid pipelines and Play review status. No build, edit or upload"; }
             ];
@@ -727,7 +728,7 @@ let
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.1.0"
+      PMC_VERSION="2.1.1"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"
