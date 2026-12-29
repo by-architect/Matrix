@@ -855,7 +855,9 @@ sudo systemctl start matrix-social-check
 
 The manual check rereads Inbox and Sent headers back to the date Social was installed. Use it to recover missed mail without clearing saved progress. Replaying the same messages keeps completed tasks checked. Routine checks still pick up only new mail.
 
-**Mail.** Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. An alias takes priority. If several addresses share the same name before `@`, use an alias or full address to choose just one. Social reads only the headers and leaves messages unread. Newsletters, mailing lists, receipts and no-reply senders are left out unless `skipAutomaticMail` is `false`. Links open Gmail for Gmail accounts and your mail program for others.
+**Mail.** A task title looks like `reader@example.invalid · Meeting time`. The description contains the latest incoming email's text. The task's URL points to that exact message in its Matrix room, including replies inside a thread. The link appears when Postmoogle delivers the matching email. Social updates existing tasks in place and keeps fields you edited. Without a Matrix session, the URL opens Gmail or your mail program.
+
+Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. An alias takes priority. If several addresses share the same name before `@`, use an alias or full address to choose just one. Social leaves messages unread and skips newsletters, mailing lists, receipts and no-reply senders unless `skipAutomaticMail` is `false`. For a task it reads up to the first 256 KiB of the email, converts HTML to text when needed and leaves attachments out. The first check after upgrading also fills in older tasks from messages still in the Inbox.
 
 **GitHub.** The notifications need a classic token with the `notifications` or `repo` scope. An empty `githubOwners` list selects the account's own repositories for failed builds. Closing an issue or publishing a release adds nothing.
 

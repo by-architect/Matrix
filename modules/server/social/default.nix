@@ -78,8 +78,9 @@ in
       description = ''
         Matrix session file, to notice mail replies sent from Postmoogle rooms.
 
-        A JSON file with a token. Null: only the Sent folder is read, which
-        is enough when your mail provider saves replies sent through SMTP.
+        The same session lets Social link each mail task to the matching
+        Postmoogle message. Supply a JSON file with a token. With null,
+        links open your mail program and replies are found in Sent.
       '';
     };
   };

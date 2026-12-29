@@ -40,6 +40,11 @@ def identifier(key):
     return str(key if isinstance(key, uuid.UUID) else uuid.uuid5(uuid.NAMESPACE_URL, "matrix-social/" + key))
 
 
+def mail_key(address, message_id):
+    # Match one delivery, not the conversation or a copy in another mailbox.
+    return identifier(f"delivery/{address.casefold()}/{message_id}") if message_id else None
+
+
 class State:
     """Keep the latest change per thread until Nextcloud acknowledges it."""
 
@@ -55,8 +60,14 @@ class State:
                 done INTEGER, title TEXT, url TEXT
             );
             CREATE TABLE IF NOT EXISTS mail_ids (id TEXT PRIMARY KEY, thread TEXT NOT NULL);
-            -- Mail once came through Matrix rooms. The mailbox reports it now.
-            UPDATE threads SET done=NULL, title=NULL, url=NULL WHERE url LIKE 'https://matrix.to/%';
+            CREATE TABLE IF NOT EXISTS mail_links (message TEXT PRIMARY KEY, url TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS mail_tasks (
+                uid TEXT PRIMARY KEY, message TEXT, description TEXT,
+                last_title TEXT, last_description TEXT, last_url TEXT
+            );
+            -- Discard pending work from the old room-only importer.
+            UPDATE threads SET done=NULL, title=NULL, url=NULL WHERE url LIKE 'https://matrix.to/%'
+                AND uid NOT IN (SELECT uid FROM mail_tasks);
         """)
         if self.cursor("start") is None:
             self.save("start", int(time.time()))
@@ -91,10 +102,27 @@ class State:
         if ids:
             self.record("mail/" + self.conversation(ids), stamp, 1, True, None, None)
 
+    def needs_mail(self, key, stamp):
+        """Skip body downloads on replay, except for old tasks missing their details."""
+        row = self.db.execute("""
+            SELECT stamp, position, mail_tasks.uid FROM threads LEFT JOIN mail_tasks USING (uid)
+            WHERE threads.uid=?
+        """, (identifier(key),)).fetchone()
+        return (not row or stamp > row["stamp"]
+                or (stamp == row["stamp"] and row["position"] == 0 and row["uid"] is None))
+
+    def mail_link(self, address, message_id, url):
+        # Either source can arrive first. A room event alone never opens a task.
+        with self.db:
+            result = self.db.execute("INSERT OR IGNORE INTO mail_links VALUES (?, ?)",
+                                     (mail_key(address, message_id), url))
+        if result.rowcount:
+            self.changed.set()
+
     def known(self, key):
         return self.db.execute("SELECT 1 FROM threads WHERE uid=?", (identifier(key),)).fetchone() is not None
 
-    def record(self, key, stamp, position, done, title, url):
+    def record(self, key, stamp, position, done, title, url, *, message=None, description=None):
         # A repeat poll, delayed response or replay after a crash must never
         # reopen a task that a later reply (or a manual edit) already settled.
         uid = identifier(key)
@@ -102,6 +130,8 @@ class State:
         # batch. A reply alone must never create a task.
         if done:
             title, url = None, None
+        elif title is not None:
+            title = " ".join(xml_safe(title).split())[:350]
         with self.db:
             result = self.db.execute("""
                 INSERT INTO threads VALUES (?, ?, ?, ?, ?, ?)
@@ -111,19 +141,48 @@ class State:
                     url=coalesce(excluded.url, threads.url)
                 WHERE (excluded.stamp, excluded.position) > (threads.stamp, threads.position)
             """, (uid, stamp, position, done, title, url))
+            if message is not None:
+                if not result.rowcount:
+                    # The last mail is unchanged. Fill in its old task without
+                    # changing its status or recreating a task deleted by hand.
+                    result = self.db.execute("""
+                        UPDATE threads SET title=?, url=? WHERE uid=? AND stamp=? AND position=?
+                        AND uid NOT IN (SELECT uid FROM mail_tasks)
+                    """, (title, url, uid, stamp, position))
+                if result.rowcount:
+                    self.db.execute("""
+                        INSERT INTO mail_tasks (uid, message, description) VALUES (?, ?, ?)
+                        ON CONFLICT(uid) DO UPDATE SET message=excluded.message, description=excluded.description
+                    """, (uid, mail_key(*message), xml_safe(description)))
         if result.rowcount:
             self.changed.set()
 
     def pending(self):
-        return self.db.execute("SELECT * FROM threads WHERE done IS NOT NULL").fetchall()
+        return self.db.execute("""
+            SELECT t.uid, t.stamp, t.position, t.done, t.title, coalesce(l.url, t.url) AS url,
+                   m.uid IS NOT NULL AS mail, m.description, m.last_title, m.last_description, m.last_url
+            FROM threads t LEFT JOIN mail_tasks m USING (uid) LEFT JOIN mail_links l USING (message)
+            WHERE t.done IS NOT NULL OR m.description IS NOT NULL
+               OR (l.url IS NOT NULL AND l.url IS NOT m.last_url)
+        """).fetchall()
 
     def applied(self, change):
         # A newer message may have arrived while Nextcloud was writing.
         with self.db:
-            self.db.execute("""
+            result = self.db.execute("""
                 UPDATE threads SET done=NULL, title=NULL, url=NULL
                 WHERE uid=:uid AND stamp=:stamp AND position=:position
             """, dict(change))
+            if change["mail"]:
+                # Retain fingerprints to recognize user edits, not a copy of
+                # the email. A new link or message during the write stays due.
+                self.db.execute("""
+                    UPDATE mail_tasks SET description=CASE WHEN ? THEN NULL ELSE description END,
+                        last_title=coalesce(?, last_title), last_description=coalesce(?, last_description),
+                        last_url=coalesce(?, last_url) WHERE uid=?
+                """, (result.rowcount, identifier(change["title"]) if change["title"] is not None else None,
+                      identifier(change["description"]) if change["description"] is not None else None,
+                      change["url"], change["uid"]))
 
 
 def plain(name):
@@ -169,29 +228,64 @@ async def open_tasks(cloud, name, state):
     return found
 
 
+def update_mail(todo, change, create):
+    """Refresh each generated field only while the user has left it alone."""
+    modified = False
+    url = todo.value("URL", "")
+    legacy = url.startswith(("mid:", "https://mail.google.com/mail/#search/rfc822msgid:"))
+    if change["title"] is not None:
+        title, body = todo.value("SUMMARY", ""), todo.value("DESCRIPTION", "")
+        if change["last_title"] is None:
+            # The old reader left the first subject in place on later replies.
+            original_title = title == ("Mail · " + change["title"])[:350] or (
+                legacy and body == url and re.fullmatch(r"Mail · (?:\S+@\S+|Unknown sender) · .+", title))
+            original_body = body == (url if legacy else "")
+        else:
+            original_title = identifier(title) == change["last_title"]
+            original_body = identifier(body) == change["last_description"]
+        if (create or original_title) and title != change["title"]:
+            todo.set_text("SUMMARY", change["title"])
+            modified = True
+        if (create or original_body) and body != change["description"]:
+            todo.set_text("DESCRIPTION", change["description"])
+            modified = True
+    if change["url"] is not None and url != change["url"]:
+        managed = url == change["last_url"] if change["last_url"] is not None else not url or legacy
+        if create or managed:
+            if change["url"]:
+                todo.set("URL", change["url"])
+            else:
+                todo.remove("URL")
+            modified = True
+    return modified
+
+
 async def apply(cloud, folder, change):
     uid = change["uid"]
     href = folder.rstrip("/") + "/" + uid + ".ics"
     obj = await cloud.calendar_object(folder, href)
-    if obj is None:
-        if change["title"] is None:
+    create = obj is None
+    if create:
+        if change["title"] is None or change["done"] is None:
             return
         todo = new_todo(uid)
         calendar = new_calendar(todo)
-        title = " ".join(xml_safe(change["title"]).split())[:350]
-        todo.set_text("SUMMARY", title)
-        if change["url"]:
-            todo.set_text("DESCRIPTION", change["url"])
-            todo.set("URL", change["url"])
+        if not change["mail"]:
+            todo.set_text("SUMMARY", change["title"])
+            if change["url"]:
+                todo.set_text("DESCRIPTION", change["url"])
+                todo.set("URL", change["url"])
     else:
         calendar = parse_ics(obj["ics"])
         todo = main_component(calendar, "VTODO")
         if not todo or todo.value("UID") != uid or not obj.get("etag"):
             raise ValueError("Unexpected task or missing version")
-        done = todo.value("STATUS") == "COMPLETED" or todo.get("COMPLETED") is not None
-        if done == bool(change["done"]):
+    modified = change["mail"] and update_mail(todo, change, create)
+    done = todo.value("STATUS") == "COMPLETED" or todo.get("COMPLETED") is not None
+    if change["done"] is None or (not create and done == bool(change["done"])):
+        if not modified:
             return
-    if change["done"]:
+    elif change["done"]:
         todo.set("STATUS", "COMPLETED")
         todo.set("PERCENT-COMPLETE", "100")
         todo.set("COMPLETED", utc_stamp(now_utc()))
@@ -200,7 +294,7 @@ async def apply(cloud, folder, change):
         todo.set("PERCENT-COMPLETE", "0")
         todo.remove("COMPLETED")
     touch(todo)
-    await cloud.put_object(href, serialize(calendar), create=obj is None, etag=obj and obj["etag"])
+    await cloud.put_object(href, serialize(calendar), create=create, etag=obj and obj["etag"])
 
 
 def reason(error):
@@ -348,10 +442,10 @@ async def reconnect(source, follow):
         delay = min(600, 2 * delay)
 
 
-async def matrix_replies(session, credentials, state, matrix):
+async def matrix_mail(session, credentials, state, matrix, mailboxes):
     token = json.loads((credentials / "session").read_text())["token"]
     api = Reader(session, matrix["url"] + "/_matrix/client/v3", {"Authorization": "Bearer " + token})
-    async for _ in chat.watch(api, state, matrix, state.answered):
+    async for _ in chat.watch(api, state, matrix, mailboxes):
         yield
 
 
@@ -406,6 +500,7 @@ async def run(session, accounts, credentials, state, settings, sock):
     mine = {account["address"].casefold() for account in mailboxes.values()}
     following = mail.selected(mailboxes, settings["mailboxes"])
     mail_wakes = [asyncio.Event() for _ in following]
+    matrix = accounts.get("matrix") if (credentials / "session").exists() else None
     log.info("Following %d mailbox(es)", len(following))
     async with asyncio.TaskGroup() as group:
         group.create_task(write_tasks(cloud, name, state))
@@ -414,10 +509,11 @@ async def run(session, accounts, credentials, state, settings, sock):
             group.create_task(every(seconds, source, check, wake))
         for number, (account, wake) in enumerate(zip(following.values(), mail_wakes), 1):
             group.create_task(reconnect(f"Mailbox {number}", partial(
-                mail.watch, state, account, mine, settings["skipAutomaticMail"], seconds, wake=wake)))
-        if following and accounts.get("matrix") and (credentials / "session").exists():
-            group.create_task(reconnect("Matrix replies", partial(
-                matrix_replies, session, credentials, state, accounts["matrix"])))
+                mail.watch, state, account, mine, settings["skipAutomaticMail"], seconds, wake=wake,
+                matrix=bool(matrix))))
+        if following and matrix:
+            group.create_task(reconnect("Matrix mail", partial(
+                matrix_mail, session, credentials, state, matrix, following)))
 
 
 async def main():

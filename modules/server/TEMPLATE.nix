@@ -70,6 +70,8 @@
 #   services.social.mailboxes = [ "work" ];
 #   services.social.listName = "response";
 # The Matrix import supplies the private accounts file from the vault.
+# A task like "reader@example.invalid · Meeting time" has the email text
+# in its description and one link to the exact message in its Matrix room.
 # For a standalone host, import ../../modules/server/social and set
 # services.social.accountsFile (its fields are listed in social.py).
 # Every source is checked each minute. A manual check also rereads Inbox

@@ -2,6 +2,7 @@
 
 import asyncio
 from contextlib import asynccontextmanager, suppress
+from email.message import EmailMessage
 import json
 import os
 from pathlib import Path
@@ -53,6 +54,13 @@ def notice(event, when, sent, answers):
         "m.relates_to": {"rel_type": "m.thread", "event_id": "$first"},
         chat.FIELD + "messageID": f"<{sent}@example.invalid>", chat.FIELD + "inReplyTo": answers,
         chat.FIELD + "references": f" {answers} <{sent}@example.invalid>"})
+
+
+def bridged(ident, event, address=BOX, **content):
+    return dict(type="m.room.message", sender=MATRIX["bot"], event_id=event, origin_server_ts=(NOW + 2) * 1000,
+                content={"msgtype": "m.text", "body": "Question\nFrom: Reader\n\nRoom rendering",
+                         chat.FIELD + "rcptTo": address, chat.FIELD + "messageID": f"<{ident}@test>",
+                         chat.FIELD + "from": "reader@example.invalid", chat.FIELD + "subject": "Question", **content})
 
 
 def headers(ident, *references, author="Reader <reader@example.invalid>", subject="Question", **extra):
@@ -132,8 +140,16 @@ class MailServer:
                 for uid in map(int, rest.split()[1].split(",")):
                     when, raw = self.folders[folder][uid - 1]
                     stamp = time.strftime("%d-%b-%Y %H:%M:%S +0000", time.gmtime(NOW + when))
+                    if "BODY.PEEK[HEADER" in rest:
+                        raw = raw.partition(b"\r\n\r\n")[0] + b"\r\n\r\n"
+                        field = "BODY[HEADER]"
+                    else:
+                        assert folder == "INBOX"
+                        limit = re.search(r"BODY\.PEEK\[\]<0\.(\d+)>", rest)
+                        raw = raw[:int(limit[1])]
+                        field = "BODY[]<0>"
                     self.connection.sendall(
-                        f'* {uid} FETCH (UID {uid} INTERNALDATE "{stamp}" BODY[HEADER] {{{len(raw)}}}\r\n'.encode()
+                        f'* {uid} FETCH (UID {uid} INTERNALDATE "{stamp}" {field} {{{len(raw)}}}\r\n'.encode()
                         + raw + b")\r\n")
             self.say(f"{tag} done" if " OK" in tag else f"{tag} OK done")
 
@@ -261,12 +277,20 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(mail.imaplib.IMAP4, "starttls"))
         return server
 
-    async def read_mail(self, server, skip=True, mine=(BOX,)):
+    async def read_mail(self, server, skip=True, mine=(BOX,), matrix=False):
         """One check of both folders, as after a start."""
-        watching = mail.watch(self.state, dict(ACCOUNT, port=server.port), set(mine), skip, 60)
+        watching = mail.watch(self.state, dict(ACCOUNT, port=server.port), set(mine), skip, 60, matrix=matrix)
         await anext(watching)
         await watching.aclose()
         await self.flush()
+
+    async def bridge(self, *events, room=ROOM):
+        api = Site({"/account/whoami": {"user_id": MATRIX["me"]},
+                    "/sync": {"next_batch": "after", "rooms": {"join": {room: {"timeline": {"events": events}}}}}})
+        watching = chat.watch(api, self.state, MATRIX, {BOX})
+        await anext(watching)
+        await watching.aclose()
+        return api.calls[-1][1]
 
     @asynccontextmanager
     async def running(self, job):
@@ -309,12 +333,15 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             calls.append((base, path))
             if "gitlab" in base:
                 raise ConnectionError("private details")
-            if path == "sync":
+            if path == "sync" and "since" in kwargs["params"]:
                 await asyncio.sleep(3600)
             data = {"user": ME, "user/repos": [], "notifications": list(notifications),
                     "account/whoami": {"user_id": MATRIX["me"]}, "supporters": {"data": []},
                     "subscriptions": {"error": "No subscriptions"}}.get(path)
-            if path == "repos/owner/test/issues/1":
+            if path == "sync":
+                data = {"next_batch": "one", "rooms": {"join": {ROOM: {
+                    "timeline": {"events": [bridged("first", "$first")]}}}}}
+            elif path == "repos/owner/test/issues/1":
                 data = dict(number=1, title="First", user=OTHER, created_at=projects.iso(NOW + 1))
             elif path == "repos/owner/test/issues/1/comments":
                 data = []
@@ -329,8 +356,11 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         with self.assertLogs("social", level="WARNING") as logs:
             async with self.running(social.main()):
                 self.assertTrue(await asyncio.to_thread(server.idling.wait, 10))
-                server.add("INBOX", 1, headers("first"))
-                self.assertIn("mid:first@test", await self.cloud.writes.get())
+                server.add("INBOX", 1, headers("first") + b"First question")
+                task = await self.cloud.writes.get()
+                self.assertIn("DESCRIPTION:First question", task)
+                self.assertIn("URL:https://matrix.to/#/!mail:test/$first", task)
+                self.assertNotIn("mid:", task)
                 while sum("gitlab" in base for base, _ in calls) < 2:
                     await asyncio.sleep(0.01)
                 before = calls.count(("https://api.github.com/", "notifications"))
@@ -346,10 +376,11 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                 # The provider missed the notification. A project poll leaves
                 # mail alone, but a manual check must wake the idle mailbox.
                 self.assertEqual(server.commands.count("IDLE"), 2)
-                server.folders["INBOX"].append((2, headers("missed", subject="")))
+                server.folders["INBOX"].append((2, headers("missed", subject="") + b"Missed question"))
                 server.commands.clear()
                 writer.send(b'{"site":"all","rescanMail":true}')
-                self.assertIn("mid:missed@test", await self.cloud.writes.get())
+                self.assertIn("DESCRIPTION:Missed question", await self.cloud.writes.get())
+                self.assertEqual(sum("BODY.PEEK[]" in cmd for cmd in server.commands), 1)
                 self.assertEqual(sum("SEARCH SINCE" in cmd for cmd in server.commands), 2)
                 self.assertEqual(len(self.cloud.items), 3)
         # GitLab failed twice for each kind of check. Each says so once.
@@ -441,9 +472,10 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
     async def test_mail_is_checked_by_my_reply_and_returns_after_an_answer(self):
         server = self.server()
         server.add("INBOX", -90000, headers("before"))
-        server.add("INBOX", 1, headers("a", subject="=?utf-8?q?Soru_=C3=A7ok?="))
+        server.add("INBOX", 1, headers("a", subject="=?utf-8?q?Soru_=C3=A7ok?=") + b"First line\r\nNext line")
         await self.read_mail(server)
-        self.assertEqual(self.cloud.todo().value("SUMMARY"), "Mail · reader@example.invalid · Soru çok")
+        self.assertEqual(self.cloud.todo().value("SUMMARY"), "reader@example.invalid · Soru çok")
+        self.assertEqual(self.cloud.todo().value("DESCRIPTION"), "First line\nNext line")
         self.assertEqual(self.cloud.todo().value("URL"), "mid:a@test")
         # Written in any mail program, under any of my addresses.
         server.add("Sent", 2, headers("mine", "a", author="alias@example.invalid"))
@@ -476,11 +508,137 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("1 incoming and 0 sent. Skipped 1 automatic and 1 from me", str(logs.output))
         self.assertNotIn("@", str(logs.output))
         self.assertEqual(self.cloud.open(), {"mid:report@test"})
-        self.assertEqual(self.cloud.todo().value("SUMMARY"), "Mail · reader@example.invalid · (no subject)")
+        self.assertEqual(self.cloud.todo().value("SUMMARY"), "reader@example.invalid · (no subject)")
+        self.assertEqual(sum("BODY.PEEK[]" in cmd for cmd in server.commands), 1)
         server.commands.clear()
         await self.read_mail(server)
         self.assertIn("UID SEARCH UID 5:*", server.commands)
         self.assertEqual(self.cloud.writes.qsize(), 1)
+
+    async def test_upgrade_refreshes_existing_mail_without_changing_its_status(self):
+        server = self.server()
+        for ident in ("open", "done", "deleted"):
+            key = "mail/" + self.state.conversation([f"<{ident}@test>"])
+            self.state.record(key, (NOW + 1) * 1000, 0, False,
+                              "Mail · reader@example.invalid · Question", f"mid:{ident}@test")
+            server.add("INBOX", 1, headers(ident) + b"Email text")
+        await self.flush()
+        server.add("INBOX", 3, headers("new", "open", subject="Re: Question") + b"Follow-up text")
+        for href, (etag, ics) in list(self.cloud.items.items()):
+            if "mid:deleted" in ics:
+                del self.cloud.items[href]
+            if "mid:done" in ics:
+                self.cloud.items[href] = (etag, ics.replace("NEEDS-ACTION", "COMPLETED")
+                                          .replace("DESCRIPTION:mid:done@test", "DESCRIPTION:My notes"))
+        self.state.save(f"mail/{BOX}/inbox", "7:3")
+        self.state.save(f"mail/{BOX}/since", NOW)
+        self.state.save("matrix", "old-replies-only")
+        self.state.save("live_start_ms", (NOW + 5) * 1000)
+        self.state = social.State(self.db)
+        params = await self.bridge(bridged("open", "$open"), bridged("done", "$done"), bridged("new", "$new"))
+        self.assertNotIn("since", params)
+        await self.read_mail(server, matrix=True)
+        tasks = {t.value("STATUS"): t for t in self.cloud.todos()}
+        self.assertEqual(len(self.cloud.items), 2)
+        self.assertEqual(tasks["NEEDS-ACTION"].value("SUMMARY"), "reader@example.invalid · Re: Question")
+        self.assertEqual(tasks["NEEDS-ACTION"].value("DESCRIPTION"), "Follow-up text")
+        self.assertEqual(tasks["NEEDS-ACTION"].value("URL"), "https://matrix.to/#/!mail:test/$new")
+        self.assertEqual(tasks["COMPLETED"].value("DESCRIPTION"), "My notes")
+        self.assertEqual(tasks["COMPLETED"].value("URL"), "https://matrix.to/#/!mail:test/$done")
+        self.assertFalse(self.state.pending())
+        self.assertEqual((await self.bridge())["since"], "after")
+
+    async def test_mail_link_tracks_the_exact_message_and_preserves_edits(self):
+        server = self.server()
+        wrong = [dict(bridged("a", "$fake"), sender="@elsewhere:test"),
+                 dict(bridged("a", "$old"), origin_server_ts=(NOW - 1) * 1000),
+                 bridged("a", "$copy", "other@example.invalid"),
+                 bridged("a", "$attachment", msgtype="m.file"),
+                 bridged("a", "$edit", **{"m.relates_to": {"rel_type": "m.replace"}})]
+        await self.bridge(*wrong)
+        await self.bridge(bridged("a", "$first", BOX.upper()), bridged("list", "$bulk"))
+        self.state = social.State(self.db)
+        self.assertFalse(self.state.pending())
+        server.add("INBOX", 1, headers("a") + b"Hello, world;\r\n\r\nHow are you?")
+        server.add("INBOX", 2, headers("list", Precedence="bulk"))
+        await self.read_mail(server, matrix=True)
+        todo = self.cloud.todo()
+        self.assertEqual(todo.value("DESCRIPTION"), "Hello, world;\n\nHow are you?")
+        self.assertEqual(todo.value("URL"), "https://matrix.to/#/!mail:test/$first")
+        uid = todo.value("UID")
+        server.add("INBOX", 3, headers("b", "a", author="other@example.invalid", subject="Re: Question")
+                   + b"New text\x00\rURL:still text")
+        await self.read_mail(server, matrix=True)
+        todo = self.cloud.todo()
+        self.assertEqual(todo.value("UID"), uid)
+        self.assertEqual(todo.value("SUMMARY"), "other@example.invalid · Re: Question")
+        self.assertEqual(todo.value("DESCRIPTION"), "New text\nURL:still text")
+        self.assertIsNone(todo.value("URL"))
+        todo.set("STATUS", "COMPLETED")
+        todo.set_text("SUMMARY", "My title")
+        todo.set_text("DESCRIPTION", "My notes")
+        todo.set("PRIORITY", "1")
+        href, = self.cloud.items
+        self.cloud.items[href] = ('"hand"', dav.serialize(dav.new_calendar(todo)))
+        event = bridged("b", "$reply+/=", **{"m.relates_to": {"rel_type": "m.thread", "event_id": "$first"}})
+        await self.bridge(event, room="!mail/room:test")
+        self.state = social.State(self.db)
+        await self.flush()
+        todo = self.cloud.todo()
+        self.assertEqual(todo.value("URL"), "https://matrix.to/#/!mail%2Froom:test/$reply%2B%2F%3D")
+        self.assertEqual(todo.value("STATUS"), "COMPLETED")
+        self.assertEqual(dav.serialize(todo).count("https://matrix.to/"), 1)
+        await self.bridge(bridged("a", "$replay"), bridged("c", "$new"))
+        self.assertFalse(self.state.pending())
+        server.add("INBOX", 4, headers("c", "b") + b"Another message")
+        await self.read_mail(server, matrix=True)
+        todo = self.cloud.todo()
+        self.assertEqual(todo.value("STATUS"), "NEEDS-ACTION")
+        self.assertEqual(todo.value("URL"), "https://matrix.to/#/!mail:test/$new")
+        self.assertEqual(todo.value("SUMMARY"), "My title")
+        self.assertEqual(todo.value("DESCRIPTION"), "My notes")
+        self.assertEqual(todo.value("PRIORITY"), "1")
+
+    async def test_link_during_write_survives_a_restart_and_conflict(self):
+        server = self.server()
+        server.add("INBOX", 1, headers("a") + b"Private text")
+        put = self.cloud.client.put_object
+
+        async def arrive(*args, **kwargs):
+            await self.bridge(bridged("a", "$event"))
+            return await put(*args, **kwargs)
+
+        self.cloud.client.put_object = arrive
+        await self.read_mail(server, matrix=True)
+        self.assertIsNone(self.cloud.todo().value("URL"))
+        self.assertNotIn("Private text", str(list(self.db.iterdump())))
+        self.cloud.client.put_object = put
+        self.cloud.conflict = True
+        with self.assertLogs("social") as logs:
+            self.assertEqual(await social.flush(self.cloud.client, "response", self.state), 1)
+        self.assertNotIn("Private text", str(logs.output))
+        self.state = social.State(self.db)
+        await self.flush()
+        self.assertEqual(self.cloud.todo().value("URL"), "https://matrix.to/#/!mail:test/$event")
+        self.assertEqual(self.cloud.todo().value("DESCRIPTION"), "Private text")
+        self.assertFalse(self.state.pending())
+
+    def test_mail_text_decodes_mime_and_leaves_out_attachments_and_markup(self):
+        msg = EmailMessage()
+        msg.set_content("Héllo!\n\nAnother line.", charset="iso-8859-1", cte="quoted-printable")
+        msg.add_alternative("<p>Duplicate text</p>", subtype="html")
+        msg.add_attachment("Private attachment", filename="notes.txt")
+        self.assertEqual(mail.body_text(msg.as_bytes()), "Héllo!\n\nAnother line.")
+        html = EmailMessage()
+        html.set_content("<head><title>Ignored</title><style>p{}</style></head><p>Hi &amp; hello</p>"
+                         "<div>Next<br>line</div><script>ignored</script>", subtype="html", cte="base64")
+        self.assertEqual(mail.body_text(html.as_bytes()), "Hi & hello\nNext\nline")
+        empty = EmailMessage()
+        empty.set_content(" ")
+        empty.add_alternative("<p>Only HTML has text</p>", subtype="html")
+        self.assertEqual(mail.body_text(empty.as_bytes()), "Only HTML has text")
+        self.assertEqual(mail.body_text(b"Content-Type: application/octet-stream\r\n\r\nblob"), "")
+        self.assertEqual(mail.body_text(b"Content-Type: text/plain; charset=not-real\r\n\r\nHey"), "Hey")
 
     async def test_mail_i_start_is_listed_once_someone_answers(self):
         server = self.server()
@@ -586,8 +744,8 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                         content={"m.relates_to": {"rel_type": "m.thread", "event_id": "$first"}})
 
         async def sync():
-            self.state.save("matrix", "s")
-            watching = chat.watch(SimpleNamespace(get=get), self.state, MATRIX, self.state.answered)
+            self.state.save("matrix/mail", "s")
+            watching = chat.watch(SimpleNamespace(get=get), self.state, MATRIX, {BOX})
             await anext(watching)
             await watching.aclose()
             await self.flush()
