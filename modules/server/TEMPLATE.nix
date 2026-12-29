@@ -63,7 +63,8 @@
 # The Matrix import supplies the private accounts file from the vault.
 # For a standalone host, import ../../modules/server/social and set
 # services.social.accountsFile (its fields are listed in social.py).
-# Every source is checked each minute. To check at once:
+# Every source is checked each minute. A manual check also rereads Inbox
+# and Sent headers since installation to recover missed mail.
 #   systemctl start matrix-social-check
 #
 # Nothing imports this file, so it cannot switch on by accident. At the end:
