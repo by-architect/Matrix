@@ -858,7 +858,11 @@ pmc publish all
 pmc republish github fdroid myrepo --version 2.3.0
 ```
 
-`pmc run` builds and starts the debug app. `pmc test` checks the version branch, the test repository, saved builds and earlier test numbers, then signs one ARM64 APK and uploads it to the test repository. The roadmap publisher labels links `test-4`, for example, and removes links for withdrawn builds. Set `PMC_ANSWER_COMING=2.3.0` if the upcoming version is unclear.
+`pmc run` builds and starts the debug app. `pmc test` checks the version branch, the test repository, saved builds and earlier test numbers, then signs one ARM64 APK and uploads it to the test repository. Set `PMC_ANSWER_COMING=2.3.0` if the upcoming version is unclear.
+
+The shared test publisher checks GitHub access before building. It uses the current checkout's GitHub origin. For example, a test of `example/Mobile` creates or reuses **Mobile Roadmap**, adds only the tested version column, and puts a link labelled `test-4` there. A withdrawal replaces the link with the newest remaining download or clears it. Existing cards and other text stay in place.
+
+Use the same updated publisher on every upload machine. It checks the public index and the server's APK files, restores missing tests, verifies their hashes and signatures, and checks for competing uploads. To repair an incomplete index without building, run `PMC_ANSWER_ADD=n PMC_ANSWER_UPLOAD=y pmc scripts publish-apk-test` from the project that owns the shared publisher. This signs and uploads the index and finishes any queued withdrawals.
 
 Keep the original signing key so testers can install updates. If an existing test app's certificate is named `Android Debug`, put `# PMC_APP_ID=org.example.app` and `# PMC_TEST_CERT_SHA256=<64 hex digits>` in `scripts/build-apk-test.sh`. Use the real base app ID and the public certificate fingerprint from a trusted earlier test APK. Check it with `pmc limited apksigner verify --print-certs <apk>`. The key and the finished test APK must match that fingerprint and any signer in the test repository. `pmc` rejects debuggable APKs and never allows `Android Debug` certificates for production.
 

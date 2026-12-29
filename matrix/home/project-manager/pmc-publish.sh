@@ -967,11 +967,19 @@ cmd_test() {
   if (( ! LEGACY_PUBLISHERS )) && [[ -z $TEST_SCRIPT ]]; then
     missing "test repository (PMC_FDROID_TEST_REPO) and publish-apk-test.sh for ${APP_ID:-this app}"
   fi
+  # The shared publisher runs in a different project. Resolve the app's
+  # origin here, before changing directories or starting the build.
+  if [[ -n $TEST_SCRIPT ]] && grep -qxF '# PMC_TEST_ROADMAP=1' "$TEST_SCRIPT"; then
+    find_github_repo
+    [[ $GH_REPO =~ ^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$ ]] ||
+      missing "GitHub origin for the test roadmap in $BRANCH_DIR"
+    export PMC_ANSWER_ROADMAP_REPO="$GH_REPO"
+  fi
   if [[ -n $TEST_SCRIPT ]] && grep -qxF '# PMC_CHECK_REPO=1' "$TEST_SCRIPT"; then
-    run_script -q "$TEST_SCRIPT" PMC_ANSWER_CHECK=y PMC_ANSWER_TEST_ID="$APP_ID" ||
+    run_script -q "$TEST_SCRIPT" PMC_ANSWER_CHECK=y PMC_ANSWER_TEST_ID="$APP_ID" PMC_TEST_SNAPSHOT="$WORK/test.json" ||
       die "Check the test repository settings above before building."
   fi
-  if repo_index test; then
+  if [[ -s $WORK/test.json ]] || repo_index test; then
     export PMC_TEST_INDEX="$WORK/test.json"
   else
     caution "Test index unavailable. Checking local builds and test repository files."

@@ -636,6 +636,7 @@ let
             { action = "fallback"; desc = "Set PMC_ANSWER_COMING=X.Y.Z if pmc cannot infer the upcoming version"; }
             { action = "signing"; desc = "Use the original test key. For an existing Android Debug certificate, set # PMC_APP_ID and # PMC_TEST_CERT_SHA256 in build-apk-test.sh. Debuggable APKs cannot be published"; }
             { action = "upload"; desc = "One signed ARM64 APK with its own test app ID. No production release or Play bundle"; }
+            { action = "roadmap"; desc = "The shared publisher restores missing test APKs and updates the version column on the GitHub origin's <repo> Roadmap"; }
             { action = "local only"; desc = "pmc build test saves the test APK without uploading"; }
           ];
         }];
@@ -728,7 +729,7 @@ let
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.1.1"
+      PMC_VERSION="2.1.2"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"
