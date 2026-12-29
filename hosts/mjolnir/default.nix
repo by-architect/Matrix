@@ -92,6 +92,7 @@ in
     # another machine (matrix voice). Put its speakers' output in
     # services.snapcast.speaker.output when they are not the default one.
     ../../modules/system/services/snapcast
+    ../../matrix/system/fingerprint-sudo # let the laptop approve sudo over SSH
     ../../matrix/system/ssh-link         # keeps the SSH links to the other machines alive
     ../../matrix/system/storage-watch    # how full every disk is; a low one is a warning (matrix log storage)
     ../../matrix/system/ssh.nix            # SSH server + /mnt/ssh-<machine> folders
@@ -228,6 +229,7 @@ in
     system = "nixos";
     architecture = "x86_64";
     access = "all";   # the machines it may reach: every one
+    sudoReaders = [ "nebuchadnezzar" ];
     batteryExist = false;
     consumableNetwork = false;
     sync = { continueOnMobileData = true; continueOnBattery = true; minBatteryPercent = 0; };

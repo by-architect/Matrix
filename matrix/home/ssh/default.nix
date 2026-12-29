@@ -77,15 +77,39 @@ let
   net = (import ../../helpers/network-helper.nix { }).forHost hostName;
   # The machines it may reach, and itself (a login to itself over the tailnet).
   listed = net.reachable // lib.optionalAttrs (net.hosts ? ${hostName}) { ${hostName} = net.hosts.${hostName}; };
+  hostPattern = name: h: lib.concatStringsSep " " (lib.unique [ name h.ip h.dns ]);
   hostBlocks = lib.mapAttrs'
     (name: h: lib.nameValuePair
-      (lib.concatStringsSep " " (lib.unique [ name h.ip h.dns ]))
+      (hostPattern name h)
       {
         HostName = h.ip;
         Port = h.sshPort;
         User = h.user;
       })
     listed;
+
+  # An existing ssh-link master would forward its own agent or none at
+  # all. Give terminal logins and direct sudo calls a separate connection.
+  # Match after the Host block so %p, host and user have their final values.
+  sudoBlocks = lib.concatMapAttrs (name: h:
+    let
+      socket = osConfig.systemd.sockets."matrix-fingerprint-sudo-${name}" or null;
+      match = kind: lib.nameValuePair
+        ''Match host ${h.ip} user ${h.user} ${kind} exec "test %p = ${toString h.sshPort} && test -t 2"''
+        (lib.hm.dag.entryAfter [ (hostPattern name h) ] {
+          ControlMaster = false;
+          ControlPath = "none";
+          ControlPersist = false;
+          # OpenSSH checks for a working IdentityAgent before forwarding.
+          # Only the usual identity files may be used to log in.
+          IdentitiesOnly = true;
+          IdentityAgent = lib.head socket.listenStreams;
+          ForwardAgent = lib.head socket.listenStreams;
+        });
+    in lib.optionalAttrs (h.nixos && socket != null) (builtins.listToAttrs [
+      (match "sessiontype shell")
+      (match ''sessiontype exec command "sudo,sudo *"'')
+    ])) net.reachable;
 in
 {
   options.programs.ssh.privateKey = lib.mkOption {
@@ -197,7 +221,7 @@ in
     programs.ssh = {
       enable = true;
       enableDefaultConfig = false;
-      settings = hostBlocks // {
+      settings = hostBlocks // sudoBlocks // {
         "*" = {
           ControlMaster = "auto";
           ControlPath = "~/.ssh/cm-%r@%h:%p";

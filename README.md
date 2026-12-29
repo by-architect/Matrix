@@ -799,6 +799,43 @@ The [host setup](matrix/system/social) refreshes a private account file from the
 <details>
 <summary><h3>ssh-link</h3></summary>
 
+#### Approve remote sudo with a fingerprint
+
+On Nebuchadnezzar, open `ssh mjolnir` or `ssh-mjolnir` and use sudo as usual.
+When sudo needs authentication, the laptop shows **sudo on mjolnir**. Touch the
+reader once. A missed scan or a 12-second timeout brings up the server password
+prompt. To go straight to the password, connect with `ssh -a mjolnir`.
+
+**Only touch the reader for a request you just made.** Another process running
+as your account on the server could also request a scan while the connection
+is open. The notification identifies the server but cannot confirm the command.
+The laptop checks for an active, unlocked local session and sends a signed
+reply. This check sends no fingerprint data or private key over SSH.
+
+After these settings reach `main`, run the following on the laptop in order.
+
+```sh
+matrix build
+matrix vault create-key fingerprint-sudo
+matrix build mjolnir
+ssh -t mjolnir 'sudo -k id -u'
+```
+
+The last command requests a fresh check and should print `0`. The pairing step
+creates a separate key per destination under `/var/lib/matrix-fingerprint-sudo`
+and puts only its public half in the vault. Run it again after reinstalling the
+laptop or adding a server, then rebuild the destination. Existing keys are reused.
+
+To add another trusted NixOS server, import [fingerprint-sudo](matrix/system/fingerprint-sudo)
+on both computers and set `matrix.machine.sudoReaders = [ "nebuchadnezzar" ];`
+on the server. The reader needs SSH access, an enrolled finger, desktop
+notifications and [the Matrix SSH client settings](matrix/home/ssh). Remove
+the reader from the list and rebuild the server to revoke access.
+
+Terminal logins and direct `ssh -t mjolnir 'sudo …'` commands use a separate
+connection for fingerprint requests. Background jobs keep using ssh-link.
+If a tmux pane outlives its SSH login, open a fresh shell to use the reader again.
+
 </details>
 
 <details>
