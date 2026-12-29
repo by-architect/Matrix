@@ -117,7 +117,9 @@ let
   # Only the system build, switch and cleanup run as root. Pin the checkout,
   # host and commands in the Nix store so the caller cannot supply arguments.
   matrixCheckout = "${net.self.home}/Matrix";
-  cleanActions = [ "clean" "clean-docker" "clean-deep" "clean-preview" "clean-preview-deep" "clean-report" ];
+  buildLock = "/run/matrix-build.lock";
+  dockerLock = (import ../../../modules/server/openshell/load-image.nix { inherit pkgs; }).lock;
+  cleanActions = [ "clean" "clean-deep" "clean-preview" "clean-preview-deep" "clean-report" ];
   systemJob = pkgs.writeShellScript "matrix-system-${hostName}" ''
     set -euo pipefail
     export PATH=/run/current-system/sw/bin
@@ -127,19 +129,46 @@ let
     trap 'exit 130' INT
     # Only root can write here. The link also keeps the result from cleanup.
     built=/run/matrix-build
-    # An older worker can leave nixos-rebuild's transient service running.
-    # Direct switches hold the NixOS lock too. Probe it, then release it
-    # so switch-to-configuration can take it itself. Check again after
-    # building, before nixos-rebuild changes the default system profile.
-    if [[ $1 == build || $1 == switch || $1 == clean-deep ]]; then
-      unit=nixos-rebuild-switch-to-configuration.service
-      lock=/run/nixos/switch-to-configuration.lock
+    unit=nixos-rebuild-switch-to-configuration.service
+    lock=/run/nixos/switch-to-configuration.lock
+    show_jobs() {
+      echo "Current systemd jobs on ${hostName} (running services can hold up activation)" >&2
+      timeout 10s systemctl list-jobs --no-legend --no-pager >&2 || true
+    }
+    defer() {
+      echo "Deferring cleanup on ${hostName}. $1" >&2
+      exit 75
+    }
+    # Build preparation runs inside the worker's shared build lock. Routine
+    # and deep cleanup need exclusive access. Reports and previews take no locks.
+    case "$1" in
+      clean | clean-deep)
+        exec 6<${buildLock}
+        flock -n 6 || defer "A Matrix build or update is running."
+        ;;
+      build | switch | prepare)
+        exec 6<${buildLock}
+        flock -sn 6 || { echo "Matrix cleanup is running. Retry when it finishes." >&2; exit 75; }
+        ;;
+    esac
+    # An older worker can leave a transient service running. Direct NixOS
+    # switches take the lock themselves. Cleanup must hold it, not probe it.
+    if [[ $1 == clean || $1 == clean-deep || $1 == prepare ]]; then
+      state="$(systemctl show --property=ActiveState --value "$unit")"
+      [[ $state == inactive || $state == failed ]] || defer "$unit is $state."
+      exec 4>>${dockerLock}
+      flock -n 4 || defer "A Docker image import or cleanup is running."
+      mkdir -p "''${lock%/*}"
+      exec 5>>"$lock"
+      flock -n 5 || defer "NixOS activation is running."
+    elif [[ $1 == build || $1 == switch ]]; then
+      # Release the probe before switch-to-configuration takes its own lock.
       state="$(systemctl show --property=ActiveState --value "$unit")"
       if [[ $state != inactive && $state != failed ]] ||
          { [[ -e $lock ]] && ! flock -n "$lock" true; }; then
-        echo "Another NixOS installation is running. Wait for it to finish before trying again." >&2
+        echo "Another NixOS installation is running. Wait for it to finish before rebuilding." >&2
         echo "Check systemctl status $unit and systemctl list-jobs on this host." >&2
-        if [[ $1 == clean-deep ]]; then exit 75; fi
+        show_jobs
         exit 1
       fi
     fi
@@ -160,10 +189,61 @@ let
         # The private worker already survives disconnects. Keep activation
         # in its terminal so --stop-force reaches it as well as nixos-rebuild.
         export NIXOS_REBUILD_NO_SYSTEMD_RUN=1
-        exec nixos-rebuild switch --store-path "$system"
+        # Keep the switch in the foreground for Ctrl+C. Stop the progress
+        # reporter and its sleep together, including on an interrupted switch.
+        (
+          trap 'kill "$timer" 2>/dev/null || true; wait "$timer" 2>/dev/null || true; exit 0' TERM
+          while true; do
+            sleep 30 & timer=$!
+            wait "$timer"
+            echo "Still waiting for NixOS activation."
+            show_jobs
+          done
+        ) &
+        reporter=$!
+        trap 'kill "$reporter" 2>/dev/null || true; wait "$reporter" || true' EXIT
+        rc=0
+        nixos-rebuild switch --store-path "$system" || rc=$?
+        kill "$reporter" 2>/dev/null || true
+        wait "$reporter" || true
+        trap - EXIT
+        if (( rc != 0 )); then
+          echo "NixOS activation failed (exit $rc)." >&2
+          show_jobs
+          exit "$rc"
+        fi
+
+        # Check the new generation, even if the old one had no project shells.
+        image=matrix-project-shell-image.service
+        if [[ -f $system/etc/systemd/system/$image ]]; then
+          echo "NixOS activation finished. Preparing project sessions with $image."
+          timeout --foreground -k 10s 32m systemctl start "$image" || rc=$?
+          if (( rc != 0 )); then
+            # systemctl normally returns 1 for any failed oneshot. Recover
+            # the loader's own status only for a normal process exit.
+            result="$(timeout 10s systemctl show -p Result --value "$image" || true)"
+            if [[ $result == timeout || $rc == 124 ]]; then
+              echo "$image timed out." >&2
+              rc=124
+            elif [[ $result == exit-code ]]; then
+              status="$(timeout 10s systemctl show -p ExecMainStatus --value "$image" || true)"
+              if [[ $status =~ ^[1-9][0-9]*$ ]] && (( status <= 255 )); then rc=$status; fi
+            fi
+            echo "$image failed after activation (exit $rc). Check journalctl -u $image." >&2
+            timeout 10s journalctl -b --no-pager -n 30 -u "$image" >&2 || true
+            exit "$rc"
+          fi
+        fi
+        ;;
+      prepare)
+        exec nix-collect-garbage
         ;;
       ${builtins.concatStringsSep " | " cleanActions})
         ${builtins.readFile ./clean.sh}
+        # Keep the user's generation cleanup under the same locks as the system pass.
+        if [[ $1 == clean-deep ]]; then
+          runuser -u ${lib.escapeShellArg net.self.user} -- nix-collect-garbage --delete-older-than 30d
+        fi
         ;;
       *) exit 2 ;;
     esac
@@ -178,6 +258,8 @@ let
     name = "matrix-build-worker";
     runtimeInputs = with pkgs; [ coreutils findutils git openssh util-linux jq ];
     runtimeEnv.MATRIX_SYSTEM_JOB = "${systemJob}";
+    runtimeEnv.MATRIX_BUILD_LOCK = buildLock;
+    runtimeEnv.MATRIX_MIN_BUILD_GIB = toString cfg.minBuildFreeGiB;
     runtimeEnv.MATRIX_BUILD_REPO = if mainRepo == null then "" else mainRepo.url;
     runtimeEnv.MATRIX_SECURITY_CHECK = lib.getExe securityCheck;
     runtimeEnv.MATRIX_RUNNING_LOCK = "${../../../flake.lock}";
@@ -558,8 +640,8 @@ let
           { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
           { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
           { action = "clean [host]"; desc = "Clean up Nix, temporary files and Docker. Use --dry-run to preview or --report to see disk usage."; }
-          { action = "<any of these> --stop"; desc = "Safely stop that job, like matrix build --stop or matrix update mjolnir --stop"; }
-          { action = "<any of these> --stop-force"; desc = "Interrupt even during installation. This can leave the system partly configured."; }
+          { action = "<any of these> --stop"; desc = "Stop the job running on the chosen host. For example, matrix build --stop also stops an update."; }
+          { action = "<any of these> --stop-force"; desc = "Use the original command to interrupt even during installation. This can leave the system partly configured."; }
           { action = "<any of these> --log"; desc = "Show the last log of that job, like matrix build --log"; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
@@ -635,14 +717,13 @@ let
             then "Stop watching a routine or deep cleanup. It continues in the background. Previews, reports and OpenShell review run in the foreground."
             else "Stop following the log. The job continues in the background."; }
           { action = "already busy"; desc = if name == "clean"
-            then "During a build or update, only routine Docker cleanup runs. Retry --deep when the host is free."
+            then "Routine and deep cleanup exit 75 during builds, updates, activation or Docker imports. A routine request follows an existing cleanup. Retry --deep when the host is free."
             else "Follow the running Matrix job. If another NixOS installation is running outside Matrix, wait for it to finish and try again."; }
           { action = "--log"; desc = "Show the last saved ${name} log, finished or still running, without starting a job."; }
-          { action = "--stop"; desc = "Safely end the running ${name} and release its locks.${
-            lib.optionalString (name != "clean") " Refuse to interrupt installation."}"; }
+          { action = "--stop"; desc = "Stop any build, update, security update or cleanup on the chosen host. Installation is protected."; }
           { action = "--stop-force"; desc = if name == "clean"
-            then "Same as --stop for cleanup. Files already deleted stay deleted."
-            else "Interrupt even during installation, as in matrix ${name} mjolnir --stop-force. This can leave the system partly configured."; }
+            then "Stop only a cleanup. Files already deleted stay deleted."
+            else "Use the original command, as in matrix ${name} mjolnir --stop-force. Interrupting installation can leave the system partly configured."; }
         ] ++ lib.optionals (name == "clean") [
           { action = "Docker"; desc = "If running, remove dangling images and eligible build cache older than 7 days. Keep containers, volumes and networks."; }
           { action = "--deep"; desc = "Also remove all images unused by containers, Nix generations older than 30 days and archived journals beyond 14 days or 1G. Local runs permanently empty home Trash on the system disk."; }
@@ -651,10 +732,13 @@ let
           { action = "--report"; desc = "Show disk usage for the system, Nix store, temporary files, journals, Docker and local home Trash."; }
         ] ++ lib.optional (name == "clean" && cfg.cleanAbovePercent != null) {
           action = "automatic";
-          desc = "Run routine cleanup once when / exceeds ${toString cfg.cleanAbovePercent}% used. Keep home Trash.";
+          desc = "Run routine cleanup once when / exceeds ${toString cfg.cleanAbovePercent}% used. If busy, check again next minute. Keep the home Trash.";
         } ++ lib.optional (name == "security-update") {
           action = "timer";
           desc = "The main user's matrix-security-update.timer runs this same command. See security-*.log in the builds folder.";
+        } ++ lib.optional (name != "clean") {
+          action = "space";
+          desc = "Check for ${toString cfg.minBuildFreeGiB} GiB free on /nix/store and 2 GiB on /tmp. If low, collect unreferenced Nix files and check again.";
         } ++ lib.optional (name == "build") {
           action = "build <phone> [adb|adb:<serial>]";
           desc = "Build here with Nixup and apply on the phone. The default uses its configured connection.";
@@ -1045,6 +1129,12 @@ in
       description = "The built matrix CLI.";
     };
 
+    minBuildFreeGiB = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 15;
+      description = "Minimum free GiB on the Nix store filesystem before a Matrix build.";
+    };
+
     cleanAbovePercent = lib.mkOption {
       type = lib.types.nullOr (lib.types.ints.between 1 99);
       default = null;
@@ -1053,9 +1143,9 @@ in
         Run `matrix clean` when the system disk exceeds this percent used.
 
         Check / every minute as the main user. Clean once until usage falls
-        back to this percentage or lower. During a build, run only routine
-        Docker cleanup and retry afterwards. Keep Trash and Nix generations.
-        Leave null to disable it.
+        back to this percentage or lower. Wait for builds, updates, activation
+        and image imports. Keep home Trash and Nix generations. Leave null
+        to disable it.
       '';
     };
 
@@ -1212,7 +1302,7 @@ in
         commands = map (action: {
           command = "${systemJob} ${action}";
           options = [ "NOSETENV" "NOPASSWD" ];
-        }) ([ "build" "switch" ] ++ cleanActions);
+        }) ([ "build" "switch" "prepare" ] ++ cleanActions);
       }];
 
       # inotify needs one watch per folder, counted per user. The kernel's
@@ -1238,6 +1328,7 @@ in
       # ~/.local/share kept the user's own programs (home-manager, fct) out,
       # and tmpfiles itself then refused to fix anything below it.
       systemd.tmpfiles.rules = [
+        "f ${buildLock} 0600 ${net.self.user} root -"
         "d /home/${hostConfig.user.name}/.local - ${hostConfig.user.name} users -"
         "d /home/${hostConfig.user.name}/.local/share - ${hostConfig.user.name} users -"
         "Z /home/${hostConfig.user.name}/.local/share/matrix - ${hostConfig.user.name} users -"

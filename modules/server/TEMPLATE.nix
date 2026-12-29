@@ -9,6 +9,9 @@
 #        services.<app>.port = 8020;
 #
 # Example for a host with T3 Code project shells:
+#   services.t3code.projectHosts = [ "workstation" ];
+# Include the local host name. The project image loads after activation
+# and on first use. Check it with journalctl -b -u matrix-project-shell-image.
 #   services.t3code.skillPool = ../../matrix/skills;
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude can edit. Stop and
@@ -49,9 +52,16 @@
 #   skills = [ ../../matrix/skills/matrix ];
 # To keep an attached skill read-only, set readOnlySkills = true on that
 # shell. Matrix does this for system-helper on every NixOS host.
+# The shell also mounts this host's ~/Matrix read-only at /sandbox/Matrix.
 #   matrix shell system-helper
+#   ls /sandbox/Matrix/hosts
 #   system-helper --host mjolnir journalctl -b -p err
 #   matrix update mjolnir --log
+# Only the host helper service joins the group for read-only storage checks.
+# Use the same commands on peers allowed by matrix.machine.access.
+#   system-helper du /var/lib
+#   system-helper --host mjolnir docker system df -v
+#   system-helper --host mjolnir du server-data
 # On a machine without a model relay, set services.openshell.proxyKey = null
 # and services.openshell.address = "127.0.0.1" for a local gateway.
 # Import ../../modules/server/planner to run the separate planner shell.

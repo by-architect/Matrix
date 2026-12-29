@@ -81,27 +81,25 @@ case "$1" in
     fi
     exit 0
     ;;
-  clean | clean-deep | clean-docker) ;;
+  clean | clean-deep) ;;
   *) exit 2 ;;
 esac
 
-# During a Matrix build only Docker's routine cleanup is allowed.
+# The system job holds the build, activation and image import locks throughout.
 if [[ $1 == clean-deep ]]; then
   echo "Removing Nix generations older than 30 days and unreachable files."
   nix-collect-garbage --delete-older-than 30d
   echo "Removing archived journal files beyond 14 days or 1G."
   journalctl --vacuum-time=14d
   journalctl --vacuum-size=1G
-elif [[ $1 == clean ]]; then
+else
   echo "Collecting unreachable Nix files and keeping all generations."
   nix-collect-garbage
 fi
-if [[ $1 != clean-docker ]]; then
-  echo "Deduplicating identical Nix store files."
-  nix-store --optimise
-  echo "Cleaning temporary files under systemd retention rules."
-  systemd-tmpfiles --clean
-fi
+echo "Deduplicating identical Nix store files."
+nix-store --optimise
+echo "Cleaning temporary files under systemd retention rules."
+systemd-tmpfiles --clean
 if docker_running; then
   if [[ $1 == clean-deep ]]; then
     echo "Removing all images unused by containers, including tagged and local Matrix images."

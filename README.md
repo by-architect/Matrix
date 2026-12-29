@@ -202,28 +202,29 @@ Use `matrix clean --openshell --dry-run` to list retired project environments an
 
 Previews, reports and OpenShell review run in the foreground without replacing the cleanup log. Previews show current candidates and retention rules. Docker and Nix decide what can be freed when cleanup runs.
 
-**During a build, update or security update**, `matrix clean` runs only routine Docker cleanup. The build continues with a separate log. Run `matrix clean` again after the build to include Nix and temporary files. If the host is busy, `--deep` exits with code 75. Retry when the job finishes.
+**During a build, update, security update, NixOS activation or Docker image import**, routine and deep cleanup exit with code 75 without deleting anything. Retry a manual cleanup when the operation ends. The automatic timer checks again on its own. Matrix uses the same lock for Docker imports and both prune commands.
+
+Before a build, Matrix checks for 15 GiB free on the Nix store filesystem and 2 GiB on `/tmp`. Set `services.matrix.minBuildFreeGiB` to change the store minimum. If space is low, Matrix collects unreferenced Nix files once and checks again. This step keeps generations, Docker data and Trash. If the check still fails, free space on the named filesystem and rerun the command.
 
 For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running `build`, `update` or `security-update` while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
-To end a job, add `--stop` to the command that started it:
+Add `--stop` to any of the four commands to stop whichever job is running on the selected host. For example, `matrix build --stop` stops a local update, and `matrix update mjolnir --stop` stops a build on mjolnir. This works for automatic jobs and phone builds too. Naming a phone limits the stop to that phone’s build.
 
-| Command | What it stops |
-| --- | --- |
-| `matrix build --stop` | The build running on this machine, including a phone build |
-| `matrix update mjolnir --stop` | The update running on mjolnir |
-| `matrix security-update --stop` | A manual or automatic security update |
-| `matrix clean --stop` | A manual or automatic cleanup. Files already deleted stay deleted. |
+The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. Stopping cleanup cannot restore files it already deleted.
 
-The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. If another kind of job is running, the command leaves it alone and shows how to stop it.
-
-`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, `matrix build mjolnir --stop-force` interrupts the build on mjolnir even at that stage. **This can leave the system partly configured.** Use the same action and host that started the job. Both machines need the updated command for a remote stop with `--stop-force`.
+`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, use `--stop-force` with the original action and host, for example `matrix build mjolnir --stop-force`. **This can leave the system partly configured.** Both machines need the updated command for a remote stop with `--stop-force`.
 
 On NixOS, Matrix keeps the installation in its own worker so a forced stop reaches it. An older build can leave `nixos-rebuild-switch-to-configuration.service` running after its worker exits. Matrix checks for another installation before building and again before changing the default system. If it finds one, run `systemctl list-jobs` on the target host to see what is holding it up. Retry the build once that installation ends.
 
+During activation the build log lists systemd jobs every 30 seconds. Look for a running service ahead of a waiting target. On project hosts, Matrix starts `matrix-project-shell-image.service` **after activation**. A failed import fails the Matrix command and leaves the new system active. Read `journalctl -b -u matrix-project-shell-image.service` for the import log. After fixing the error, run `sudo systemctl start matrix-project-shell-image.service` to retry just that image. A boot timer and `pm shell` also check the image before use.
+
+The shared loader checks Docker storage before loading a missing image. It budgets twice the archive size or the size of the Nix files that make up the image, plus 1 GiB. That allows room for temporary files and unpacking. It is an estimate. The loader allows 25 minutes including lock waits and one retry for a missing lease, connection reset or deadline error. Each image service has a 30-minute startup limit. A failed stream or importer stops the other process and logs the error. Disk exhaustion ends the import immediately.
+
+The gateway waits for `matrix-openshell-images.service`. A named shell such as `notes` waits for `matrix-openshell-image-notes.service`. These image jobs run separately so that restarting a gateway or retrying a provider sign-in cannot repeatedly restart a failed import. Check the image unit's journal when a dependent service fails to start.
+
 Both stop options let Git finish changing the checkout. Stopping an update restores `flake.lock` unless the change is already committed. In that case the commit stays and the next `matrix update` pushes it.
 
-After `matrix clean --stop`, automatic cleanup waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
+After you stop an automatic cleanup, it waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
 
 These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to build and switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
@@ -239,7 +240,7 @@ Logos restarts every day at **03:00 local time**, even when asleep. In [the phon
 
 On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs routine `matrix clean` on that host. It keeps home Trash, Nix generations, tagged images, archived journals and OpenShell environments. A full backup drive cannot trigger cleanup.
 
-After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. During a build, the timer runs routine Docker cleanup once, then retries routine cleanup after the build if the disk is still too full. If cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
+After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. A deferred or failed cleanup leaves the timer ready to retry the next minute. After a successful or failed build, it cleans only if the disk is still too full. Each boot starts with a fresh check.
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 
@@ -347,13 +348,16 @@ For direct checks, open `matrix shell system-helper` and run these commands **in
 
 ```sh
 system-helper hosts
+ls /sandbox/Matrix/hosts
 system-helper report
 system-helper systemctl --failed
 system-helper journalctl -b -p err -n 80
 system-helper --host mjolnir journalctl -b -1 -u sshd.service
 system-helper --host mjolnir systemd-analyze critical-chain
 system-helper df -h
-system-helper du /var
+system-helper du /var/lib
+system-helper --host mjolnir du server-data
+system-helper --host mjolnir docker system df -v
 system-helper gdu /var/log
 matrix build --log
 matrix update mjolnir --log
@@ -361,9 +365,29 @@ matrix update mjolnir --log
 
 Use the `system-helper` prefix for host tools. A bare `df` shows the sandbox. Run `system-helper --help` for the supported options and phone commands. Scans stay on one filesystem and skip symbolic links and automatic mounts. Long checks time out and long output keeps the last 256 KiB. Logs can contain private information.
 
+**Storage checks** work on the local NixOS host and its allowed NixOS peers. Prefix each command below with `system-helper` or `system-helper --host NAME`. Leave out `sudo`.
+
+| What to check | Commands |
+| --- | --- |
+| Protected directories | `du /`, `du /var/lib`, `du /var/lib/docker`, `du /var/lib/docker/containerd`, `du /root`, `du /opt` |
+| Server application data | `du server-data` uses the selected host user's `~/Storage/Data/AppData/server` |
+| Docker disk use | `docker system df`, `docker system df -v`, `docker ps -a --size` |
+| Docker images, volumes and build cache | `docker image ls -a`, `docker volume ls`, `docker builder du` |
+| Btrfs space and device errors | `btrfs filesystem usage /`, `btrfs filesystem df /`, `btrfs device stats /` |
+| Btrfs subvolumes and snapshots | `btrfs subvolume list /`, `btrfs subvolume list -s /` |
+| Nix store references and unused paths | `nix-store --gc --print-roots`, `nix-store --gc --print-dead` |
+| Installed system generations | `nix-env --list-generations -p /nix/var/nix/profiles/system` |
+| Deleted files still open | `lsof +L1` |
+
+The seven size checks accept `du PATH` or `du -xhd1 PATH` and show one level of directories. The server data folder also accepts its full path on the target host. Other allowed `du` paths and all `gdu` scans use ordinary permissions.
+
+Only the host's helper service gets the `matrix-system-helper` group. It sends each request to a separate host service for that tool, which checks the arguments again. The shell gets no administrator rights or direct access to Docker or the Nix daemon. Cleanup, deletion, counter resets and extra options are blocked. Reports can reveal private paths and container details.
+
 The host checks each request against a fixed list. It uses the current machine's outgoing `matrix.machine.access` rules and the trusted host list. Both NixOS peers need the new configuration. For reachable Android phones, the helper supports a few fixed checks over SSH. Use `matrix build PHONE --log` on the computer that built the phone.
 
-The sandbox gets a read-only skill and a private socket. SSH keys, the host filesystem, the general network proxy and build tools stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
+The shell mounts the local host's `~/Matrix` read-only at `/sandbox/Matrix`. The folder must exist when the shell starts. Keep secrets outside it because the shell can read files Git ignores. Open `/sandbox/Matrix/hosts/<name>/default.nix` to compare settings with the logs. The files stay local even with `--host` and may differ from the running system.
+
+The sandbox also gets a read-only skill and a private socket. SSH keys, the rest of the home folder, the general network proxy and build tools stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
 
 #### Independent sandboxes at startup
 

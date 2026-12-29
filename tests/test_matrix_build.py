@@ -69,6 +69,7 @@ BUILD_WORKER="$FIXTURE/bin/worker"
 SHELL_CLI="${SHELL_CLI:-}"
 export MATRIX_SYSTEM_JOB="$HOME/system-job"
 export MATRIX_RUNNING_LOCK="$HOME/running.lock"
+export MATRIX_BUILD_LOCK="$HOME/run.lock" MATRIX_MIN_BUILD_GIB=15
 export MATRIX_SECURITY_CHECK="$FIXTURE/bin/security-check"
 help_wanted() { return 1; }
 C_ERROR="${RED:-}" C_RESET="${RED:+<}"
@@ -77,7 +78,7 @@ fail() { echo "$*" >&2; }
 STUB = r"""
 set -eu
 tool=${0##*/}
-echo "$tool $*" >> "$HOME/calls"
+if [[ $tool != runuser ]]; then echo "$tool $*" >> "$HOME/calls"; fi
 pause() {
   for _ in {1..200}; do
     [[ -e "$HOME/$1" ]] || break
@@ -95,17 +96,43 @@ case "$tool" in
     ;;
   sudo)
     [[ $# == 3 && $1 == -n && $2 == "$HOME/system-job" && ! -t 0 ]]
-    [[ $3 =~ ^(build|switch|clean(-docker|-deep|-preview|-preview-deep|-report)?)$ ]]
+    [[ $3 =~ ^(build|switch|prepare|clean(-deep|-preview|-preview-deep|-report)?)$ ]]
     if [[ -n ${DENY_SUDO:-} ]]; then echo "permission denied" >&2; exit 1; fi
     shift
     exec "$@"
     ;;
   systemctl)
+    if [[ $1 == list-jobs ]]; then
+      echo "12 docker-matrix-server-openshell.service start running"
+      echo "13 multi-user.target start waiting"
+      exit
+    fi
+    if [[ $* == "start matrix-project-shell-image.service" ]]; then
+      [[ ${IMPORT_RC:-0} == 0 ]]
+      exit
+    fi
+    if [[ $* == "show -p Result --value matrix-project-shell-image.service" ]]; then
+      echo "${IMPORT_RESULT:-exit-code}"
+      exit
+    fi
+    if [[ $* == "show -p ExecMainStatus --value matrix-project-shell-image.service" ]]; then
+      echo "$IMPORT_RC"
+      exit
+    fi
     if [[ $* == "show --property=ActiveState --value nixos-rebuild-switch-to-configuration.service" ]]; then
       echo "${SWITCH_STATE:-inactive}"
       exit "${SHOW_RC:-0}"
     fi
     [[ $* == "is-active --quiet docker.service" && ${DOCKER_RUNNING:-1} == 1 ]]
+    ;;
+  runuser)
+    [[ $1 == -u && $3 == -- ]]
+    case "$HOME:$2" in
+      */mjolnir:server|*/nebuchadnezzar:laptop|*/osiris:public) ;;
+      *) exit 90 ;;
+    esac
+    shift 3
+    exec "$@"
     ;;
   docker)
     [[ $DOCKER_HOST == unix:///run/docker.sock && $BUILDX_BUILDER == default ]]
@@ -140,6 +167,13 @@ case "$tool" in
     ;;
   df)
     if [[ $* == "-h -- /" ]]; then echo "10G /"; exit; fi
+    if [[ $* == "-k --output=avail -- /nix/store" || $* == "-k --output=avail -- /tmp" ]]; then
+      space="${NIX_FREE:-33554432}"
+      if [[ $4 == /tmp ]]; then space="${TMP_FREE:-33554432}"; fi
+      if [[ -e $HOME/collected ]]; then space="${AFTER_FREE:-$space}"; fi
+      printf 'Avail\n %s\n' "$space"
+      exit
+    fi
     [[ $* == "--output=pcent -- /" ]] || exit 92
     printf 'Use%%\n %s%%\n' "$DISK_PERCENT"
     exit "${DF_RC:-0}"
@@ -267,6 +301,7 @@ case "$tool" in
       [[ $* == "build --flake $HOME/Matrix#$CURRENT_HOST --impure" && $PWD == "$HOME/run" ]]
       echo "building $CURRENT_HOST"
       pause hold-build
+      if [[ -n ${SYSTEM_BUILD_RC:-} ]]; then exit "$SYSTEM_BUILD_RC"; fi
       mkdir -p "$HOME/new-system"
       ln -s "$HOME/new-system" result
       exit
@@ -285,13 +320,17 @@ case "$tool" in
     ;;
   nix-collect-garbage)
     if [[ ${1:-} == --dry-run ]]; then echo "2 store paths would be freed"; fi
-    pause hold-clean ;;
+    pause hold-clean
+    if [[ $# == 0 ]]; then touch "$HOME/collected"; fi
+    ;;
   nix-store) [[ $* == --optimise ]] ;;
   systemd-tmpfiles)
     if [[ $* == "--dry-run --clean" ]]; then echo "Would remove /tmp/expired"
     else [[ $* == --clean ]]; fi ;;
   journalctl)
-    if [[ $* == --disk-usage ]]; then echo "Journals occupy 2G."
+    if [[ ${!#} == matrix-project-shell-image.service ]]; then
+      echo "failed commit on ref: commit failed: lease does not exist: not found"
+    elif [[ $* == --disk-usage ]]; then echo "Journals occupy 2G."
     else [[ $* == --vacuum-time=14d || $* == --vacuum-size=1G ]]; fi ;;
   du) echo "4G ${*:3}" ;;
   *) exit 93 ;;
@@ -336,7 +375,11 @@ class MatrixBuild(unittest.TestCase):
             script = script.replace("/run/current-system/sw/bin", str(bin_dir))
             script = script.replace(f"/home/{user}/Matrix", str(home / "Matrix"))
             script = script.replace("/run/matrix-build", str(home / "run"))
+            script = script.replace("/run/matrix-docker.lock", str(home / "docker.lock"))
+            (home / "run.lock").touch()
+            (home / "docker.lock").touch()
             script = script.replace("/run/nixos/switch-to-configuration.lock", str(home / "switch-to-configuration.lock"))
+            script = script.replace("sleep 30 & timer=", "sleep 0.25 & timer=")
             helper = home / "system-job"
             helper.write_text("#!/usr/bin/env bash\n" + script)
             helper.chmod(0o700)
@@ -347,7 +390,7 @@ class MatrixBuild(unittest.TestCase):
         # A copied file logger wrapper would find itself first on the test PATH.
         tools = os.pathsep.join(folder for folder in os.get_exec_path()
                                 if not (Path(folder) / ".fct-shims").exists())
-        for name in ("bash", "date", "flock", "ln", "mkdir", "readlink", "rm", "sleep", "true", "xargs"):
+        for name in ("bash", "date", "flock", "ln", "mkdir", "readlink", "rm", "sleep", "true", "timeout", "touch", "xargs"):
             (bin_dir / name).symlink_to(shutil.which(name, path=tools))
         for name, script in [("matrix", PREAMBLE + self.matrix), ("stub", STUB),
                              ("worker", (MODULE / "build-worker.sh").read_text())]:
@@ -355,7 +398,7 @@ class MatrixBuild(unittest.TestCase):
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
         for name in ("ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-store "
-                     "curl vulnix logger systemctl switch-to-configuration findmnt df du journalctl systemd-tmpfiles").split():
+                     "curl vulnix logger systemctl switch-to-configuration runuser findmnt df du journalctl systemd-tmpfiles").split():
             (bin_dir / name).symlink_to("stub")
         self.mounts()
         (self.root / "tmp").mkdir()
@@ -749,10 +792,10 @@ class MatrixBuild(unittest.TestCase):
                 script, _ = rule["commands"][0]["command"].rsplit(" ", 1)
                 self.assertEqual(rule["commands"], [
                     dict(command=f"{script} {action}", options=["NOSETENV", "NOPASSWD"])
-                    for action in ("build", "switch", "clean", "clean-docker", "clean-deep",
+                    for action in ("build", "switch", "prepare", "clean", "clean-deep",
                                    "clean-preview", "clean-preview-deep", "clean-report")])
                 home = self.root / host
-                for args in [[], ["unknown"], ["switch", "--flake", "/tmp/other"], ["clean", "-v"]]:
+                for args in [[], ["unknown"], ["clean-docker"], ["switch", "--flake", "/tmp/other"], ["clean", "-v"]]:
                     result = sp.run([home / "system-job", *args], env=dict(self.env, HOME=str(home)))
                     self.assertEqual(result.returncode, 2)
                 self.assertFalse((home / "calls").exists())
@@ -883,7 +926,7 @@ class MatrixBuild(unittest.TestCase):
 
     def test_deep_defers_during_an_external_installation(self):
         (self.root / "bin/docker").symlink_to("stub")
-        self.assertIn("Another NixOS installation", self.call("clean", "--deep", SWITCH_STATE="active", code=75))
+        self.assertIn("Deferring cleanup", self.call("clean", "--deep", SWITCH_STATE="active", code=75))
         calls = (self.local / "calls").read_text()
         for forbidden in ("nix-collect-garbage", "docker ", "journalctl", "systemd-tmpfiles"):
             self.assertNotIn(forbidden, calls)
@@ -905,6 +948,7 @@ class MatrixBuild(unittest.TestCase):
         for folder in ("files", "info"):
             self.assertEqual(list((trash / folder).iterdir()), [])
         self.assertTrue((external / "keep").exists())
+        self.assertNotIn("docker.service", (self.local / "calls").read_text())
 
     def test_deep_skips_redirected_trash_and_mounts_even_on_the_same_disk(self):
         data = self.local / "my data"
@@ -1042,9 +1086,8 @@ class MatrixBuild(unittest.TestCase):
         calls = (self.local / "calls").read_text()
         self.assertEqual(calls.count("merge --ff-only"), 1)
 
-    def test_clean_during_a_build_skips_old_builds_and_hides_the_build_log(self):
+    def test_clean_during_build_or_update_runs_nothing_and_never_follows_the_build(self):
         (self.root / "bin/docker").symlink_to("stub")
-        old = "old localhost/matrix-t3code:" + "1" * 32
         for home, args, action in [(self.local, [], "build"), (self.remote, ["mjolnir"], "update")]:
             with self.subTest(host=home.name):
                 keep = home / ".local/share/Trash/files/example"
@@ -1052,62 +1095,152 @@ class MatrixBuild(unittest.TestCase):
                 keep.touch()
                 hold = self.hold(home, "hold-build")
                 job = self.start(home, f"building {home.name}", action)
-                output = self.call("clean", *args, DOCKER_IMAGES=old)
-                self.assertIn("Only cleaning dangling Docker images", output)
-                self.assertIn("reclaimed image space", output)
-                self.assertIn("reclaimed builder space", output)
-                self.assertIn(f"matrix clean {home.name} finished (exit 0)", output)
+                output = self.call("clean", *args, code=75)
+                self.assertIn(f"matrix {action} is running", output)
+                self.assertIn("Deferring", self.call("clean", *args, "--deep", code=75))
                 self.assertNotIn(f"building {home.name}", output)
                 self.assertTrue(keep.exists())
-                self.assertIn("busy", self.call("clean", *args, "--deep", code=75))
-                calls = (home / "calls").read_text()
-                for unwanted in ["nix-store", "nix-collect-garbage", "docker image rm", "systemd-tmpfiles", "--all", "system-job clean\n"]:
-                    self.assertNotIn(unwanted, calls)
-                self.assertIsNone(job.poll())
+                self.assertIn("Deferring", self.auto_clean(home, 95, code=75))
+                # Calling the passwordless helper directly cannot bypass the worker.
+                for mode in ("clean", "clean-deep"):
+                    result = sp.run([home / "system-job", mode], env=dict(self.env, HOME=str(home)),
+                                    capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 75, result.stderr)
+                for unwanted in ["nix-env", "nix-collect-garbage", "docker "]:
+                    self.assertNotIn(unwanted, (home / "calls").read_text())
                 hold.unlink()
-                output = job.communicate(timeout=5)[0]
-                self.assertEqual(job.returncode, 0, output)
-                self.assertNotIn("reclaimed", output)
-                self.call("clean", *args)
-                self.assertEqual((home / "calls").read_text().splitlines().count("nix-collect-garbage "), 1)
+                self.assertEqual(job.wait(timeout=5), 0)
+                self.auto_clean(home, 95)
+                self.auto_clean(home, 95)
+                self.assertEqual((home / "calls").read_text().count("docker builder prune"), 1)
+                self.assertTrue(keep.exists())
 
-    def test_clean_during_an_installation_can_be_joined_and_stopped(self):
-        docker = self.root / "bin/docker"
-        docker.write_text('#!/usr/bin/env bash\necho "docker $*" >> "$HOME/calls"\n'
-                          'while [[ -e $HOME/hold-docker ]]; do sleep 0.05; done\n')
-        docker.chmod(0o700)
-        hold = self.hold(self.local, "hold")
-        self.hold(self.local, "hold-docker")
-        job = self.start(self.local, "nixos-rebuild switch", "build")
-        clean = self.start(self.local, "docker image prune", "clean")
-        self.assertIn("still running", self.call("clean", "--log"))
-        self.assertIn("still running", self.call("build", "--log"))
-        second = self.enterContext(sp.Popen(["matrix", "clean"], cwd=self.root, env=self.env,
-                                            stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
-        self.assertIn("already working", second.stdout.readline())
-        self.assertIn("already installing", self.call("build", "--stop", code=1))
-        self.assertIn("Stopped.", self.call("clean", "--stop"))
-        for viewer in (clean, second):
-            self.assertIn("Stopped by matrix clean --stop.", viewer.communicate(timeout=5)[0])
-            self.assertEqual(viewer.returncode, 130)
-        self.assertNotIn("docker builder prune", (self.local / "calls").read_text())
-        self.assertIsNone(job.poll())
-        hold.unlink()
-        self.assertEqual(job.wait(timeout=5), 0)
-
-    def test_auto_clean_runs_once_during_a_build_and_fully_after_it(self):
+    def test_auto_clean_retries_after_failed_activation_and_reports_blocking_unit(self):
         (self.root / "bin/docker").symlink_to("stub")
-        hold = self.hold(self.local, "hold-build")
-        job = self.start(self.local, "building nebuchadnezzar", "build")
-        self.assertIn("reclaimed builder space", self.auto_clean(self.local, 95, code=75))
+        hold = self.hold(self.local, "hold")
+        job = self.start(self.local, "docker-matrix-server-openshell.service start running", "build", REBUILD_RC="17")
+        self.assertIn("Still waiting for NixOS activation", self.call("build", "--log"))
         self.assertIn("Deferring", self.auto_clean(self.local, 95, code=75))
-        calls = self.local / "calls"
-        self.assertEqual(calls.read_text().count("docker builder prune"), 1)
-        self.assertNotIn("nix-collect-garbage", calls.read_text())
+        self.assertNotIn("docker ", (self.local / "calls").read_text())
         hold.unlink()
-        self.assertEqual(job.wait(timeout=5), 0)
-        self.auto_clean(self.local, 95)
-        self.assertEqual(calls.read_text().splitlines().count("nix-collect-garbage "), 1)
+        output = job.communicate(timeout=5)[0]
+        self.assertEqual(job.returncode, 17, output)
+        self.assertIn("docker-matrix-server-openshell.service start running", output)
+        self.assertIn("reclaimed builder space", self.auto_clean(self.local, 95))
+
+    def test_failed_build_releases_cleanup_without_marking_a_low_disk_as_cleaned(self):
+        hold = self.hold(self.local, "hold-build")
+        job = self.start(self.local, "building nebuchadnezzar", "build", SYSTEM_BUILD_RC="27")
+        self.auto_clean(self.local, 96, code=75)
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 27)
+        self.auto_clean(self.local, 94)
+        self.assertNotIn("system-job clean", (self.local / "calls").read_text())
+        self.auto_clean(self.local, 96)
+        self.assertIn("system-job clean", (self.local / "calls").read_text())
+
+    def test_auto_clean_during_security_update_and_flake_update(self):
+        self.security_fixture()
+        for action, pause, marker in [("security-update", "hold-build", "building nebuchadnezzar"),
+                                      ("update", "hold-update", "nix flake update")]:
+            with self.subTest(action=action):
+                (self.local / "calls").write_text("")
+                hold = self.hold(self.local, pause)
+                job = self.start(self.local, marker, action)
+                self.assertIn(f"matrix {action}", self.auto_clean(self.local, 95, code=75))
+                self.assertNotIn("system-job clean", (self.local / "calls").read_text())
+                hold.unlink()
+                self.assertEqual(job.wait(timeout=5), 0)
+
+    def test_cleanup_locks_cover_imports_and_external_activation(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        for path, reason in [("docker.lock", "Docker image import"),
+                             ("switch-to-configuration.lock", "NixOS activation")]:
+            with self.subTest(path=path), (self.local / path).open("a") as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                self.assertIn(reason, self.auto_clean(self.local, 95, code=75))
+                self.assertIn(reason, self.call("clean", code=75))
+                self.assertIn(reason, self.call("clean", "--deep", code=75))
+        self.auto_clean(self.local, 95, SWITCH_STATE="activating", code=75)
+        calls = self.local / "calls"
+        for command in ("docker ", "nix-env", "nix-collect-garbage"):
+            self.assertNotIn(command, calls.read_text())
+        self.assertIn("reclaimed image space", self.auto_clean(self.local, 95))
+
+    def test_running_prune_and_real_import_exclude_one_another(self):
+        docker = self.root / "bin/docker"
+        docker.write_text("""#!/usr/bin/env bash
+echo "docker $*" >> "$HOME/calls"
+case "$1 $2" in
+  "image prune") sleep 10 ;;
+  "image inspect") [[ -e $HOME/imported ]] ;;
+  "info --format") echo "$HOME" ;;
+  "load --input")
+    while [[ -e $HOME/hold-import ]]; do sleep 0.05; done
+    touch "$HOME/imported" ;;
+esac
+""")
+        docker.chmod(0o700)
+        hold = self.hold(self.local, "hold-import")
+        archive = self.local / "test.tar"
+        archive.touch()
+        clean = self.start(self.local, "docker image prune", "clean")
+        loader = ROOT / "modules/server/openshell/load_image.py"
+        image = self.enterContext(sp.Popen(
+            ["python3", "-I", loader, self.local / "docker.lock", "test:local", "--archive", archive],
+            cwd=self.root, env=self.env, stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
+        try:
+            self.assertIn("waiting for another Docker import or cleanup", image.stdout.readline())
+            self.assertNotIn("docker load", (self.local / "calls").read_text())
+            self.assertIn("still running", self.call("clean", "--log"))
+            second = self.enterContext(sp.Popen(["matrix", "clean"], cwd=self.root, env=self.env,
+                                                stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
+            self.assertIn("already working", second.stdout.readline())
+            self.assertIn("Stopped.", self.call("clean", "--stop"))
+            for viewer in (clean, second):
+                self.assertIn("Stopped by matrix clean --stop.", viewer.communicate(timeout=5)[0])
+                self.assertEqual(viewer.returncode, 130)
+            self.assertNotIn("docker builder prune", (self.local / "calls").read_text())
+            for _ in range(100):
+                if "docker load --input" in (self.local / "calls").read_text():
+                    break
+                time.sleep(.03)
+            else:
+                self.fail("import did not start after cleanup stopped")
+            self.assertIn("Docker image import", self.auto_clean(self.local, 95, code=75))
+            self.assertEqual((self.local / "calls").read_text().count("docker image prune"), 1)
+        finally:
+            hold.unlink()
+        output = image.communicate(timeout=5)[0]
+        self.assertEqual(image.returncode, 0, output)
+        self.assertIn("ready", output)
+
+    def test_build_space_preflight_only_collects_unreferenced_files(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        calls = self.local / "calls"
+        for variable, path in [("NIX_FREE", "/nix/store"), ("TMP_FREE", "/tmp")]:
+            output = self.call("update", code=1, **{variable: "123"})
+            self.assertIn(path, output)
+            self.assertIn("Free at least", output)
+        self.assertIn("nix-collect-garbage ", calls.read_text())
+        for command in ("git push", "nix flake update", "nixos-rebuild build", "docker ", "nix-env", "garbage -d"):
+            self.assertNotIn(command, calls.read_text())
+        (self.local / "collected").unlink()
+        self.call("build", NIX_FREE="123", AFTER_FREE="33554432")
+        self.assertLess(calls.read_text().index("system-job prepare"), calls.read_text().index("nixos-rebuild build"))
+
+    def test_optional_image_failure_is_reported_after_activation(self):
+        unit = "matrix-project-shell-image.service"
+        installed = self.local / "new-system/etc/systemd/system" / unit
+        installed.parent.mkdir(parents=True)
+        installed.touch()
+        output = self.call("build", IMPORT_RC="23", code=23)
+        self.assertLess(output.index("switch complete"), output.index(unit))
+        self.assertIn("lease does not exist", output)
+        self.assertIn("finished (exit 23)", output)
+        self.assertIn("timed out", self.call("build", IMPORT_RC="1", IMPORT_RESULT="timeout", code=124))
+        self.assertIn("finished (exit 0)", self.call("build"))
+        self.assertNotIn("Preparing project", self.call("build", REBUILD_RC="17", code=17))
 
     def test_closing_terminal_does_not_stop_unwatched_build(self):
         hold = self.local / "hold"
@@ -1164,14 +1297,14 @@ class MatrixBuild(unittest.TestCase):
         self.assertEqual(list((self.root / "tmp").glob("*.py")), [])
 
     def test_stop_ends_a_build_and_the_next_one_can_start(self):
-        for home, args in [(self.local, ["build", "--stop"]), (self.remote, ["build", "mjolnir", "--stop"])]:
+        for home, args in [(self.local, ["build", "--stop"]), (self.remote, ["clean", "mjolnir", "--stop"])]:
             with self.subTest(host=home.name):
                 hold = self.hold(home, "hold-build")
                 job = self.start(home, f"building {home.name}", "build")
                 self.assertIn("Stopped.", self.call(*args))
                 output = job.communicate(timeout=5)[0]
                 self.assertEqual(job.returncode, 130, output)
-                self.assertIn("Stopped by matrix build --stop.", output)
+                self.assertIn(f"Stopped by matrix {args[0]} --stop.", output)
                 self.assertIn("finished (exit 130)", output)
                 self.assertNotIn("nixos-rebuild switch", (home / "calls").read_text())
                 self.assert_unlocked(home)
@@ -1187,8 +1320,12 @@ class MatrixBuild(unittest.TestCase):
                 break
             time.sleep(0.03)
         self.assertTrue(changed.exists())
-        self.call("update", "--stop")
-        self.assertEqual(job.wait(timeout=5), 130)
+        result = self.call("build", "--stop")
+        self.assertIn("Stopping matrix update nebuchadnezzar", result)
+        self.assertNotIn("run matrix update", result)
+        output = job.communicate(timeout=5)[0]
+        self.assertEqual(job.returncode, 130, output)
+        self.assertIn("Stopped by matrix build --stop.", output)
         self.assertFalse(changed.exists())
         self.assertNotIn("git commit", (self.local / "calls").read_text())
         self.assert_unlocked(self.local)
@@ -1198,7 +1335,7 @@ class MatrixBuild(unittest.TestCase):
     def test_stop_never_interrupts_an_installation(self):
         hold = self.hold(self.local, "hold")
         job = self.start(self.local, "nixos-rebuild switch", "build")
-        refusal = self.call("build", "--stop", code=1)
+        refusal = self.call("clean", "--stop", code=1)
         self.assertIn("already installing", refusal)
         self.assertIn("matrix build nebuchadnezzar --stop-force", refusal)
         self.assertIsNone(job.poll())
@@ -1263,7 +1400,7 @@ class MatrixBuild(unittest.TestCase):
     def test_stop_leaves_a_phone_alone_once_files_are_sent(self):
         hold = self.hold(self.local, "hold-phone-build")
         job = self.start(self.local, "nix run", "build", "phone")
-        self.assertIn("Stopped.", self.call("build", "phone", "--stop"))
+        self.assertIn("Stopped.", self.call("update", "phone", "--stop"))
         self.assertEqual(job.wait(timeout=5), 130)
         hold.unlink()
         hold = self.hold(self.local, "hold-phone")
@@ -1280,7 +1417,7 @@ class MatrixBuild(unittest.TestCase):
         trash.touch()
         self.hold(self.local, "hold-clean")
         job = self.start(self.local, "nix-collect-garbage --delete-older-than", "clean", "--deep")
-        self.assertIn("Stopped.", self.call("clean", "--stop"))
+        self.assertIn("Stopped.", self.call("security-update", "--stop"))
         self.assertEqual(job.wait(timeout=5), 130)
         self.assertTrue(trash.exists())
         calls = (self.local / "calls").read_text()
@@ -1294,7 +1431,7 @@ class MatrixBuild(unittest.TestCase):
         # The root build repeats the candidate after it was published.
         (self.local / "Matrix/flake.lock").write_bytes((self.root / "candidate").read_bytes())
         job = self.start(self.local, "building nebuchadnezzar", "security-update")
-        self.call("security-update", "--stop")
+        self.call("update", "--stop")
         self.assertEqual(job.wait(timeout=5), 130)
         self.assertFalse((self.local / "announcements").exists())
         self.assertNotIn("nixos-rebuild switch", (self.local / "calls").read_text())
@@ -1302,12 +1439,10 @@ class MatrixBuild(unittest.TestCase):
         service = self.timers[self.local.name]["services"]["matrix-security-update"]
         self.assertEqual(service["serviceConfig"]["SuccessExitStatus"], "130")
 
-    def test_stop_only_ends_the_named_job(self):
+    def test_stop_checks_the_target_and_requires_worker_details(self):
         self.assertIn("Nothing to stop", self.call("build", "--stop"))
         hold = self.hold(self.local, "hold-build")
         job = self.start(self.local, "building nebuchadnezzar", "update")
-        self.assertIn("matrix update nebuchadnezzar --stop", self.call("build", "--stop", code=1))
-        self.assertIn("matrix update nebuchadnezzar --stop", self.call("clean", "--stop", code=1))
         self.assertIn("matrix update nebuchadnezzar", self.call("build", "phone", "--stop", code=1))
         # A job from before this option existed only recorded its log.
         current = self.local / ".local/state/matrix/builds/current"

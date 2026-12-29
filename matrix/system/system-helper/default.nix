@@ -8,6 +8,8 @@ let
   cfg = config.services.openshell;
   root = "/var/lib/matrix-system-helper";
   socket = "matrix-system-helper.socket";
+  storageGroup = "matrix-system-helper";
+  home = config.users.users.${cfg.user}.home;
   # Only the host service gets the connection details. In particular, never
   # copy the network helper's complete records (which include keys).
   reachable = lib.mapAttrs (_: peer: {
@@ -18,7 +20,10 @@ let
     ("#!${pkgs.python3}/bin/python3 -I\n" + builtins.readFile ./client.py);
 in
 {
-  imports = [ ../matrix ../../../modules/server/openshell ];
+  imports = [
+    ../matrix ../../../modules/server/openshell
+    (import ./storage.nix { inherit storageGroup home; })
+  ];
 
   # Hosts without a configured model relay still get local diagnostics and
   # the skill. Never import another machine's account or grant it access.
@@ -35,12 +40,16 @@ in
       readOnlySkills = true;
       agentInstructions = ''
         Read /sandbox/skills/system-helper/SKILL.md before diagnosing a host.
-        Use only system-helper and the two matrix --log commands for host access.
+        You can read the local host's Matrix configuration at /sandbox/Matrix.
+        Use only system-helper and the two matrix --log commands for host checks.
         Suggest exact repair commands for the user to run outside this shell.
         Never execute repairs, builds or other changes.
       '';
       environment.LANG = "C.UTF-8";
-      paths = [ { source = root; target = "/sandbox/.system-helper"; readOnly = true; } ];
+      paths = [
+        { source = root; target = "/sandbox/.system-helper"; readOnly = true; }
+        { source = "~/Matrix"; target = "/sandbox/Matrix"; readOnly = true; }
+      ];
     } ];
   };
 
@@ -69,11 +78,11 @@ in
       pkgs.coreutils pkgs.procps pkgs.util-linux pkgs.gdu pkgs.openssh
       config.systemd.package config.services.matrix.package
     ];
-    environment.HOME = config.users.users.${cfg.user}.home;
+    environment.HOME = home;
     serviceConfig = {
       ExecStart = "${pkgs.python3}/bin/python3 -I ${./host.py} ${settings}";
       User = cfg.user;
-      SupplementaryGroups = [ "systemd-journal" ];
+      SupplementaryGroups = [ "systemd-journal" storageGroup ];
       StandardInput = "socket";
       StandardOutput = "socket";
       StandardError = "journal";

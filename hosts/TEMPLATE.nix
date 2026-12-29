@@ -179,7 +179,8 @@ in
   # copies here and to available clipboards on trusted machines that allow
   # each other access through matrix.machine.access.
   #
-  # `matrix build mjolnir --stop` refuses to interrupt installation.
+  # `matrix build mjolnir --stop` stops any build, update, security update or
+  # cleanup on mjolnir. All four commands accept --stop and protect installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
   # With matrix/system/matrix, `matrix clean --report` shows space by category.
@@ -191,6 +192,10 @@ in
   # deep cleanup permanently empties home Trash on the system disk.
   # `matrix clean --openshell` lets you review and select obsolete environments.
   # Both modes accept --dry-run. The timer runs routine cleanup only.
+  # Cleanup defers during builds, updates, activation and Docker imports.
+  # The timer retries each minute while the disk is full and keeps Trash.
+  # If space is low before a build, collect only unreferenced Nix files.
+  # services.matrix.minBuildFreeGiB = 15;
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
@@ -382,6 +387,7 @@ in
   #     name = …;                                         # Name of the log, as in matrix log <name>
   #     path = null;                                      # Where to write this target, as JSON records
   #     selector = …;                                     # journalctl selector, e.g. "-t matrix-sync-backup-manager"
+  # services.matrix.minBuildFreeGiB = 15;                 # Minimum free GiB on the Nix store filesystem before a Matrix build
   # services.matrix.monitor.enable = true;                # Build matrix monitor, the live screen, and the agent it starts here
   # services.matrix.securityUpdates.calendar = "*-*-* *:40:00";  # When to check for security fixes, in systemd calendar format
   # services.matrix.securityUpdates.enable = true;        # Run automatic security updates as the main user

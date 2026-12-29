@@ -313,8 +313,10 @@ class Packages:
 
     def ensure_image(self, packages):
         image = self.image(packages)
-        if packages and sp.run(["docker", "image", "inspect", image],
-                               stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
+        if not packages and self.config.get("prepareImage"):
+            run("pmc", "limited", self.config["prepareImage"])
+        elif packages and sp.run(["docker", "image", "inspect", image],
+                                 stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
             run("pmc", "limited", self.config["packageBuilder"], image.split(":")[-1],
                 json.dumps(packages))
         return image
