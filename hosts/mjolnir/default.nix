@@ -637,7 +637,16 @@ in
     requires = map (name: "${name}.socket") managerSockets;
   };
   services.social = {
-    mailboxes = [ "by-architect" ];
+    # Follow the alias Postmoogle uses for the project's Disroot inbox.
+    # The same mailbox name at another provider is a separate account.
+    mailboxes =
+      let
+        accounts = config.services.synapse.bridges.postmoogle.fetch.accounts;
+        project = lib.filterAttrs (_: box:
+          lib.toLower box.domain == "disroot.org" && lib.toLower box.mailbox == "byarchitect"
+        ) accounts;
+      in lib.warnIf (project == { }) "Social could not find the project inbox in Postmoogle."
+        (builtins.attrNames project);
     listName = "response";
   };
   services.vaultwarden.bitwardenSync.user = user;

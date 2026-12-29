@@ -815,7 +815,9 @@ Every source is checked each minute (`services.social.interval`). New mail arriv
 sudo systemctl start matrix-social-check
 ```
 
-**Mail.** Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. Social reads only the headers and leaves messages unread. Newsletters, mailing lists, receipts and no-reply senders are left out unless `skipAutomaticMail` is `false`. Links open Gmail for Gmail accounts and your mail program for others.
+The manual check rereads Inbox and Sent headers back to the date Social was installed. Use it to recover missed mail without clearing saved progress. Replaying the same messages keeps completed tasks checked. Routine checks still pick up only new mail.
+
+**Mail.** Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. An alias takes priority. If several addresses share the same name before `@`, use an alias or full address to choose just one. Social reads only the headers and leaves messages unread. Newsletters, mailing lists, receipts and no-reply senders are left out unless `skipAutomaticMail` is `false`. Links open Gmail for Gmail accounts and your mail program for others.
 
 **GitHub.** The notifications need a classic token with the `notifications` or `repo` scope. An empty `githubOwners` list selects the account's own repositories for failed builds. Closing an issue or publishing a release adds nothing.
 
