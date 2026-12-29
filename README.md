@@ -351,6 +351,12 @@ Extra packages, host shares and providers start empty. Proxy access starts off. 
 
 **Keep important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards its private files. Removing an entry stops the managed sandbox. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
 
+#### If shells report a transport error
+
+Check the gateway on its host with `openshell status -g mjolnir` and `sudo journalctl -u docker-matrix-server-openshell -n 30`. Replace `mjolnir` with the gateway name. At startup the gateway checks Docker's bridge for a leftover entry named `matrix-server-openshell`. It removes the entry only if no container owns its name or ID. The service allows three starts in five minutes so repeated failures can surface during a rebuild.
+
+After fixing a startup failure, run `sudo systemctl reset-failed docker-matrix-server-openshell` and `sudo systemctl start matrix-server-openshell-setup`. Check `matrix shells list` and start any missing service with `sudo systemctl start matrix-openshell-shell-notes` for the example above. If a project still reports `Error`, run `pm shell stop` in that project on the host, then reopen it with `pm shell codex`.
+
 #### Copy and paste in tmux
 
 `matrix shell`, `matrix shells` and `pm shell <name>` use the same clipboard shortcuts as project shells. Save any private files you need before the first rebuild that adds `tar` to named shells.

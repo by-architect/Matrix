@@ -134,6 +134,7 @@ let
   notes = builtins.head configured.services.openshell.shells;
   worker = builtins.elemAt configured.services.openshell.shells 1;
   units = services configured;
+  gateway = configured.systemd.services.docker-matrix-server-openshell;
   # Force the real laptop entry without evaluating any of its vault settings.
   laptop = import ../hosts/nebuchadnezzar {
     inherit pkgs lib;
@@ -285,6 +286,12 @@ in
 assert base.config.services.openshell.shells == [ ] && services base.config == { };
 assert base.config.services.openshell.projectCredentials == { };
 assert base.config.services.openshell.sshClipboardClients == { };
+assert gateway.startLimitBurst == 3 && gateway.startLimitIntervalSec == 300;
+assert gateway.serviceConfig.Restart == "on-failure" && gateway.serviceConfig.RestartSec == "5s";
+assert gateway.serviceConfig.TimeoutStartSec == "15min";
+# The OCI pre-start removes the old container. Check for leftovers only after that.
+assert lib.hasSuffix "/bin/openshell-gateway-network" (lib.last gateway.serviceConfig.ExecStartPre);
+assert lib.any (lib.hasSuffix "/bin/pre-start") (lib.init gateway.serviceConfig.ExecStartPre);
 assert legacy.services.openshell.sshClipboardClients == desktops;
 assert lib.hasSuffix "-matrix-shell" configured.services.openshell.package.outPath;
 assert errors withTools == [ ];
