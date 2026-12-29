@@ -172,23 +172,30 @@ let
   };
   hostPm = (builtins.head pm.config.home.packages).text;
   sandboxPm = (builtins.head pm.options.services.project-manager.sandboxPackages.default).text;
-  # Supply just the chat and task modules with synthetic accounts. The unrelated
+  # Supply the server modules with synthetic accounts. The unrelated
   # vision service normally imported by agent-tools needs nixpkgs-unstable.
   server = base.extendModules {
     modules = [
       ({ config, lib, ... }@args: (import ../modules/server/synapse/agent-tools.nix args) // { imports = [ ]; })
       ({ config, lib, ... }@args: (import ../modules/server/nextcloud/agent-tools.nix args) // { imports = [ ]; })
       ({ config, lib, pkgs, ... }@args: (import ../modules/server/agent-tools args) // { imports = [ ]; })
+      ../modules/server/metabase
       ../modules/server/synapse/mail-fetch.nix
       {
+        services.metabase.user = "owner";
         services.nextcloud.agentTools = {
           url = "http://nextcloud.invalid";
           password = "unused";
         };
         services.synapse = {
           user = "owner";
+          admin = { username = "owner"; password = "unused"; };
+          address = "192.0.2.20";
+          dnsName = "local.test";
           serverName = "local.test";
           agentTools.shellMailUser = "owner";
+          bridges.postmoogle.password = "unused";
+          bridges.postmoogle.dataSecret = "unused";
           bridges.postmoogle.fetch.accounts.inbox.address = "inbox@example.invalid";
         };
       }
@@ -198,6 +205,12 @@ let
     modules = [ { services.nextcloud.agentTools.shellTasksUser = "owner"; } ];
   };
   both = taskServer.config;
+  # The OCI pre-start removes the previous container before we check its network.
+  checksNetwork = cfg: name: network:
+    let steps = cfg.systemd.services."docker-${name}".serviceConfig.ExecStartPre;
+    in lib.any (lib.hasSuffix "/bin/pre-start") (lib.init steps)
+      && lib.hasSuffix "/bin/check-docker-network ${network} ${name}" (lib.last steps);
+  postmoogle = both.systemd.services.docker-matrix-server-synapse-postmoogle;
   # Use mjolnir's project manager with the local mail and task sockets.
   mjolnir = sockets: import ../hosts/mjolnir {
     inherit pkgs lib;
@@ -212,7 +225,6 @@ let
     modules = [
       ../modules/server/synapse/sms.nix
       {
-        services.synapse.admin = { username = "owner"; password = "unused"; };
         services.synapse.bridges.sms.appservice = { id = "sms"; asToken = "unused"; hsToken = "unused"; };
         services.agentTools = {
           address = "127.0.0.1";
@@ -289,9 +301,12 @@ assert base.config.services.openshell.sshClipboardClients == { };
 assert gateway.startLimitBurst == 3 && gateway.startLimitIntervalSec == 300;
 assert gateway.serviceConfig.Restart == "on-failure" && gateway.serviceConfig.RestartSec == "5s";
 assert gateway.serviceConfig.TimeoutStartSec == "15min";
-# The OCI pre-start removes the old container. Check for leftovers only after that.
-assert lib.hasSuffix "/bin/openshell-gateway-network" (lib.last gateway.serviceConfig.ExecStartPre);
-assert lib.any (lib.hasSuffix "/bin/pre-start") (lib.init gateway.serviceConfig.ExecStartPre);
+assert checksNetwork configured "matrix-server-openshell" "bridge";
+assert checksNetwork both "matrix-server-metabase" "bridge";
+assert checksNetwork both "matrix-server-synapse-postmoogle" "synapse-net";
+assert lib.elem "docker-network-synapse-net.service" postmoogle.after;
+assert lib.elem "docker-network-synapse-net.service" postmoogle.requires;
+assert postmoogle.startLimitIntervalSec == 0 && postmoogle.serviceConfig.RestartSec == "30s";
 assert legacy.services.openshell.sshClipboardClients == desktops;
 assert lib.hasSuffix "-matrix-shell" configured.services.openshell.package.outPath;
 assert errors withTools == [ ];

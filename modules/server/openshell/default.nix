@@ -151,40 +151,6 @@ let
   serviceName = "matrix-server-openshell";
   docker = "${config.virtualisation.docker.package}/bin/docker";
 
-  # Docker can leave a bridge endpoint behind after removing the container.
-  # A forced disconnect by name also works for endpoints without a container.
-  gatewayNetwork = pkgs.writeShellApplication {
-    name = "openshell-gateway-network";
-    runtimeInputs = [ config.virtualisation.docker.package pkgs.jq ];
-    text = ''
-      unset DOCKER_CONTEXT
-      export DOCKER_HOST=unix:///run/docker.sock
-      gateway_owner() {
-        docker network inspect bridge | jq -r '
-          .[0].Containers // {} | to_entries[] | select(.value.Name == "${serviceName}") | .key'
-      }
-      owner=$(gateway_owner)
-      if [[ -z $owner ]]; then exit 0; fi
-
-      # Inspect stopped containers too. A renamed container can still own
-      # the endpoint by ID. Never treat a failed lookup as an empty list.
-      containers=$(docker container ls --all --no-trunc --format '{{.ID}} {{.Names}}')
-      while read -r id name; do
-        if [[ $id == "$owner" || $name == ${serviceName} ]]; then
-          echo "A container still owns the OpenShell gateway name or endpoint." >&2
-          exit 1
-        fi
-      done <<< "$containers"
-
-      echo "Removing the leftover ${serviceName} endpoint from Docker's bridge."
-      if ! docker network disconnect --force bridge ${serviceName}; then
-        # Docker may have finished cleanup between inspection and disconnect.
-        owner=$(gateway_owner)
-        [[ -z $owner ]]
-      fi
-    '';
-  };
-
   # The name the gateway has in every `openshell`: this machine's.
   gatewayName = config.networking.hostName;
   tlsDir = "${cfg.dataPath}/tls";
@@ -719,7 +685,7 @@ in
       startLimitIntervalSec = 300;
       startLimitBurst = 3;
       serviceConfig = {
-        ExecStartPre = lib.mkAfter [ (lib.getExe gatewayNetwork) ];
+        ExecStartPre = import ../docker-network-pre-start.nix { inherit config pkgs lib serviceName; };
         TimeoutStartSec = lib.mkForce "15min";
         RestartSec = "5s";
       };

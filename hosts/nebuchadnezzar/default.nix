@@ -90,6 +90,7 @@ in
     ../../matrix/system/matrix           # the `matrix` command
     ../../matrix/system/security-manager # starts, wrong passwords, logins not yours, devices on the network
     ../../modules/system/services/snapcast         # this laptop's sound on another machine, and theirs here (matrix voice)
+    ../../matrix/system/fingerprint-sudo # this laptop's reader can approve sudo over SSH
     ../../matrix/system/ssh-link         # keeps the SSH links to the other machines alive
     ../../matrix/system/storage-watch    # how full every disk is; a low one is a warning (matrix log storage)
     ../../matrix/system/ssh.nix            # SSH server + /mnt/ssh-<machine> folders
