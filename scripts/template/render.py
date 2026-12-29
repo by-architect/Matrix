@@ -388,6 +388,7 @@ EVERY_MACHINE = {
     "modules/system/rules/sudo-rules.nix",
     "matrix/system/nx-vault",
     "matrix/system/machine.nix",
+    "matrix/system/system-helper",
     "modules/home-manager/firewall.nix",
 }
 
@@ -406,6 +407,9 @@ EVERY_MACHINE_SETTINGS = r'''
     system = "nixos";
     architecture = "x86_64";
     access = "all";   # the machines it may reach: "all", "none", or a list like [ "mjolnir" ]
+    # To approve sudo here with the laptop's reader, import matrix/system/fingerprint-sudo on both.
+    # Run matrix vault create-key fingerprint-sudo on the laptop before rebuilding this server.
+    # sudoReaders = [ "laptop" ];
     batteryExist = false;
     consumableNetwork = false;
     sync = { continueOnMobileData = true; continueOnBattery = true; minBatteryPercent = 0; };
@@ -427,6 +431,14 @@ EVERY_MACHINE_SETTINGS = r'''
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
+  # The flake adds matrix shell system-helper to every NixOS host.
+  # Inside, run system-helper hosts and system-helper journalctl -b -p err.
+  # Remote checks follow matrix.machine.access. Repairs are left to you.
+
+  # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
+  # copies here and to available clipboards on trusted machines that allow
+  # each other access through matrix.machine.access.
+  #
   # `matrix build mjolnir --stop` refuses to interrupt installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #

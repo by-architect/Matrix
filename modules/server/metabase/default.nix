@@ -6,6 +6,9 @@
 #
 # Use it:      import it in a host: imports = [ …/modules/server/metabase ];
 { config, pkgs, lib, ... }:
+let
+  serviceName = "matrix-server-metabase";
+in
 {
   imports = [ ../common.nix ];   # the shared AppData/server folder
   options.services.metabase = {
@@ -58,12 +61,15 @@
 
     virtualisation.oci-containers = {
       backend = "docker";
-      containers."matrix-server-metabase" = {
+      containers.${serviceName} = {
         image = config.services.metabase.image;
         ports = [ "${toString config.services.metabase.port}:3000" ];
         volumes = [ "${config.services.metabase.dataPath}:/data" ];
       };
     };
+
+    systemd.services."docker-${serviceName}".serviceConfig.ExecStartPre =
+      import ../docker-network-pre-start.nix { inherit config pkgs lib serviceName; };
 
     networking.firewall.allowedTCPPorts =
       lib.optionals config.services.metabase.openFirewall [ config.services.metabase.port ];

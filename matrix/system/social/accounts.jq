@@ -1,13 +1,18 @@
 # Select the same logins as private-settings.nix. Keep the passwords of other
 # mailboxes, the Synapse password and the rest of the vault away from the service.
 def required: if type == "string" and length > 0 then . else error("Missing setting") end;
-def followed($alias; $mail):
-  ($mail | ascii_downcase) as $mail |
-  any($follow[] | ascii_downcase; . == ($alias | ascii_downcase) or . == $mail or . == ($mail | split("@")[0]));
 .items as $items |
 # The first of these names the vault has: a machine can start before or after its items are renamed.
 def pick(names): first((names | select(type == "string") | $items[.] | select(. != null)), null);
 (pick("config-accounts", "matrix-system-accounts").settings | fromjson) as $accounts |
+# Match mail.selected before copying credentials. An alias wins even if it
+# also happens to be the local part of a different account.
+($accounts.mailboxes | keys | map(ascii_downcase)) as $aliases |
+def followed($alias; $mail):
+  ($mail | ascii_downcase) as $mail |
+  any($follow[] | ascii_downcase; . as $name |
+    if $aliases | index($name) then $name == ($alias | ascii_downcase)
+    else $name == $mail or $name == ($mail | split("@")[0]) end);
 (pick("config-services", "matrix-system-services").settings | fromjson) as $services |
 def login($name): ($accounts.legacyNames[$name] // $name) as $now |
   pick($name, $now, ($now | sub("^matrix-(?<k>server|mail)-"; "login-\(.k)-")), ($now | sub("^login-(?<k>server|mail)-"; "matrix-\(.k)-")));

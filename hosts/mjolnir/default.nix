@@ -92,6 +92,7 @@ in
     # another machine (matrix voice). Put its speakers' output in
     # services.snapcast.speaker.output when they are not the default one.
     ../../modules/system/services/snapcast
+    ../../matrix/system/fingerprint-sudo # let the laptop approve sudo over SSH
     ../../matrix/system/ssh-link         # keeps the SSH links to the other machines alive
     ../../matrix/system/storage-watch    # how full every disk is; a low one is a warning (matrix log storage)
     ../../matrix/system/ssh.nix            # SSH server + /mnt/ssh-<machine> folders
@@ -228,6 +229,7 @@ in
     system = "nixos";
     architecture = "x86_64";
     access = "all";   # the machines it may reach: every one
+    sudoReaders = [ "nebuchadnezzar" ];
     batteryExist = false;
     consumableNetwork = false;
     sync = { continueOnMobileData = true; continueOnBattery = true; minBatteryPercent = 0; };
@@ -635,7 +637,16 @@ in
     requires = map (name: "${name}.socket") managerSockets;
   };
   services.social = {
-    mailboxes = [ "by-architect" ];
+    # Follow the alias Postmoogle uses for the project's Disroot inbox.
+    # The same mailbox name at another provider is a separate account.
+    mailboxes =
+      let
+        accounts = config.services.synapse.bridges.postmoogle.fetch.accounts;
+        project = lib.filterAttrs (_: box:
+          lib.toLower box.domain == "disroot.org" && lib.toLower box.mailbox == "byarchitect"
+        ) accounts;
+      in lib.warnIf (project == { }) "Social could not find the project inbox in Postmoogle."
+        (builtins.attrNames project);
     listName = "response";
   };
   services.vaultwarden.bitwardenSync.user = user;

@@ -156,6 +156,25 @@ Set `services.synapse.karakeepLinks.nextcloudUrl` to the local Nextcloud address
 <details>
 <summary><h3>matrix</h3></summary>
 
+#### Copy to your group’s clipboards
+
+Use `matrix-copy` to send the same input to every available clipboard in your group.
+
+```sh
+ls | matrix-copy
+matrix-copy < file.md
+```
+
+The group includes this machine and peers that allow each other access through `matrix.machine.access`. The command never connects to public hosts or machines with only one-way access. Use `wl-copy` for a local copy.
+
+You can run the command on a server without a desktop. It uses the SSH names configured by `matrix/home/ssh` and waits for each peer to find a clipboard tool before sending the input. The receiving machine does not need `matrix-copy` installed.
+
+- Wayland needs `wl-copy` in a running desktop session.
+- X11 needs `xclip` or `xsel` in a running desktop session.
+- Android can receive text when `termux-clipboard-set` works over SSH.
+
+Offline hosts and missing clipboards are skipped. The command succeeds quietly if at least one clipboard accepts the input.
+
 #### Build and clean a host
 
 Run these commands from any folder. Leave off the host name to work on the current machine.
@@ -259,6 +278,10 @@ For a Node.js issue on December 17, 2026, [the CVE record](https://cveawg.mitre.
 <details>
 <summary><h3>metabase</h3></summary>
 
+On mjolnir, check Metabase with `curl -fsS http://127.0.0.1:8004/api/health`. A healthy server returns `{"status":"ok"}`.
+
+If Docker reports that the endpoint already exists, check `journalctl -u docker-matrix-server-metabase -n 40`. At startup the [network check](modules/server/docker-network-pre-start.nix) clears a leftover `matrix-server-metabase` entry on `bridge` only when no running or stopped container owns its name or ID. If the service hit its start limit, run `sudo systemctl reset-failed docker-matrix-server-metabase` and `sudo systemctl start docker-matrix-server-metabase`.
+
 </details>
 
 <details>
@@ -304,9 +327,35 @@ For a Node.js issue on December 17, 2026, [the CVE record](https://cveawg.mitre.
 <details>
 <summary><h3>openshell</h3></summary>
 
+#### Read-only system help
+
+Every Matrix NixOS host has a `system-helper` shell. On a host with a configured model relay, run **`matrix shell system-helper codex`** and ask about a failure. The [system-helper skill](matrix/shell-skills/system-helper/SKILL.md) tells Codex to check the evidence and give you commands to run yourself in a separate terminal on the affected host.
+
+For direct checks, open `matrix shell system-helper` and run these commands **inside** it. Replace `mjolnir` with a name from the first command.
+
+```sh
+system-helper hosts
+system-helper report
+system-helper systemctl --failed
+system-helper journalctl -b -p err -n 80
+system-helper --host mjolnir journalctl -b -1 -u sshd.service
+system-helper --host mjolnir systemd-analyze critical-chain
+system-helper df -h
+system-helper du /var
+system-helper gdu /var/log
+matrix build --log
+matrix update mjolnir --log
+```
+
+Use the `system-helper` prefix for host tools. A bare `df` shows the sandbox. Run `system-helper --help` for the supported options and phone commands. Scans stay on one filesystem and skip symbolic links and automatic mounts. Long checks time out and long output keeps the last 256 KiB. Logs can contain private information.
+
+The host checks each request against a fixed list. It uses the current machine's outgoing `matrix.machine.access` rules and the trusted host list. Both NixOS peers need the new configuration. For reachable Android phones, the helper supports a few fixed checks over SSH. Use `matrix build PHONE --log` on the computer that built the phone.
+
+The sandbox gets a read-only skill and a private socket. SSH keys, the host filesystem, the general network proxy and build tools stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
+
 #### Independent sandboxes at startup
 
-Set `services.openshell.shells` in `hosts/<machine>/default.nix`. NixOS starts each entry after that machine's OpenShell gateway is ready. The list starts empty and works independently of project shells and T3. A name alone gives you **Bash**, the basic commands in GNU coreutils and `tar` for OpenShell uploads. Scripts can still use `/bin/sh`.
+Set `services.openshell.shells` in `hosts/<machine>/default.nix` to add other shells. NixOS starts each entry after that machine's OpenShell gateway is ready. The list works independently of project shells and T3. A name alone gives you **Bash**, the basic commands in GNU coreutils and `tar` for OpenShell uploads. Scripts can still use `/bin/sh`.
 
 ```nix
 services.openshell.shells = [
@@ -323,7 +372,7 @@ services.openshell.shells = [
 ];
 ```
 
-Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `assistant` and `project-manager`. Change settings in Nix and rebuild the host to apply them.
+Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `assistant`, `project-manager` and `system-helper`. Change settings in Nix and rebuild the host to apply them.
 
 | Command | Result |
 | --- | --- |
@@ -341,7 +390,8 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 | `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
 | `packages` | Extra Nix packages for this sandbox only. |
 | `agentInstructions` | Extra instructions appended to the shared rules for Codex and Claude in this shell. Applies only when Matrix manages the agent's home. |
-| `skills` | Folders with a `SKILL.md` file. The shell, Codex and Claude can edit each attached skill under `/sandbox/skills/<name>`. |
+| `skills` | Folders with a `SKILL.md` file. By default the shell, Codex and Claude can edit each attached skill under `/sandbox/skills/<name>`. |
+| `readOnlySkills` | Set to `true` to mount skills directly from the Nix store. Changes to the editable copies in other shells stay separate. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
@@ -392,7 +442,7 @@ Each machine keeps one writable copy of a skill under the gateway user's `~/.loc
 
 To share [matrix](matrix/skills/matrix/SKILL.md) with a PM project, set `skills = [ ../../matrix/skills/matrix ];` on an independent shell and select `matrix` with `pm shell skill` on the same machine. Both shells see edits immediately. Start a new agent session to reload instructions it already read. Skills with the same name from different source folders have separate copies.
 
-**Attach a skill only to shells you trust with its instructions and scripts.** Any program in one of those shells can change what another shell will read or run. Codex and Claude can improve shared guidance when they verify a correction. Keep private details out. The original files stay unchanged. When a source file changes, the launcher updates an untouched copy and keeps a file edited in a shell. Edits survive restarts and rebuilds.
+**Attach editable skills only to shells you trust with their instructions and scripts.** Any program in one of those shells can change what another shell will read or run. Codex and Claude can improve shared guidance when they verify a correction. Keep private details out. The original files stay unchanged. When a source file changes, the launcher updates an untouched copy and keeps a file edited in a shell. Edits survive restarts and rebuilds.
 
 #### Settings and sign-ins from packages
 
@@ -801,7 +851,9 @@ Every source is checked each minute (`services.social.interval`). New mail arriv
 sudo systemctl start matrix-social-check
 ```
 
-**Mail.** Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. Social reads only the headers and leaves messages unread. Newsletters, mailing lists, receipts and no-reply senders are left out unless `skipAutomaticMail` is `false`. Links open Gmail for Gmail accounts and your mail program for others.
+The manual check rereads Inbox and Sent headers back to the date Social was installed. Use it to recover missed mail without clearing saved progress. Replaying the same messages keeps completed tasks checked. Routine checks still pick up only new mail.
+
+**Mail.** Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. An alias takes priority. If several addresses share the same name before `@`, use an alias or full address to choose just one. Social reads only the headers and leaves messages unread. Newsletters, mailing lists, receipts and no-reply senders are left out unless `skipAutomaticMail` is `false`. Links open Gmail for Gmail accounts and your mail program for others.
 
 **GitHub.** The notifications need a classic token with the `notifications` or `repo` scope. An empty `githubOwners` list selects the account's own repositories for failed builds. Closing an issue or publishing a release adds nothing.
 
@@ -815,6 +867,43 @@ The [host setup](matrix/system/social) refreshes a private account file from the
 
 <details>
 <summary><h3>ssh-link</h3></summary>
+
+#### Approve remote sudo with a fingerprint
+
+On Nebuchadnezzar, open `ssh mjolnir` or `ssh-mjolnir` and use sudo as usual.
+When sudo needs authentication, the laptop shows **sudo on mjolnir**. Touch the
+reader once. A missed scan or a 12-second timeout brings up the server password
+prompt. To go straight to the password, connect with `ssh -a mjolnir`.
+
+**Only touch the reader for a request you just made.** Another process running
+as your account on the server could also request a scan while the connection
+is open. The notification identifies the server but cannot confirm the command.
+The laptop checks for an active, unlocked local session and sends a signed
+reply. This check sends no fingerprint data or private key over SSH.
+
+After these settings reach `main`, run the following on the laptop in order.
+
+```sh
+matrix build
+matrix vault create-key fingerprint-sudo
+matrix build mjolnir
+ssh -t mjolnir 'sudo -k id -u'
+```
+
+The last command requests a fresh check and should print `0`. The pairing step
+creates a separate key per destination under `/var/lib/matrix-fingerprint-sudo`
+and puts only its public half in the vault. Run it again after reinstalling the
+laptop or adding a server, then rebuild the destination. Existing keys are reused.
+
+To add another trusted NixOS server, import [fingerprint-sudo](matrix/system/fingerprint-sudo)
+on both computers and set `matrix.machine.sudoReaders = [ "nebuchadnezzar" ];`
+on the server. The reader needs SSH access, an enrolled finger, desktop
+notifications and [the Matrix SSH client settings](matrix/home/ssh). Remove
+the reader from the list and rebuild the server to revoke access.
+
+Terminal logins and direct `ssh -t mjolnir 'sudo …'` commands use a separate
+connection for fingerprint requests. Background jobs keep using ssh-link.
+If a tmux pane outlives its SSH login, open a fresh shell to use the reader again.
 
 </details>
 
@@ -856,6 +945,10 @@ The bridge checks storage on each trusted computer and phone at startup and ever
 Healthy disks stay quiet. If usage stays high, the room repeats the alert every six hours by default. Freeing space resets the alert for the next increase. A device going offline does not reset its alerts or delay checks on other devices. The room uses its own limits, so desktop warnings stay unchanged.
 
 Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
+
+#### Postmoogle startup
+
+Check `journalctl -u docker-matrix-server-synapse-postmoogle -n 40` if mail stops arriving. Before each start, the [network check](modules/server/docker-network-pre-start.nix) clears a leftover `matrix-server-synapse-postmoogle` entry on `synapse-net` only when no container owns its name or ID. Postmoogle retries every 30 seconds.
 
 #### Email replies
 

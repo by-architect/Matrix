@@ -38,6 +38,7 @@ in
     # ../../matrix/system/drive-owner                     # Gives the main user ownership of external drives
     # ../../matrix/system/drive-recover                   # Brings an external drive back when it stops answering
     # ../../matrix/system/fct-watch                       # Logs file changes made by any program, not only your shell
+    # ../../matrix/system/fingerprint-sudo                # Approve sudo over SSH with a reader on another computer
     # ../../matrix/system/log-reporter                    # Sends chosen lines from this host's JSON logs to Matrix rooms
     # ../../matrix/system/matrix                          # The `matrix` command, which checks every machine at once
     # ../../matrix/system/openvpn                         # One OpenVPN connection at a time, from a .ovpn file (`matrix security shield vpn`)
@@ -146,6 +147,9 @@ in
     system = "nixos";
     architecture = "x86_64";
     access = "all";   # the machines it may reach: "all", "none", or a list like [ "mjolnir" ]
+    # To approve sudo here with the laptop's reader, import matrix/system/fingerprint-sudo on both.
+    # Run matrix vault create-key fingerprint-sudo on the laptop before rebuilding this server.
+    # sudoReaders = [ "laptop" ];
     batteryExist = false;
     consumableNetwork = false;
     sync = { continueOnMobileData = true; continueOnBattery = true; minBatteryPercent = 0; };
@@ -167,6 +171,14 @@ in
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
+  # The flake adds matrix shell system-helper to every NixOS host.
+  # Inside, run system-helper hosts and system-helper journalctl -b -p err.
+  # Remote checks follow matrix.machine.access. Repairs are left to you.
+
+  # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
+  # copies here and to available clipboards on trusted machines that allow
+  # each other access through matrix.machine.access.
+  #
   # `matrix build mjolnir --stop` refuses to interrupt installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
@@ -330,6 +342,7 @@ in
   # matrix.machine.consumableNetwork = false;             # Whether the machine can be on mobile data (a phone, or a laptop on a…
   # matrix.machine.logs.logPaths = [ ];                   # This machine's named logs: matrix log <name> reads the file at path on it,…
   # matrix.machine.logs.loggerTargets = [ ];              # Journal logs matrix-logger copies into files here: the lines selector…
+  # matrix.machine.sudoReaders = [ ];                     # Machines whose fingerprint readers may approve sudo here over SSH
   # matrix.machine.sync.backups = [ ];                    # The borg backups this machine runs: each archives source into the borg…
   # matrix.machine.sync.continueOnBattery = true;         # Whether sync pairs and backups run while it is on battery
   # matrix.machine.sync.continueOnMobileData = true;      # Whether sync pairs, backups and Syncthing run while it is on mobile data
@@ -831,6 +844,7 @@ in
   #       paths.source = …;                               # Existing host path, absolute or starting with ~/ for the OpenShell user
   #       paths.target = …;                               # Location of this share below /sandbox
   #     providers = [ ];                                  # Additional OpenShell providers to attach by name
+  #     readOnlySkills = false;                           # Mount skills from the Nix store with read-only access
   #     skills = [ ];                                     # Skill directories to share for editing with other shells on this machine
   # services.openshell.sshClipboardClients = { };         # Wayland desktops for pasting images over SSH in Matrix and project shells
   # services.openshell.user = …;                          # The main user, who gets the gateway's client certificate
@@ -1320,7 +1334,7 @@ in
 
       # ── Desktop and programs ────────────────────────────────────────────
       # ../../modules/home-manager/desktop/dank-material-shell  # The bar, launcher, notifications and lock screen
-      # ../../modules/home-manager/desktop/main           # The Hyprland desktop itself, for this user
+      # ../../modules/home-manager/desktop/main           # Hyprland with Ctrl + Volume for the player and Shift + Volume for the phone
 
       # ── Package sets (profiles/home) ────────────────────────────────────
       # ../../profiles/home/cli-android.nix               # Build Android apps on a machine with no screen (a server)
@@ -1645,7 +1659,7 @@ in
     # programs.desktop.monitors = [ "eDP-1,highres,0x0,1.6" "DP-2,highres,auto,1" ",highres,auto,1.6" ];  # Screens, as Hyprland monitor lines: name,size,position,scale
     # programs.desktop.phone.address = …;                 # The phone's Tailscale address
     # programs.desktop.phone.sshPort = …;                 # The port the phone's SSH server listens on
-    # programs.desktop.phone.user = …;                    # The phone's login user, which the key presses log in as over SSH
+    # programs.desktop.phone.user = …;                    # Phone login for Shift + Volume over SSH
     # programs.desktop.touchpadDevice = "asue1209:00-04f3:319f-touchpad";  # The touchpad's device name, so it can be turned on and off
     # programs.desktop.workspaces = [ "10, monitor:DP-2, default:true" ];  # Which workspace opens on which screen (Hyprland rules)
   };

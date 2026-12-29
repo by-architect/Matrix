@@ -99,6 +99,7 @@
           specialArgs = { inherit inputs system; pkgs-unstable = pkgsUnstable.${system}; hostName = name; };
           modules = [
             ./hosts/${name}/default.nix
+            ./matrix/system/system-helper
             home-manager.nixosModules.home-manager
           ];
         };

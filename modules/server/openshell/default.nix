@@ -44,7 +44,8 @@
 #              proxyPort for a loopback relay. services.cliproxyapi.apiKey comes from the vault (CLIProxyAPI's
 #              client key; CLIProxyAPI itself holds the subscriptions' logins,
 #              made in its web panel); user, address and dnsName, this
-#              machine's, in the host file.
+#              machine's, in the host file. For local shells without a model
+#              provider, set proxyKey = null and address = "127.0.0.1".
 #
 # Claude Code or Codex in a new sandbox, kept until `openshell sandbox delete <name>`:
 #   openshell sandbox create --provider claude -- claude
@@ -151,40 +152,6 @@ let
   serviceName = "matrix-server-openshell";
   docker = "${config.virtualisation.docker.package}/bin/docker";
 
-  # Docker can leave a bridge endpoint behind after removing the container.
-  # A forced disconnect by name also works for endpoints without a container.
-  gatewayNetwork = pkgs.writeShellApplication {
-    name = "openshell-gateway-network";
-    runtimeInputs = [ config.virtualisation.docker.package pkgs.jq ];
-    text = ''
-      unset DOCKER_CONTEXT
-      export DOCKER_HOST=unix:///run/docker.sock
-      gateway_owner() {
-        docker network inspect bridge | jq -r '
-          .[0].Containers // {} | to_entries[] | select(.value.Name == "${serviceName}") | .key'
-      }
-      owner=$(gateway_owner)
-      if [[ -z $owner ]]; then exit 0; fi
-
-      # Inspect stopped containers too. A renamed container can still own
-      # the endpoint by ID. Never treat a failed lookup as an empty list.
-      containers=$(docker container ls --all --no-trunc --format '{{.ID}} {{.Names}}')
-      while read -r id name; do
-        if [[ $id == "$owner" || $name == ${serviceName} ]]; then
-          echo "A container still owns the OpenShell gateway name or endpoint." >&2
-          exit 1
-        fi
-      done <<< "$containers"
-
-      echo "Removing the leftover ${serviceName} endpoint from Docker's bridge."
-      if ! docker network disconnect --force bridge ${serviceName}; then
-        # Docker may have finished cleanup between inspection and disconnect.
-        owner=$(gateway_owner)
-        [[ -z $owner ]]
-      fi
-    '';
-  };
-
   # The name the gateway has in every `openshell`: this machine's.
   gatewayName = config.networking.hostName;
   tlsDir = "${cfg.dataPath}/tls";
@@ -243,13 +210,11 @@ let
         extraPasswdLines = [ "sandbox:x:1000:1000:sandbox:/sandbox:/bin/bash" ];
         extraGroupLines = [ "sandbox:x:1000:" ];
       })
-      cfg.claudePackage
-      cfg.codexPackage
-    ] ++ cfg.sandboxPackages;
+    ] ++ lib.optionals (apiKey != null) [ cfg.claudePackage cfg.codexPackage ] ++ cfg.sandboxPackages;
     extraCommands = ''
       mkdir -p etc/openshell etc/codex tmp sandbox
       cp ${sandboxPolicy} etc/openshell/policy.yaml
-      cp ${codexConfig} etc/codex/config.toml
+      ${lib.optionalString (apiKey != null) "cp ${codexConfig} etc/codex/config.toml"}
       ${networkSetup false}
       # OpenShell reads the users through Docker's file copy, which hands
       # over a link as a link: real files instead of links into /nix/store.
@@ -395,7 +360,7 @@ let
                    "/nix/store/*-${spec.binary}-*/bin/.${spec.binary}-wrapped" ];
     };
   };
-  providers = [
+  providers = lib.optionals (apiKey != null) [
     { name = "claude"; profile = claudeProfile; keyVariable = "ANTHROPIC_AUTH_TOKEN"; }
     { name = "codex"; profile = codexProfile; keyVariable = "CLIPROXYAPI_API_KEY"; }
   ] ++ lib.mapAttrsToList projectProvider cfg.projectCredentials;
@@ -474,14 +439,14 @@ in
       '';
     };
     proxyKey = lib.mkOption {
-      type = lib.types.str;
+      type = lib.types.nullOr lib.types.str;
       default = config.services.cliproxyapi.apiKey or "";
       defaultText = lib.literalExpression "config.services.cliproxyapi.apiKey";
-      description = "Client key for the host's CLIProxyAPI endpoint.";
+      description = "Client key for the host's CLIProxyAPI endpoint. Set null to omit both model providers.";
     };
     proxyPort = lib.mkOption {
       type = lib.types.port;
-      default = config.services.cliproxyapi.settings.server.port;
+      default = config.services.cliproxyapi.settings.server.port or 8017;
       defaultText = lib.literalExpression "config.services.cliproxyapi.settings.server.port";
       description = "Loopback port for CLIProxyAPI or a relay to it.";
     };
@@ -634,6 +599,11 @@ in
     };
     assertions = [
       {
+        assertion = apiKey != null || lib.all (shell:
+          lib.intersectLists [ "codex" "claude" ] shell.providers == [ ]) cfg.shells;
+        message = "OpenShell needs a proxyKey for shells that use Codex or Claude.";
+      }
+      {
         assertion = apiKey != "";
         message = ''
           services.openshell gives its sandboxes Claude through CLIProxyAPI,
@@ -694,7 +664,7 @@ in
         # The supervisors (host network) come back to 127.0.0.1:<port>; other
         # machines come over the tailnet (on a tailnet-only machine Docker's
         # published ports answer nowhere else).
-        ports = [ "${lib.optionalString (config.programs.openshell.server != gatewayName) "127.0.0.1:"}${toString cfg.port}:${toString cfg.port}" ];
+        ports = [ "${lib.optionalString (cfg.address == "127.0.0.1" || config.programs.openshell.server != gatewayName) "127.0.0.1:"}${toString cfg.port}:${toString cfg.port}" ];
         volumes = [
           "/run/docker.sock:/var/run/docker.sock"
           # At the same path inside: Docker, outside, mounts the files the
@@ -720,7 +690,7 @@ in
       startLimitIntervalSec = 300;
       startLimitBurst = 3;
       serviceConfig = {
-        ExecStartPre = lib.mkAfter [ (lib.getExe gatewayNetwork) ];
+        ExecStartPre = import ../docker-network-pre-start.nix { inherit config pkgs lib serviceName; };
         TimeoutStartSec = lib.mkForce "15min";
         RestartSec = "5s";
       };
@@ -771,10 +741,11 @@ in
       requires = [ "docker-${serviceName}.service" ];
       # The keys the providers get (providers above): CLIProxyAPI's client key, for each.
       environment = {
-        ANTHROPIC_AUTH_TOKEN = apiKey;
-        CLIPROXYAPI_API_KEY = apiKey;
         NO_COLOR = "1";
         OPENSHELL_TELEMETRY_ENABLED = "false";
+      } // lib.optionalAttrs (apiKey != null) {
+        ANTHROPIC_AUTH_TOKEN = apiKey;
+        CLIPROXYAPI_API_KEY = apiKey;
       };
       serviceConfig = {
         Type = "oneshot";

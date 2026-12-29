@@ -29,6 +29,7 @@ let
   defaults = {
     system = "nixos";
     access = "none";
+    sudoReaders = [ ];
     architecture = "x86_64";
     batteryExist = false;
     consumableNetwork = false;

@@ -46,6 +46,13 @@
 # attach the same folder on this machine. Both shells and their agents edit
 # /sandbox/skills/matrix/SKILL.md and keep changes across rebuilds.
 #   skills = [ ../../matrix/skills/matrix ];
+# To keep an attached skill read-only, set readOnlySkills = true on that
+# shell. Matrix does this for system-helper on every NixOS host.
+#   matrix shell system-helper
+#   system-helper --host mjolnir journalctl -b -p err
+#   matrix update mjolnir --log
+# On a machine without a model relay, set services.openshell.proxyKey = null
+# and services.openshell.address = "127.0.0.1" for a local gateway.
 # Import ../../modules/server/planner to run the separate planner shell.
 #   services.planner.projectsFolder = "Projects";
 #   services.planner.linkRooms = config.services.synapse.karakeepLinks.rooms;
@@ -65,7 +72,8 @@
 # The Matrix import supplies the private accounts file from the vault.
 # For a standalone host, import ../../modules/server/social and set
 # services.social.accountsFile (its fields are listed in social.py).
-# Every source is checked each minute. To check at once:
+# Every source is checked each minute. A manual check also rereads Inbox
+# and Sent headers since installation to recover missed mail.
 #   systemctl start matrix-social-check
 #
 # Nothing imports this file, so it cannot switch on by accident. At the end:
@@ -494,6 +502,7 @@ in
 #       paths.source = …;                                 # Existing host path, absolute or starting with ~/ for the OpenShell user
 #       paths.target = …;                                 # Location of this share below /sandbox
 #     providers = [ ];                                    # Additional OpenShell providers to attach by name
+#     readOnlySkills = false;                             # Mount skills from the Nix store with read-only access
 #     skills = [ ];                                       # Skill directories to share for editing with other shells on this machine
 # services.openshell.sshClipboardClients = { };           # Wayland desktops for pasting images over SSH in Matrix and project shells
 # services.openshell.user = …;                            # The main user, who gets the gateway's client certificate

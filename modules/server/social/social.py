@@ -355,7 +355,7 @@ async def matrix_replies(session, credentials, state, matrix):
         yield
 
 
-async def listen(sock, state, wakes):
+async def listen(sock, state, wakes, mail_wakes=()):
     sock.setblocking(False)
     loop = asyncio.get_running_loop()
     while True:
@@ -366,6 +366,10 @@ async def listen(sock, state, wakes):
             if site == "all":
                 for wake in wakes:
                     wake.set()
+                # The project watcher also sends "all" after every round.
+                if event.get("rescanMail") is True:
+                    for wake in mail_wakes:
+                        wake.set()
             elif site == "gitlab" and "pipeline" in event:
                 projects.failed_pipeline(state, event["host"], event["project"], int(event["pipeline"]),
                                          event["ref"], event["url"])
@@ -401,15 +405,16 @@ async def run(session, accounts, credentials, state, settings, sock):
     mailboxes = accounts["mailboxes"]
     mine = {account["address"].casefold() for account in mailboxes.values()}
     following = mail.selected(mailboxes, settings["mailboxes"])
+    mail_wakes = [asyncio.Event() for _ in following]
     log.info("Following %d mailbox(es)", len(following))
     async with asyncio.TaskGroup() as group:
         group.create_task(write_tasks(cloud, name, state))
-        group.create_task(listen(sock, state, wakes))
+        group.create_task(listen(sock, state, wakes, mail_wakes))
         for (source, check), wake in zip(checks.items(), wakes):
             group.create_task(every(seconds, source, check, wake))
-        for number, account in enumerate(following.values(), 1):
+        for number, (account, wake) in enumerate(zip(following.values(), mail_wakes), 1):
             group.create_task(reconnect(f"Mailbox {number}", partial(
-                mail.watch, state, account, mine, settings["skipAutomaticMail"], seconds)))
+                mail.watch, state, account, mine, settings["skipAutomaticMail"], seconds, wake=wake)))
         if following and accounts.get("matrix") and (credentials / "session").exists():
             group.create_task(reconnect("Matrix replies", partial(
                 matrix_replies, session, credentials, state, accounts["matrix"])))
