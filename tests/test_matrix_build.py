@@ -173,6 +173,7 @@ case "$tool" in
         target='@{upstream}'
         if [[ -n ${MATRIX_BUILD_REPO:-} ]]; then target=FETCH_HEAD; fi
         [[ $* == "-c submodule.recurse=false merge --ff-only $target" ]]
+        pause hold-merge
         if [[ -e $HOME/pushed ]]; then
           cp "$HOME/pushed" flake.lock
           echo "${RACE:-new}" > revision
@@ -1066,13 +1067,62 @@ class MatrixBuild(unittest.TestCase):
     def test_stop_never_interrupts_an_installation(self):
         hold = self.hold(self.local, "hold")
         job = self.start(self.local, "nixos-rebuild switch", "build")
-        self.assertIn("already installing", self.call("build", "--stop", code=1))
+        refusal = self.call("build", "--stop", code=1)
+        self.assertIn("already installing", refusal)
+        self.assertIn("matrix build nebuchadnezzar --stop-force", refusal)
         self.assertIsNone(job.poll())
         hold.unlink()
         output = job.communicate(timeout=5)[0]
         self.assertEqual(job.returncode, 0, output)
         self.assertIn("switch complete", output)
         self.assert_unlocked(self.local)
+
+    def test_force_stop_interrupts_local_and_remote_installations(self):
+        for home, args in [(self.local, ["update"]), (self.remote, ["build", "mjolnir"])]:
+            with self.subTest(host=home.name):
+                hold = self.hold(home, "hold")
+                job = self.start(home, "nixos-rebuild switch", args[0])
+                result = self.call(*args, "--stop-force")
+                self.assertIn("Warning", result)
+                self.assertIn("Stopped.", result)
+                self.assertNotIn(f"building {home.name}", result)
+                output = job.communicate(timeout=5)[0]
+                self.assertEqual(job.returncode, 130, output)
+                self.assertIn(f"Stopped by matrix {args[0]} --stop-force.", output)
+                self.assertNotIn("switch complete", output)
+                self.assert_unlocked(home)
+                hold.unlink()
+                self.assertIn("switch complete", self.call("build", home.name))
+
+    def test_force_stop_checks_the_target_and_phone_installation(self):
+        self.hold(self.remote, "hold-phone")
+        job = self.start(self.remote, "== Sending it to the phone", "build", "phone")
+        self.assertIn("matrix build phone", self.call("build", "mjolnir", "--stop-force", code=1))
+        self.assertIsNone(job.poll())
+        result = self.call("build", "phone", "--stop-force", HOME=str(self.remote), CURRENT_HOST=self.remote.name)
+        self.assertIn("Stopped.", result)
+        self.assertEqual(job.wait(timeout=5), 130)
+
+    def test_force_stop_rejects_conflicts_and_wrong_jobs(self):
+        for option in ("--log", "--stop"):
+            self.call("build", "mjolnir", "--stop-force", option, code=2)
+        self.assertIn("Nothing to stop", self.call("build", "--stop-force"))
+        self.assertFalse((self.local / "calls").exists())
+        hold = self.hold(self.local, "hold")
+        job = self.start(self.local, "nixos-rebuild switch", "build")
+        for action in ("update", "clean", "security-update"):
+            self.assertIn("matrix build nebuchadnezzar", self.call(action, "--stop-force", code=1))
+        self.assertIsNone(job.poll())
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
+
+    def test_force_stop_leaves_a_checkout_change_alone(self):
+        hold = self.hold(self.local, "hold-merge")
+        job = self.start(self.local, "merge --ff-only", "build")
+        self.assertIn("Git is changing", self.call("build", "--stop-force", code=1))
+        self.assertIsNone(job.poll())
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
 
     def test_stop_leaves_a_phone_alone_once_files_are_sent(self):
         hold = self.hold(self.local, "hold-phone-build")

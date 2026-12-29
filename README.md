@@ -188,7 +188,9 @@ To end a job, add `--stop` to the command that started it:
 
 The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. If another kind of job is running, the command leaves it alone and shows how to stop it.
 
-**A job that is already installing has to finish.** Stopping then could leave the system half changed, so `--stop` refuses. For a phone, this starts when the files are sent. Stopping an update restores `flake.lock` unless the change is already committed. In that case the commit stays and the next `matrix update` pushes it.
+`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, `matrix build mjolnir --stop-force` interrupts the build on mjolnir even at that stage. **This can leave the system partly configured.** Use the same action and host that started the job. Both machines need the updated command for a remote stop with `--stop-force`.
+
+Both stop options let Git finish changing the checkout. Stopping an update restores `flake.lock` unless the change is already committed. In that case the commit stays and the next `matrix update` pushes it.
 
 After `matrix clean --stop`, automatic cleanup waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
 

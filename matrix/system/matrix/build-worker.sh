@@ -10,7 +10,7 @@ tool="" trial="" updating_lock=""
 exec 3>&1 </dev/null >>"$log" 2>&1
 
 finish() {
-  local rc=$? dir=${log%/*} keep=3
+  local rc=$? dir=${log%/*} keep=3 stop_option
   local -a logs
   trap - EXIT
   # matrix <action> --stop may press Ctrl+C again. Always finish cleaning up.
@@ -18,7 +18,8 @@ finish() {
   if [[ -e $log.stop ]]; then
     if (( rc != 0 )); then
       rc=130
-      echo "Stopped by matrix $action --stop."
+      stop_option=$(<"$log.stop")
+      echo "Stopped by matrix $action ${stop_option:---stop}."
       # The lock file matched the last commit before this update began.
       if [[ -n $updating_lock ]]; then
         git -C "$repo" restore --source=HEAD --staged --worktree -- flake.lock ||
@@ -58,16 +59,16 @@ stop_if_asked() {
   if [[ -e $log.stop ]]; then exit 130; fi
 }
 
-# The stop command needs this lock before it interrupts anything. Hold it
-# for steps that must not end halfway.
+# Only --stop-force can bypass the installation lock. Both stop modes
+# wait for short checkout changes to finish.
 block_stop() {
-  exec 7>>"${log%/*}/stop.lock"
+  exec 7>>"${log%/*}/${1:-stop}.lock"
   flock 7
   stop_if_asked
 }
 
 without_stopping() {
-  block_stop
+  block_stop checkout
   "$@" 7>&-
   exec 7>&-
 }

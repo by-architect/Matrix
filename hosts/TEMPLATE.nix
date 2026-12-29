@@ -167,6 +167,9 @@ in
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
+  # `matrix build mjolnir --stop` refuses to interrupt installation.
+  # `matrix build mjolnir --stop-force` can leave the system partly configured.
+  #
   # With matrix/system/matrix, running `matrix clean` locally permanently empties
   # your home Trash on the system disk. It also asks Docker, if running, to
   # remove unused build cache, unused untagged images and old Matrix images.
