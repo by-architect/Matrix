@@ -80,6 +80,20 @@
       '';
     };
 
+    sudoReaders = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "laptop" ];
+      description = ''
+        Machines whose fingerprint readers may approve sudo here over SSH.
+
+        Import matrix/system/fingerprint-sudo on both NixOS machines.
+        Only trusted machines with access to this one can supply a reader.
+        Run `matrix vault create-key fingerprint-sudo` on the reader before
+        rebuilding this machine.
+      '';
+    };
+
     sync = {
       continueOnMobileData = lib.mkOption {
         type = lib.types.bool;

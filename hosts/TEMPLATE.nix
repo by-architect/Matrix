@@ -38,6 +38,7 @@ in
     # ../../matrix/system/drive-owner                     # Gives the main user ownership of external drives
     # ../../matrix/system/drive-recover                   # Brings an external drive back when it stops answering
     # ../../matrix/system/fct-watch                       # Logs file changes made by any program, not only your shell
+    # ../../matrix/system/fingerprint-sudo                # Approve sudo over SSH with a reader on another computer
     # ../../matrix/system/log-reporter                    # Sends chosen lines from this host's JSON logs to Matrix rooms
     # ../../matrix/system/matrix                          # The `matrix` command, which checks every machine at once
     # ../../matrix/system/openvpn                         # One OpenVPN connection at a time, from a .ovpn file (`matrix security shield vpn`)
@@ -146,6 +147,9 @@ in
     system = "nixos";
     architecture = "x86_64";
     access = "all";   # the machines it may reach: "all", "none", or a list like [ "mjolnir" ]
+    # To approve sudo here with the laptop's reader, import matrix/system/fingerprint-sudo on both.
+    # Run matrix vault create-key fingerprint-sudo on the laptop before rebuilding this server.
+    # sudoReaders = [ "laptop" ];
     batteryExist = false;
     consumableNetwork = false;
     sync = { continueOnMobileData = true; continueOnBattery = true; minBatteryPercent = 0; };
@@ -334,6 +338,7 @@ in
   # matrix.machine.consumableNetwork = false;             # Whether the machine can be on mobile data (a phone, or a laptop on a…
   # matrix.machine.logs.logPaths = [ ];                   # This machine's named logs: matrix log <name> reads the file at path on it,…
   # matrix.machine.logs.loggerTargets = [ ];              # Journal logs matrix-logger copies into files here: the lines selector…
+  # matrix.machine.sudoReaders = [ ];                     # Machines whose fingerprint readers may approve sudo here over SSH
   # matrix.machine.sync.backups = [ ];                    # The borg backups this machine runs: each archives source into the borg…
   # matrix.machine.sync.continueOnBattery = true;         # Whether sync pairs and backups run while it is on battery
   # matrix.machine.sync.continueOnMobileData = true;      # Whether sync pairs, backups and Syncthing run while it is on mobile data

@@ -15,61 +15,84 @@ import matrix_shell
 import standalone_shell as shell
 
 
-class GatewayNetworkTest(unittest.TestCase):
+class DockerNetworkTest(unittest.TestCase):
+    targets = {
+        "matrix-server-openshell": "bridge",
+        "matrix-server-metabase": "bridge",
+        "matrix-server-synapse-postmoogle": "synapse-net",
+    }
+
     @classmethod
     def setUpClass(cls):
-        # Run the actual last pre-start step with a stand-in Docker client.
-        cls.script = subprocess.check_output([
-            "nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--raw", "-E", """
-              let gateway = (import ./. {
-                pkgs.writeShellApplication = app: app;
-                lib.getExe = app: app.text;
-                lib.mkAfter = value: value;
-                config = {};
-                pkgs-unstable = {};
-              }).config.systemd.services.docker-matrix-server-openshell;
-              in builtins.head gateway.serviceConfig.ExecStartPre
-            """], cwd=Path(shell.__file__).parent, text=True)
+        # Run each module's pre-start command as a function with a stand-in Docker client.
+        cls.scripts = json.loads(subprocess.check_output([
+            "nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--json", "-E", r"""
+              let
+                args = {
+                  pkgs.writeShellApplication = app: app;
+                  lib.getExe = app: "check_network() {\n" + app.text + "\n}\ncheck_network";
+                  lib.escapeShellArgs = builtins.concatStringsSep " ";
+                  lib.mkAfter = value: value;
+                  config = {};
+                };
+                check = name: module: builtins.head
+                  module.config.systemd.services.${"docker-" + name}.serviceConfig.ExecStartPre;
+              in builtins.mapAttrs check {
+                matrix-server-openshell = import ./openshell (args // { pkgs-unstable = {}; });
+                matrix-server-metabase = import ./metabase args;
+                matrix-server-synapse-postmoogle = import ./synapse/postmoogle.nix args;
+              }
+            """], cwd=Path(shell.__file__).parents[1], text=True))
 
-    def check_bridge(self, endpoint, containers="", code=0, disconnect=False, error=""):
+    def check_networks(self, containers="", code=0, disconnect=False, error="", suffix=""):
         docker = r"""
           docker() {
             [[ $DOCKER_HOST == unix:///run/docker.sock && -z ${DOCKER_CONTEXT:-} ]] || exit 91
             case "$*" in
-              "network inspect bridge") echo "$network" ;;
+              "network inspect $expected_network")
+                if [[ $error == inspect ]]; then return 41; fi
+                echo "$snapshot" ;;
               "container ls --all --no-trunc --format {{.ID}} {{.Names}}")
                 if [[ $containers == offline ]]; then return 42; fi
                 echo "$containers" ;;
-              "network disconnect --force bridge matrix-server-openshell")
+              "network disconnect --force $expected_network $expected_name")
                 echo disconnect
-                if [[ $error == gone ]]; then network='[{"Containers":{}}]'; fi
+                if [[ $error == gone ]]; then snapshot='[{"Containers":{}}]'; fi
                 [[ -z $error ]] ;;
               *) exit 90 ;;
             esac
           }
         """
-        network = json.dumps([{"Containers": {"owner": {"Name": endpoint}}}])
-        result = subprocess.run(["bash", "-euo", "pipefail", "-c", docker + self.script],
-                                env=dict(matrix_shell.os.environ, network=network, containers=containers,
-                                         error=error, DOCKER_CONTEXT="other", DOCKER_HOST="ssh://example.invalid"),
-                                capture_output=True, text=True)
-        self.assertEqual(result.returncode, code, result.stderr)
-        self.assertEqual(result.stdout.splitlines().count("disconnect"), int(disconnect))
+        for name, network in self.targets.items():
+            with self.subTest(container=name):
+                entries = {"ep-orphan": {"Name": name + suffix}, "other": {"Name": "unrelated"}}
+                if error == "duplicate":
+                    entries["another"] = {"Name": name}
+                result = subprocess.run(
+                    ["bash", "-euo", "pipefail", "-c", docker + self.scripts[name]],
+                    env=dict(matrix_shell.os.environ, expected_network=network, expected_name=name,
+                             snapshot=json.dumps([{"Containers": entries}]), containers=containers.format(name),
+                             error=error, DOCKER_CONTEXT="other", DOCKER_HOST="ssh://example.invalid"),
+                    capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stderr)
+                self.assertEqual(result.stdout.splitlines().count("disconnect"), int(disconnect))
 
-    def test_disconnect_only_the_orphaned_gateway(self):
-        self.check_bridge("matrix-server-openshell-other", "offline")
-        self.check_bridge("matrix-server-openshell", "other unrelated", disconnect=True)
+    def test_disconnect_only_the_named_orphan_on_its_own_network(self):
+        self.check_networks("offline", suffix="-other")
+        self.check_networks("other unrelated", disconnect=True)
 
     def test_leave_existing_and_renamed_containers_alone(self):
-        self.check_bridge("matrix-server-openshell", "other matrix-server-openshell", code=1)
-        self.check_bridge("matrix-server-openshell", "owner renamed", code=1)
+        self.check_networks("other {}", code=1)
+        self.check_networks("ep-orphan renamed", code=1)
 
-    def test_failed_container_query_is_not_an_empty_list(self):
-        self.check_bridge("matrix-server-openshell", "offline", code=42)
+    def test_failed_or_ambiguous_lookup_never_disconnects(self):
+        self.check_networks(error="inspect", code=41)
+        self.check_networks("offline", code=42)
+        self.check_networks(error="duplicate", code=5)
 
     def test_failed_disconnect_can_continue_only_if_docker_already_removed_the_endpoint(self):
-        self.check_bridge("matrix-server-openshell", error="gone", disconnect=True)
-        self.check_bridge("matrix-server-openshell", error="busy", disconnect=True, code=1)
+        self.check_networks(error="gone", disconnect=True)
+        self.check_networks(error="busy", disconnect=True, code=1)
 
 
 class StandaloneShellTest(unittest.TestCase):

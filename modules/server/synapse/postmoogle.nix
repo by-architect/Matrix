@@ -20,6 +20,8 @@
 { config, pkgs, lib, ... }:
 let
   cfg = config.services.synapse.bridges.postmoogle;
+  serviceName = "matrix-server-synapse-postmoogle";
+  network = "synapse-net";
   cfgPath = "${config.services.synapse.dataPath}/postmoogle";
   serverName = config.services.synapse.serverName;
 
@@ -282,7 +284,7 @@ in
       "d ${cfgPath} 0777 ${config.services.synapse.user} users -"
     ];
 
-    virtualisation.oci-containers.containers."matrix-server-synapse-postmoogle" = {
+    virtualisation.oci-containers.containers.${serviceName} = {
       image = cfg.image;
       ports = lib.optionals config.services.synapse.bridges.postmoogle.listen [
         "${toString config.services.synapse.bridges.postmoogle.smtpPort}:25"
@@ -330,21 +332,22 @@ in
         POSTMOOGLE_RELAY_USERNAME = config.services.synapse.bridges.postmoogle.relayFrom.username;
         POSTMOOGLE_RELAY_PASSWORD = config.services.synapse.bridges.postmoogle.relayFrom.password;
       };
-      extraOptions = [ "--network=synapse-net" "--network-alias=postmoogle" ]
+      extraOptions = [ "--network=${network}" "--network-alias=postmoogle" ]
         ++ config.services.synapse.dnsOptions;
       dependsOn = [ "matrix-server-synapse" ];
     };
 
     systemd.services = {
-      "docker-matrix-server-synapse-postmoogle" = {
-        after = [ "docker-network-synapse-net.service" "matrix-server-synapse-postmoogle-user.service" ];
-        requires = [ "docker-network-synapse-net.service" ];
+      "docker-${serviceName}" = {
+        after = [ "docker-network-${network}.service" "${serviceName}-user.service" ];
+        requires = [ "docker-network-${network}.service" ];
         # Every start logs in again. The container default (retry at once,
         # give up after five fails in ten seconds) hit Synapse's login limit
         # (HTTP 429) within seconds and then left the bot dead for good, with
         # mail waiting. Slow retries, and never giving up.
         startLimitIntervalSec = 0;
         serviceConfig = {
+          ExecStartPre = import ../docker-network-pre-start.nix { inherit config pkgs lib serviceName network; };
           Restart = lib.mkForce "always";
           RestartSec = "30s";
         };
@@ -353,12 +356,12 @@ in
       # Postmoogle cannot create its own account: it just logs in and exits if
       # the credentials fail. Register it the same way the admin account is,
       # through the shared secret already in homeserver.yaml.
-      "matrix-server-synapse-postmoogle-user" = {
+      "${serviceName}-user" = {
         description = "Create the Postmoogle Matrix account";
         wantedBy = [ "multi-user.target" ];
         after = [ "docker-matrix-server-synapse.service" ];
         requires = [ "docker-matrix-server-synapse.service" ];
-        before = [ "docker-matrix-server-synapse-postmoogle.service" ];
+        before = [ "docker-${serviceName}.service" ];
         path = with pkgs; [ docker coreutils ];
         serviceConfig = {
           Type = "oneshot";

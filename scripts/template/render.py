@@ -407,6 +407,9 @@ EVERY_MACHINE_SETTINGS = r'''
     system = "nixos";
     architecture = "x86_64";
     access = "all";   # the machines it may reach: "all", "none", or a list like [ "mjolnir" ]
+    # To approve sudo here with the laptop's reader, import matrix/system/fingerprint-sudo on both.
+    # Run matrix vault create-key fingerprint-sudo on the laptop before rebuilding this server.
+    # sudoReaders = [ "laptop" ];
     batteryExist = false;
     consumableNetwork = false;
     sync = { continueOnMobileData = true; continueOnBattery = true; minBatteryPercent = 0; };
