@@ -20,6 +20,54 @@ let
   github = profile "gh" "api.github.com";
   gitlab = profile "glab" "gitlab.com";
   rest = host: { inherit host; port = 443; protocol = "rest"; access = "full"; enforcement = "enforce"; };
+  # Exercise the real setup and model checks with no credentials or upstream requests.
+  cli = pkgs.writeShellScriptBin "openshell" ''
+    set -eu
+    case "$1 $2" in
+      "status -g") echo '{"status":"connected","authentication":{"status":"authenticated"}}' ;;
+      "profile export"|"provider get") exit 1 ;;
+      "profile import") exit 0 ;;
+      "provider create") test ! -e reject-provider ;;
+      "sandbox delete") echo "$3" >>deleted ;;
+      "sandbox create")
+        echo "$4" >>asked
+        case "$4" in
+          check-claude)
+            if test -e reject-claude; then
+              echo "API Error: 503 auth_unavailable: OAuth authentication is currently not allowed for this organization."
+              exit 1
+            fi ;;
+          check-codex)
+            if test -e wrong-answer; then echo 17357; exit 0; fi ;;
+          *) exit 90 ;;
+        esac
+        echo 7357 ;;
+      *) exit 91 ;;
+    esac
+  '';
+  settings = ''
+    gateway="test"
+    state_dir="$PWD/model-state"
+  '';
+  setup = pkgs.writeShellApplication {
+    name = "test-setup";
+    runtimeInputs = [ cli pkgs.jq ];
+    text = settings + ''
+      endpoint="local" tls_dir=unused user_name="test" user_group="test" user_home="$PWD/home"
+      providers=("claude claude-api $PWD/gh.json TEST_KEY" "codex codex-api $PWD/gh.json TEST_KEY")
+      export TEST_KEY=unused
+      install() { :; }
+      runuser() { :; }
+      chmod() { :; }
+    '' + import ../modules/server/openshell/setup-script.nix { };
+  };
+  check = pkgs.writeShellApplication {
+    name = "test-check";
+    runtimeInputs = [ cli pkgs.coreutils pkgs.gnugrep ];
+    text = settings + ''
+      image_ref=test-image
+    '' + import ../modules/server/openshell/check-script.nix { };
+  };
 in
 # Every tool can use the proxy. Only the signed-in tools get full API
 # access with their own credentials, including GitHub Projects mutations.
@@ -61,6 +109,39 @@ pkgs.runCommand "openshell-network-test" { nativeBuildInputs = [ pkgs.python3 pk
     )
   done
   test "$(cat updates)" = test-gh-api
+
+  # Local provisioning still fails loudly. A rejected Claude login must not
+  # prevent Codex from running or mark the failed check as successful.
+  mkdir model-state
+  touch reject-provider
+  if ${pkgs.lib.getExe setup}; then exit 1; fi
+  rm reject-provider
+  touch reject-claude
+  ${pkgs.lib.getExe setup}
+  test ! -e asked
+  ${pkgs.lib.getExe check} 2>warnings
+  grep -F 'Claude Code check failed' warnings
+  grep -F auth_unavailable warnings
+  test ! -e model-state/check-claude.sha256
+  test -s model-state/check-codex.sha256
+  test "$(grep -cx check-claude deleted)" = 2
+  test "$(grep -cx check-codex deleted)" = 2
+  rm reject-claude
+  ${pkgs.lib.getExe check}
+  test -s model-state/check-claude.sha256
+  ${pkgs.lib.getExe check}
+  test "$(grep -cx check-claude asked)" = 2
+  test "$(grep -cx check-codex asked)" = 1
+
+  # Only the changed provider is due again. A wrong answer must be retried.
+  echo changed >model-state/profile-codex-api.sha256
+  touch wrong-answer
+  ${pkgs.lib.getExe check} 2>warnings
+  grep -F 'Codex check failed' warnings
+  rm wrong-answer
+  ${pkgs.lib.getExe check}
+  test "$(grep -cx check-claude asked)" = 2
+  test "$(grep -cx check-codex asked)" = 3
 
   mkdir -p bin etc/openshell
   ln -s ${pkgs.bashInteractive}/bin/bash bin/bash

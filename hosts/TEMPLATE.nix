@@ -838,7 +838,7 @@ in
   # services.openshell.dnsName = …;                       # This machine's MagicDNS name, which the gateway's certificate names
   # services.openshell.port = 8016;                       # Port the gateway answers on; openshell connects here
   # services.openshell.sandboxPackages = [ … ];           # Programs in the sandbox image besides Claude Code and Codex
-  # services.openshell.selfCheck = true;                  # Ask Claude Code and Codex a sum, each from a throwaway sandbox, after each…
+  # services.openshell.selfCheck = true;                  # Check Claude Code and Codex in the background after gateway setup
   # services.openshell.shells = [ ];                      # Independent sandboxes to start on this machine at boot
   #   each entry has:
   #     agentInstructions = "";                           # Additional instructions for Codex and Claude in this shell's managed homes

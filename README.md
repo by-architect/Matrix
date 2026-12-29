@@ -421,6 +421,12 @@ Check the gateway on its host with `openshell status -g mjolnir` and `sudo journ
 
 After fixing a startup failure, run `sudo systemctl reset-failed docker-matrix-server-openshell` and `sudo systemctl start matrix-server-openshell-setup`. Check `matrix shells list` and start any missing service with `sudo systemctl start matrix-openshell-shell-notes` for the example above. If a project still reports `Error`, run `pm shell stop` in that project on the host, then reopen it with `pm shell codex`.
 
+#### If Claude Code or Codex cannot sign in
+
+OpenShell starts the configured shells and T3 once the gateway, certificates and providers are ready. With `services.openshell.selfCheck` enabled, a separate service tests Claude Code and Codex in the background. Each successful check stays valid until its image, profile or key changes. A failed check logs a warning and runs again after the next setup.
+
+Read `journalctl -u matrix-server-openshell-check -n 50` on the gateway host. If Claude reports that the organization disallows OAuth, check the account's sign-in permissions with the organization administrator. On mjolnir, review the login in CLIProxyAPI at `http://mjolnir:8017/management.html`. After restoring access, run `sudo systemctl start matrix-server-openshell-check` to retry outstanding checks without restarting the shells.
+
 #### Copy and paste in tmux
 
 `matrix shell`, `matrix shells` and `pm shell <name>` use the same clipboard shortcuts as project shells. Save any private files you need before the first rebuild that adds `tar` to named shells.

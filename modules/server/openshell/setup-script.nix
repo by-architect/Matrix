@@ -2,12 +2,11 @@
 #
 # Readies the gateway after each start: gives root's and the main user's
 # `openshell` its client certificate, imports the profiles for Claude Code
-# and Codex through CLIProxyAPI, gives their providers CLIProxyAPI's key,
-# and checks the whole chain once after every change. It changes only what
-# differs, so a restart leaves the running sandboxes alone.
+# and Codex through CLIProxyAPI and gives their providers CLIProxyAPI's key.
+# The separate model check reads the hashes written here after setup succeeds.
 #
 # default.nix puts the values it uses before it: gateway, endpoint, tls_dir,
-# state_dir, image_ref, user_name, user_group, user_home, self_check, and
+# state_dir, user_name, user_group, user_home, and
 # providers, one "<provider> <profile id> <profile file> <key variable> [vault item]"
 # each. Agent keys come from the unit and project tool keys from the vault.
 # Inside this Nix string, '' is written ''' and ${ is written ''${.
@@ -77,7 +76,7 @@
   setup_profile() {
     local profile_id="$1" profile_file="$2"
     local profile_mark="$state_dir/profile-$profile_id.sha256"
-    local current version
+    local current version profile_hash
 
     profile_hash="$(sha256sum "$profile_file" | cut -d ' ' -f 1)"
     if current="$(openshell profile export "$profile_id" -o json -g "$gateway" 2>/dev/null)"; then
@@ -100,6 +99,7 @@
     local provider="$1" profile_id="$2" key_variable="$3"
     local token_mark="$state_dir/provider-$provider.sha256"
     local type_mark="$state_dir/provider-$provider.type"
+    local token_hash
 
     token_hash="$(printf '%s' "''${!key_variable:?}" | sha256sum | cut -d ' ' -f 1)"
     if openshell provider get "$provider" -g "$gateway" >/dev/null 2>&1 \
@@ -119,42 +119,6 @@
     echo "$token_hash" >"$token_mark"
   }
 
-  # check_agent <provider> <agent's name> <command…>
-  #
-  # The whole chain, once after every change of the image, the provider's
-  # profile or its key: a throwaway sandbox with only that provider runs the
-  # command, which asks a sum through CLIProxyAPI. A wrong or missing answer
-  # fails this unit, which the switch reports.
-  check_agent() {
-    local provider="$1" agent="$2"
-    shift 2
-    local check_hash check_mark answer
-    check_hash="$(printf '%s\n' "$image_ref" "$profile_hash" "$token_hash" | sha256sum | cut -d ' ' -f 1)"
-    check_mark="$state_dir/check-$provider.sha256"
-    [ "$(cat "$check_mark" 2>/dev/null || true)" != "$check_hash" ] || return 0
-
-    # A fixed name, removed before and after: a check cut off by its time limit leaves its
-    # sandbox behind (--no-keep only works when the check ends by itself).
-    local sandbox="check-$provider" result=0
-    openshell sandbox delete "$sandbox" -g "$gateway" </dev/null >/dev/null 2>&1 || true
-
-    echo "Asking $agent a sum from a throwaway sandbox"
-    if answer="$(timeout 600 openshell sandbox create --name "$sandbox" --no-keep --provider "$provider" -g "$gateway" \
-        -- "$@" </dev/null 2>&1)" \
-      && grep -q 7357 <<<"$answer"; then
-      echo "$check_hash" >"$check_mark"
-      echo "$agent answered from the sandbox through CLIProxyAPI."
-    else
-      echo "$agent gave no right answer from the sandbox:" >&2
-      tail -n 40 <<<"$answer" >&2
-      result=1
-    fi
-    openshell sandbox delete "$sandbox" -g "$gateway" </dev/null >/dev/null 2>&1 || true
-    return "$result"
-  }
-
-  question='What is 6123 + 1234? Answer with the number only.'
-  failed=0
   for spec in "''${providers[@]}"; do
     read -r provider profile_id profile_file key_variable item <<<"$spec"
     if [ -z "$item" ] && [ "''${1:-}" = project-credentials ]; then continue; fi
@@ -179,26 +143,9 @@
       continue
     fi
     setup_provider "$provider" "$profile_id" "$key_variable"
-    [ "$self_check" = 1 ] || continue
-    case "$provider" in
-      claude) check_agent "$provider" "Claude Code" claude -p "$question" || failed=1 ;;
-      # `codex exec` reads more of the prompt from its input until that closes, and openshell
-      # never closes it: the sandbox's own shell hands it a closed one.
-      codex)
-        # shellcheck disable=SC2016  # $1 is for that shell
-        check_agent "$provider" "Codex" sh -c 'exec codex exec --skip-git-repo-check "$1" </dev/null' sh "$question" || failed=1
-        ;;
-    esac
   done
   [ "''${1:-}" != project-credentials ] || exit 0
   # The check before this one had a single mark for Claude; it is replaced by check-claude.sha256.
   rm -f "$state_dir/check.sha256"
-  [ "$failed" = 0 ] || exit 1
-
-  if [ -z "''${CLIPROXYAPI_API_KEY:-}" ]; then
-    echo "OpenShell is ready without model providers."
-    exit 0
-  fi
-  echo "OpenShell is ready: openshell sandbox create --provider claude -- claude"
-  echo "                    openshell sandbox create --provider codex -- codex"
+  echo "OpenShell gateway $gateway is ready."
 ''
