@@ -945,6 +945,29 @@ echo '{"packages":{"org.example.app.test":[{"versionCode":1002000003,"versionNam
         self.assertEqual(self.log.read_text().splitlines(), [
             "test 2.0.0-test.4 1002000004", "tests 2.0.0-test.4 sample-test.apk"])
 
+    def test_shared_publisher_uses_app_origin_and_checked_index(self):
+        self.setup_test_signer()
+        shared = self.project.parent / "Store/scripts"
+        shared.mkdir(parents=True)
+        (self.scripts / "publish-apk-test.sh").unlink()
+        (shared / "publish-apk-test.sh").write_text(SCRIPT + r"""
+# PMC_FDROID_TEST_REPO
+# PMC_TEST_APPS=all
+# PMC_TEST_ROADMAP=1
+# PMC_CHECK_REPO=1
+echo "$PMC_ANSWER_CHECK $PMC_ANSWER_ROADMAP_REPO $PMC_ANSWER_TEST_ID" >> "$LOG"
+if [[ $PMC_ANSWER_CHECK == y ]]; then
+    echo '{"packages":{"org.example.app.test":[{"versionCode":1002000007,"versionName":"2.0.0-test.7"}]}}' > "$PMC_TEST_SNAPSHOT"
+fi
+""")
+        self.pmc("test", PMC_ANSWER_ROADMAP_REPO="wrong/project")
+        self.assertEqual(self.log.read_text().splitlines(), [
+            "y example/sample org.example.app.test", "build 2.0.0-test.8", "n example/sample org.example.app.test"])
+        self.log.write_text("")
+        self.tool("git", "exit 1")
+        self.assertIn("GitHub origin", self.pmc("test", success=False).stderr)
+        self.assertEqual(self.log.read_text(), "")
+
     def setup_test_signer(self, pin=CERT):
         """A test app whose original signing certificate is named Android Debug."""
         self.env.update(ACTUAL_ID=APP + ".test", ANDROID_KEYSTORE_PASSWORD="example")
