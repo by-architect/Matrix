@@ -32,10 +32,33 @@ CONFIG = {"name": "workstation", "reachable": {
     "server": {"ip": "192.0.2.10", "sshPort": 9022, "user": "owner", "system": "nixos"},
     "phone": {"ip": "192.0.2.11", "sshPort": 2222, "user": "guest", "system": "android"},
 }}
+STORAGE = {
+    "du": [
+        "du /", "du /var/lib", "du /var/lib/docker", "du /var/lib/docker/containerd",
+        "du server-data", "du /root", "du /opt",
+    ],
+    "docker": [
+        "docker system df", "docker system df -v", "docker ps -a --size",
+        "docker image ls -a", "docker volume ls", "docker builder du",
+    ],
+    "btrfs": [
+        "btrfs filesystem usage /", "btrfs filesystem df /", "btrfs subvolume list /",
+        "btrfs subvolume list -s /", "btrfs device stats /",
+    ],
+    "nix": [
+        "nix-store --gc --print-roots", "nix-store --gc --print-dead",
+        "nix-env --list-generations -p /nix/var/nix/profiles/system",
+    ],
+    "lsof": ["lsof +L1"],
+}
 
 
 def request(*args):
     return host.serve(CONFIG, io.BytesIO(json.dumps(args).encode() + b"\n"))
+
+
+def worker_request(kind, args):
+    return host.serve(None, io.BytesIO(json.dumps(args).encode() + b"\n"), worker=kind)
 
 
 class SystemHelper(unittest.TestCase):
@@ -142,6 +165,129 @@ class SystemHelper(unittest.TestCase):
             for flag in ("--no-delete", "--no-view-file", "--no-spawn-shell", "--non-interactive", "--no-cross"):
                 self.assertIn(flag, cmd)
 
+    def test_storage_checks_local_and_over_fixed_ssh_only(self):
+        with patch.object(host, "query_storage", return_value=(0, "sizes")) as query, \
+                patch.object(host, "remote", return_value=(0, "peer sizes")) as remote, \
+                patch.object(host, "run") as run:
+            for kind, checks in STORAGE.items():
+                for check in checks:
+                    words = check.split()
+                    with self.subTest(check=check):
+                        self.assertEqual(request("", *words), (0, "sizes"))
+                        query.assert_called_once_with(kind, words)
+                        query.reset_mock()
+                        self.assertEqual(request("server", *words), (0, "peer sizes"))
+                        remote.assert_called_once_with(CONFIG["reachable"]["server"],
+                            "/run/current-system/sw/bin/matrix-system-helper-local",
+                            json.dumps(["server", *words]).encode() + b"\n")
+                        remote.reset_mock()
+                        for dest in ("phone", "unknown"):
+                            self.assertEqual(request(dest, *words)[0], 2)
+                        query.assert_not_called()
+                        remote.assert_not_called()
+            run.assert_not_called()
+
+    def test_only_named_sizes_get_extra_permission(self):
+        with patch.dict(os.environ, HOME="/home/owner"), \
+                patch.object(host, "query_storage", return_value=(0, "")) as query, \
+                patch.object(host, "run", return_value=(0, "")) as run:
+            for check in STORAGE["du"]:
+                words = check.split()
+                path = "/home/owner/Storage/Data/AppData/server" if words[1] == "server-data" else words[1]
+                self.assertEqual(request("workstation", "du", "-xhd1", path)[0], 0)
+                query.assert_called_once_with("du", words)
+                query.reset_mock()
+            self.assertEqual(request("", "du", "/home/owner/Storage/Data/AppData/server")[0], 0)
+            query.assert_called_once_with("du", ["du", "server-data"])
+            query.reset_mock()
+            run.assert_not_called()
+            for args in (["du", "/tmp"], ["gdu", "/tmp"]):
+                self.assertEqual(request("", *args)[0], 0)
+                self.assertEqual(run.call_args.args[0][0], args[0])
+            query.assert_not_called()
+
+    def test_storage_workers_only_accept_their_own_fixed_arguments(self):
+        with patch.object(host, "run", return_value=(0, "report")) as run, \
+                patch.object(host, "scan_size", return_value=(0, "sizes")) as scan:
+            for kind, checks in STORAGE.items():
+                for check in checks:
+                    words = check.split()
+                    with self.subTest(check=check):
+                        for other in STORAGE:
+                            if other != kind:
+                                self.assertEqual(worker_request(other, words)[0], 2)
+                        self.assertEqual(worker_request(kind, words + ["--help"])[0], 2)
+                        self.assertEqual(worker_request(kind, words)[0], 0)
+                        if kind == "du":
+                            scan.assert_called_once_with(words[1])
+                            run.assert_not_called()
+                        else:
+                            command = ["lsof", "-nP", "+L1"] if kind == "lsof" else words
+                            run.assert_called_once_with(command, worker=kind)
+                            scan.assert_not_called()
+                        run.reset_mock()
+                        scan.reset_mock()
+
+    def test_storage_rejects_mutations_and_extra_arguments_even_on_private_sockets(self):
+        bad = [
+            "sudo du -xhd1 /", "du -xhd1 /tmp", "du -xhd1 /root/.ssh", "du -L /root",
+            "du /var/lib/../root", "du -xhd1 /home/other/Storage/Data/AppData/server",
+            "du --files0-from=/etc/shadow", "du /root /opt", "gdu /root",
+            "docker system prune", "docker system df --format=json", "docker ps -a --size -q",
+            "docker -H tcp://example.invalid system df", "docker --context remote system df",
+            "docker volume rm a", "docker image prune", "docker builder prune", "docker run sh",
+            "btrfs balance start /", "btrfs device stats -z /", "btrfs subvolume delete /",
+            "btrfs subvolume list -s /home", "btrfs filesystem resize max /",
+            "nix-store --gc", "nix-store --gc --print-dead --delete", "nix-store --delete /nix/store/x",
+            "nix-env --delete-generations old", "nix-env --list-generations -p /tmp/test",
+            "lsof +L1 /etc/shadow", "lsof -D b/tmp/cache", "lsof +L1;true",
+        ]
+        with patch.object(host, "run") as run, patch.object(host, "query_storage") as query, \
+                patch.object(host, "scan_size") as scan:
+            for check in bad:
+                with self.subTest(check=check):
+                    for dest in ("", "server", "phone"):
+                        self.assertEqual(request(dest, *check.split())[0], 2)
+                    for kind in STORAGE:
+                        self.assertEqual(worker_request(kind, check.split())[0], 2)
+            for kind in STORAGE:
+                for malformed in (None, {}, [], [None], ["du", []], ["du", "/root\n"], ["", "du", "/"]):
+                    self.assertEqual(worker_request(kind, malformed)[0], 2)
+            run.assert_not_called()
+            query.assert_not_called()
+            scan.assert_not_called()
+
+    def test_privileged_scan_is_one_level_and_stays_on_the_opened_directory(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            base = Path(tmp) / "Storage/Data/AppData/server"
+            (base / "visible/deeper").mkdir(parents=True)
+            (base / "skip mount").mkdir()
+            elsewhere = Path(tmp) / "elsewhere"
+            (elsewhere / "private").mkdir(parents=True)
+            (base / "link").symlink_to(elsewhere)
+            mounts = f"10 20 0:0 / {base}/skip\\040mount rw - autofs systemd-1 rw\n"
+            original_run = host.run
+
+            def swap_and_run(cmd, **kwargs):
+                self.assertIn("-x", cmd)
+                self.assertIn("--max-depth=1", cmd)
+                base.rename(base.with_name("old"))
+                base.symlink_to(elsewhere)
+                return original_run(cmd, **kwargs)
+
+            with patch.object(Path, "read_text", return_value=mounts), \
+                    patch.object(host, "run", side_effect=swap_and_run):
+                code, output = worker_request("du", ["du", "server-data"])
+                self.assertEqual(code, 0, output)
+                self.assertEqual([row.split("\t")[1] for row in output.splitlines()],
+                                 [str(base / "visible"), str(base)])
+            with patch.object(host, "run") as run:
+                self.assertEqual(worker_request("du", ["du", "server-data"])[0], 2)
+                mounts = f"10 20 0:0 / {base.parent} rw - nfs server rw\n"
+                with patch.object(Path, "read_text", return_value=mounts):
+                    self.assertIn("local directory", worker_request("du", ["du", "server-data"])[1])
+                run.assert_not_called()
+
     def test_real_socket_service_uses_only_fixed_tools(self):
         with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
             sock = str(Path(tmp) / "check.sock")
@@ -167,12 +313,63 @@ class SystemHelper(unittest.TestCase):
             self.assertEqual(code, 3)
             self.assertEqual(output.getvalue(), "--no-pager --no-ask-password status example.service\n")
 
+    def test_storage_socket_pins_local_daemons_and_discards_client_settings(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+            sock = str(Path(tmp) / "storage.sock")
+            listener.bind(sock)
+            listener.listen()
+            listener.settimeout(10)
+            env = dict(os.environ, PATH=tmp + ":" + os.environ["PATH"], DOCKER_HOST="tcp://example.invalid",
+                       DOCKER_CONFIG="/root/.docker", DOCKER_CONTEXT="other", NIX_REMOTE="other")
+            connect = socket.socket.connect
+            for kind, words in (("docker", ["docker", "system", "df", "-v"]),
+                                ("nix", ["nix-store", "--gc", "--print-dead"])):
+                tool = Path(tmp) / words[0]
+                tool.write_text(f"#!{sys.executable}\nimport json, os, sys\n"
+                                "print(json.dumps([sys.argv[1:], dict(os.environ)]))\nsys.exit(3)\n")
+                tool.chmod(0o700)
+
+                def serve():
+                    with listener.accept()[0] as server:
+                        subprocess.run([sys.executable, "-I", SRC / "host.py", "--storage", kind],
+                                       stdin=server, stdout=server, env=env, timeout=10, check=True)
+
+                def redirect(connection, path):
+                    self.assertEqual(path, f"/run/matrix-system-helper-{kind}.sock")
+                    connect(connection, sock)
+
+                with ThreadPoolExecutor(1) as pool, patch.object(socket.socket, "connect", redirect):
+                    worker = pool.submit(serve)
+                    code, output = request("", *words)
+                    worker.result()
+                self.assertEqual(code, 3, output)
+                args, settings = json.loads(output)
+                self.assertEqual(args, words[1:])
+                self.assertEqual(settings["HOME"], "/tmp")
+                self.assertNotIn("DOCKER_CONTEXT", settings)
+                if kind == "docker":
+                    self.assertEqual(settings["DOCKER_HOST"], "unix:///run/docker.sock")
+                    self.assertEqual(settings["DOCKER_CONFIG"], "/tmp/.docker")
+                    self.assertEqual(settings["BUILDX_BUILDER"], "default")
+                    self.assertNotIn("NIX_REMOTE", settings)
+                else:
+                    self.assertEqual(settings["NIX_REMOTE"], "daemon")
+                    self.assertNotIn("DOCKER_HOST", settings)
+
     def test_short_reads_and_bounded_log_tail(self):
         self.assertEqual(host.run(["uname", "-r"]), (0, os.uname().release + "\n"))
         code, output = host.run([sys.executable, "-c", "print('x'*300000+'exit 17')"])
         self.assertEqual(code, 0)
         self.assertTrue(output.startswith("[Earlier output omitted]") and output.endswith("exit 17\n"))
         self.assertLess(len(output), 270000)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, HOME=tmp):
+            base = Path(tmp) / "Storage/Data/AppData/server"
+            base.mkdir(parents=True)
+            with patch.object(host, "run", return_value=(0, "1K\t./x\n" * 10000 + "10M\t.\n")):
+                code, output = worker_request("du", ["du", "server-data"])
+            self.assertEqual(code, 0)
+            self.assertTrue(output.startswith("[Earlier output omitted]") and output.endswith(f"10M\t{base}\n"))
+            self.assertLess(len(output), 270000)
 
     def test_nixos_modules(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -54,6 +54,11 @@
 #   ls /sandbox/Matrix/hosts
 #   system-helper --host mjolnir journalctl -b -p err
 #   matrix update mjolnir --log
+# Only the host helper service joins the group for read-only storage checks.
+# Use the same commands on peers allowed by matrix.machine.access.
+#   system-helper du /var/lib
+#   system-helper --host mjolnir docker system df -v
+#   system-helper --host mjolnir du server-data
 # On a machine without a model relay, set services.openshell.proxyKey = null
 # and services.openshell.address = "127.0.0.1" for a local gateway.
 # Import ../../modules/server/planner to run the separate planner shell.

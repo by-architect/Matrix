@@ -68,6 +68,28 @@ let
       sandbox = units.matrix-openshell-shell-system-helper;
       socket = cfg.systemd.sockets.matrix-system-helper.socketConfig;
       service = units."matrix-system-helper@".serviceConfig;
+      group = "matrix-system-helper";
+      checkWorker = kind: capabilities: let
+        unit = "matrix-system-helper-${kind}";
+        listener = cfg.systemd.sockets.${unit};
+        access = listener.socketConfig;
+        worker = units."${unit}@".serviceConfig;
+        hidden = worker.InaccessiblePaths;
+        text = cfg.systemd.units."${unit}@.service".text;
+      in
+        assert listener.listenStreams == [ "/run/${unit}.sock" ];
+        assert access.Accept && access.SocketMode == "0660" && access.SocketGroup == group;
+        assert access.SocketUser == "root" && access.MaxConnections == 2;
+        assert worker.User == "root" && worker.NoNewPrivileges && worker.ProtectSystem == "strict";
+        assert worker.PrivateNetwork && worker.RestrictAddressFamilies == [ "AF_UNIX" ];
+        assert worker.PrivateDevices && worker.CapabilityBoundingSet == capabilities;
+        assert worker.PrivateTmp == lib.elem kind [ "docker" "nix" ];
+        assert lib.elem "-/run/matrix-vault" hidden && lib.elem "-/var/lib/matrix-vault" hidden;
+        assert lib.elem "-/run/docker.sock" hidden == (kind != "docker");
+        assert lib.elem "-/nix/var/nix/daemon-socket" hidden == (kind != "nix");
+        assert lib.hasInfix "-host.py --storage ${kind}" text;
+        assert lib.hasInfix "SocketGroup=${group}" cfg.systemd.units."${unit}.socket".text;
+        true;
       errors = map (c: c.message) (lib.filter (c: !c.assertion) cfg.assertions);
     in
     assert lib.assertMsg (errors == [ ]) (builtins.toJSON errors);
@@ -82,6 +104,17 @@ let
     assert socket.Accept && socket.SocketMode == "0600" && socket.SocketUser == "owner";
     assert service.User == "owner" && service.NoNewPrivileges && service.ProtectSystem == "strict";
     assert service.ProtectHome == "read-only" && service.IPAddressDeny == "any";
+    assert service.CapabilityBoundingSet == "" && service.SupplementaryGroups == [ "systemd-journal" group ];
+    assert lib.elem "-/run/docker.sock" service.InaccessiblePaths;
+    assert lib.elem "-/nix/var/nix/daemon-socket" service.InaccessiblePaths;
+    assert cfg.users.groups.${group}.members == [ ];
+    assert !(lib.elem group cfg.users.users.owner.extraGroups);
+    assert checkWorker "du" [ "CAP_DAC_READ_SEARCH" ];
+    assert units."matrix-system-helper-du@".environment.HOME == "/home/owner";
+    assert checkWorker "docker" "";
+    assert checkWorker "btrfs" [ "CAP_SYS_ADMIN" ];
+    assert checkWorker "nix" "";
+    assert checkWorker "lsof" [ "CAP_DAC_READ_SEARCH" "CAP_SYS_PTRACE" ];
     assert lib.hasInfix "system-helper-hosts.json" cfg.systemd.units."matrix-system-helper@.service".text;
     assert withModel || (
       !(units.matrix-server-openshell-setup.environment ? CLIPROXYAPI_API_KEY)

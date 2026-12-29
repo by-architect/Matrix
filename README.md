@@ -346,13 +346,33 @@ system-helper journalctl -b -p err -n 80
 system-helper --host mjolnir journalctl -b -1 -u sshd.service
 system-helper --host mjolnir systemd-analyze critical-chain
 system-helper df -h
-system-helper du /var
+system-helper du /var/lib
+system-helper --host mjolnir du server-data
+system-helper --host mjolnir docker system df -v
 system-helper gdu /var/log
 matrix build --log
 matrix update mjolnir --log
 ```
 
 Use the `system-helper` prefix for host tools. A bare `df` shows the sandbox. Run `system-helper --help` for the supported options and phone commands. Scans stay on one filesystem and skip symbolic links and automatic mounts. Long checks time out and long output keeps the last 256 KiB. Logs can contain private information.
+
+**Storage checks** work on the local NixOS host and its allowed NixOS peers. Prefix each command below with `system-helper` or `system-helper --host NAME`. Leave out `sudo`.
+
+| What to check | Commands |
+| --- | --- |
+| Protected directories | `du /`, `du /var/lib`, `du /var/lib/docker`, `du /var/lib/docker/containerd`, `du /root`, `du /opt` |
+| Server application data | `du server-data` uses the selected host user's `~/Storage/Data/AppData/server` |
+| Docker disk use | `docker system df`, `docker system df -v`, `docker ps -a --size` |
+| Docker images, volumes and build cache | `docker image ls -a`, `docker volume ls`, `docker builder du` |
+| Btrfs space and device errors | `btrfs filesystem usage /`, `btrfs filesystem df /`, `btrfs device stats /` |
+| Btrfs subvolumes and snapshots | `btrfs subvolume list /`, `btrfs subvolume list -s /` |
+| Nix store references and unused paths | `nix-store --gc --print-roots`, `nix-store --gc --print-dead` |
+| Installed system generations | `nix-env --list-generations -p /nix/var/nix/profiles/system` |
+| Deleted files still open | `lsof +L1` |
+
+The seven size checks accept `du PATH` or `du -xhd1 PATH` and show one level of directories. The server data folder also accepts its full path on the target host. Other allowed `du` paths and all `gdu` scans use ordinary permissions.
+
+Only the host's helper service gets the `matrix-system-helper` group. It sends each request to a separate host service for that tool, which checks the arguments again. The shell gets no administrator rights or direct access to Docker or the Nix daemon. Cleanup, deletion, counter resets and extra options are blocked. Reports can reveal private paths and container details.
 
 The host checks each request against a fixed list. It uses the current machine's outgoing `matrix.machine.access` rules and the trusted host list. Both NixOS peers need the new configuration. For reachable Android phones, the helper supports a few fixed checks over SSH. Use `matrix build PHONE --log` on the computer that built the phone.
 
