@@ -353,7 +353,7 @@ let
         section = "Actions";
         items = [
           { action = "run [debug] [<device>]"; desc = "Build and start the debug version. Android uses the selected phone or emulator"; }
-          { action = "test"; desc = "Choose the next test number, sign one ARM64 APK and upload to the test repository"; }
+          { action = "test"; desc = "Upload the matching signed APK or build the next test. Keep the latest two versions per app"; }
           { action = "repo manage"; desc = "List apps and versions in test and myrepo from any folder. Use pmc repo edit or remove to change them"; }
           { action = "publish <destination>..."; desc = "Build and send a release to github, fdroid, myrepo, playstore or all"; }
           { action = "publish --status"; desc = "Show remote releases, test builds, F-Droid requests and pipelines, and Play review states"; }
@@ -627,7 +627,7 @@ let
       }
       {
         name = "test";
-        description = "Build and upload the next signed Android test.";
+        description = "Upload a matching signed Android test or build the next one.";
         usage = "pmc test [--key <key>] [--module <app>] [--flavor <name>] [--ask]";
         help = [{
           section = "Test repository";
@@ -636,6 +636,8 @@ let
             { action = "fallback"; desc = "Set PMC_ANSWER_COMING=X.Y.Z if pmc cannot infer the upcoming version"; }
             { action = "signing"; desc = "Use the original test key. For an existing Android Debug certificate, set # PMC_APP_ID and # PMC_TEST_CERT_SHA256 in build-apk-test.sh. Debuggable APKs cannot be published"; }
             { action = "upload"; desc = "One signed ARM64 APK with its own test app ID. No production release or Play bundle"; }
+            { action = "reuse"; desc = "An unchanged commit and matching saved APK keep the same test number. A new build takes the next number"; }
+            { action = "history"; desc = "Keep the latest two test versions for the uploaded app ID and withdraw older ones"; }
             { action = "roadmap"; desc = "The shared publisher restores missing test APKs and updates the version column on the GitHub origin's <repo> Roadmap"; }
             { action = "local only"; desc = "pmc build test saves the test APK without uploading"; }
           ];
@@ -679,6 +681,7 @@ let
               { action = "example"; desc = ''{"version":"2.3.0","fdroid":{"en-US":"Export bookmarks."},"playstore":{"en-US":"Save your bookmarks."}}''; }
               { action = "notes"; desc = "Supply 1–500 characters per language for the selected stores. F-Droid and myrepo share fdroid"; }
               { action = "version code"; desc = "Check the selected stores, local build history and the shared repository index for earlier Android version codes"; }
+              { action = "reuse"; desc = "Recheck the saved APK from the same clean commit and version. Play also needs a matching saved bundle. Republish always rebuilds"; }
               { action = "optional fields"; desc = "Add applicationId or a numeric versionCode when automatic detection needs help"; }
               { action = "key"; desc = "Use secrets/key.properties or --key. Check the previous signing certificate before uploading"; }
               { action = "--ask"; desc = "Allow questions for missing choices. Missing files still stop the build"; }
@@ -688,7 +691,7 @@ let
             section = "Destinations";
             items = [
               { action = "github"; desc = "Use a pushed commit. Create vX.Y.Z with commit titles, the ARM64 APK and any checksum file"; }
-              { action = "myrepo"; desc = "Send the APK and localized fdroid notes directly to the configured private publisher"; }
+              { action = "myrepo"; desc = "Send the APK and localized fdroid notes directly. Keep the latest two versions of this app"; }
               { action = "fdroid"; desc = "Open a GitLab merge request on fdroiddata. A first submission needs fdroid/<applicationId>.yml or builds/fdroid-<applicationId>.yml"; }
               { action = "reproducible builds"; desc = "When F-Droid checks the signed GitHub APK, include github or publish the matching APK first"; }
               { action = "GitLab fork"; desc = "Use your existing fdroiddata fork or create one. Set PMC_FDROID_FORK_ID to choose a specific fork by number"; }
@@ -729,7 +732,7 @@ let
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.1.2"
+      PMC_VERSION="2.2.0"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"

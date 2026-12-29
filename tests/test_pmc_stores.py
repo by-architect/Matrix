@@ -314,6 +314,7 @@ if [[ $PMC_BUILD_AAB == 1 && -z ${NO_BUNDLE:-} ]]; then touch "$PMC_OUTPUT/sampl
             {"versionName": "1.0.0", "versionCode": 10, "signer": CERT}]}}))
         (self.scripts / "publish-apk-release.sh").write_text(SCRIPT + r"""
 # PMC_FDROID_REPO
+[[ $PMC_ANSWER_REMOVE_OLD == y && $PMC_ANSWER_RESTORE == n ]]
 echo "repo $PMC_ANSWER_APP $PMC_ANSWER_VERSION $PMC_ANSWER_CODE ${PMC_ANSWER_FILES##*/} $(cat "$PMC_ANSWER_NOTES/tr-TR.txt") $PMC_REPUBLISH" >> "$LOG"
 """)
         (self.project / "secrets").mkdir()
@@ -420,6 +421,95 @@ printf '%s %s\n' "$value" "$choice" >> "$LOG"
         self.pmc("publish", "myrepo", "--version=2.0.0", BRANCH="main")
         self.assertEqual(self.log.read_text().splitlines(),
                          ["build 2.0.0 11 0 arm64-v8a", "repo sample 2.0.0 11 sample.apk Yenilikler 0"])
+
+    def test_unchanged_release_reuses_checked_files_across_stores(self):
+        self.pmc("publish", "github")
+        self.notes["fdroid"]["tr-TR"] = "Updated"
+        self.spec.write_text(json.dumps(self.notes))
+        result = self.pmc("publish", "myrepo")
+        self.assertIn("Skipping the build", result.stderr)
+        self.assertIn("sample.apk Updated", self.log.read_text())
+        self.assertEqual(self.log.read_text().count("build "), 1)
+        self.pmc("publish", "playstore")
+        self.assertEqual(self.log.read_text().count("build "), 2)
+        self.assertIn("Skipping the build", self.pmc("publish", "playstore").stderr)
+        self.pmc("publish", "github")
+        self.assertNotIn("aab", self.log.read_text().split("gh release create")[-1])
+        self.assertEqual(self.log.read_text().count("build "), 2)
+        (self.builds / "sample.aab").unlink()
+        self.pmc("publish", "playstore")
+        self.assertEqual(self.log.read_text().count("build "), 3)
+
+    def test_modified_missing_or_incompatible_apk_is_rebuilt(self):
+        apk = self.builds / "sample.apk"
+        self.pmc("publish", "myrepo")
+        apk.write_text("changed")
+        self.pmc("publish", "myrepo")
+        apk.unlink()
+        self.pmc("publish", "myrepo")
+        self.env["COMMIT"] = "2" * 40
+        self.pmc("publish", "myrepo")
+        self.notes["versionCode"] = 15
+        self.spec.write_text(json.dumps(self.notes))
+        self.pmc("publish", "myrepo")
+        self.pmc("publish", "myrepo", "--flavor", "other")
+        self.assertEqual(self.log.read_text().count("build "), 6)
+        self.pmc("publish", "myrepo", "--flavor", "other", DEBUGGABLE="1", success=False)
+        self.assertEqual(self.log.read_text().count("repo sample"), 6)
+
+    def test_reuse_test_apk_on_retry_and_when_the_same_file_is_live(self):
+        self.setup_test_signer()
+        script = self.scripts / "publish-apk-test.sh"
+        script.write_text(script.read_text() + '\nif [[ -n ${FAIL_SEND:-} ]]; then exit 1; fi\n')
+        self.pmc("test", FAIL_SEND="1", success=False)
+        self.assertIn("Skipping the build", self.pmc("test").stderr)
+        apk = self.builds / "sample-test.apk"
+        entry = dict(versionName="2.0.0-test.1", versionCode=1002000001, signer=CERT,
+                     hashType="sha256", hash=hashlib.sha256(apk.read_bytes()).hexdigest())
+        (self.repo / "repo").mkdir()
+        index = self.repo / "repo/index-v1.json"
+        index.write_text(json.dumps({"packages": {APP + ".test": [entry]}}))
+        self.assertIn("Skipping the build", self.pmc("test").stderr)
+        self.assertEqual(self.log.read_text().count("build "), 1)
+        entry["hash"] = "3" * 64
+        index.write_text(json.dumps({"packages": {APP + ".test": [entry]}}))
+        self.pmc("test")
+        self.assertIn("build 2.0.0-test.2", self.log.read_text())
+        self.pmc("test", DIRTY=" M source")
+        self.assertIn("build 2.0.0-test.3", self.log.read_text())
+        self.pmc("test", BRANCH="v2.1.0")
+        self.assertIn("build 2.1.0-test.1", self.log.read_text())
+
+    def test_standalone_test_build_can_be_published_without_recompiling(self):
+        self.setup_test_signer()
+        builder = self.scripts / "build-apk-test.sh"
+        builder.write_text(builder.read_text().replace(
+            'echo "$SET_NAME $SET_CODE" > "$PMC_OUTPUT/sample-test.apk"',
+            'echo "$SET_NAME $SET_CODE" > "$WORK/output"\nsave_file "$WORK/output" sample-test.apk\nbuild_done test'))
+        self.pmc("apk", "build", "test")
+        self.assertIn("Skipping the build", self.pmc("test").stderr)
+        self.assertEqual(self.log.read_text().count("build "), 1)
+        withdrawn = self.repo / "cache/withdrawn"
+        withdrawn.mkdir(parents=True)
+        (withdrawn / f"{APP}.test_1002000001.apk").touch()
+        self.pmc("test")
+        self.assertIn("build 2.0.0-test.2", self.log.read_text())
+
+    def test_standalone_release_from_a_temporary_copy_records_the_checkout(self):
+        git = self.home / "git"
+        self.tool("git", '[[ $PWD != "$HOME/staging" ]] || exit 1\n' + git.read_text())
+        self.script.write_text(SCRIPT + r"""
+enter_branch top
+echo build >> "$LOG"
+echo "2.0.0 11" > "$WORK/output"
+save_file "$WORK/output" sample.apk
+mkdir -p "$HOME/staging"
+cd "$HOME/staging"
+build_done release
+""")
+        self.pmc("apk", "build", "release")
+        self.assertIn("Skipping the build", self.pmc("publish", "myrepo").stderr)
+        self.assertEqual(self.log.read_text().count("build"), 1)
 
     def test_github_only_accounts_for_higher_codes_on_older_split_apks(self):
         self.spec.write_text(json.dumps({"version": VERSION, "applicationId": APP}))
@@ -958,6 +1048,8 @@ echo '{"packages":{"org.example.app.test":[{"versionCode":1002000003,"versionNam
 echo "$PMC_ANSWER_CHECK $PMC_ANSWER_ROADMAP_REPO $PMC_ANSWER_TEST_ID" >> "$LOG"
 if [[ $PMC_ANSWER_CHECK == y ]]; then
     echo '{"packages":{"org.example.app.test":[{"versionCode":1002000007,"versionName":"2.0.0-test.7"}]}}' > "$PMC_TEST_SNAPSHOT"
+else
+    [[ $PMC_ANSWER_REMOVE_OLD == y && $PMC_ANSWER_REMOVE_OTHERS == n ]]
 fi
 """)
         self.pmc("test", PMC_ANSWER_ROADMAP_REPO="wrong/project")

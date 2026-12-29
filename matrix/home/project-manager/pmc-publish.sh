@@ -561,7 +561,7 @@ myrepo_send() {
   step "Uploading $VERSION_NAME directly to myrepo"
   run_script "$OWN_SCRIPT" PMC_ANSWER_APP="$slug" PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_CODE="$VERSION_CODE" \
     PMC_ANSWER_FILES="$1" PMC_ANSWER_NOTES="$WORK/notes" PMC_ANSWER_SOURCE="$RELEASE_SOURCE" \
-    PMC_ANSWER_COMMIT="$RELEASE_COMMIT" PMC_ANSWER_CHECK=n PMC_ANSWER_UPLOAD=y PMC_ANSWER_RESTORE=n PMC_ANSWER_REMOVE_OLD=n \
+    PMC_ANSWER_COMMIT="$RELEASE_COMMIT" PMC_ANSWER_CHECK=n PMC_ANSWER_UPLOAD=y PMC_ANSWER_RESTORE=n PMC_ANSWER_REMOVE_OLD=y \
     PMC_REPUBLISH="$REPUBLISH" || die "Publishing to myrepo failed."
 }
 
@@ -635,7 +635,7 @@ prepare_code() {
   SET_CODE="$code"
   VERSION_SETTLED=1
   use_version "$SET_NAME" "$SET_CODE"
-  ok "Building $SET_NAME (code $SET_CODE)"
+  ok "Release $SET_NAME (code $SET_CODE)"
 }
 
 fdroid_prepare() {
@@ -699,15 +699,128 @@ clean_release_source() {
   [[ $(git rev-parse HEAD) == "$RELEASE_COMMIT" ]] || die "HEAD changed while preparing the release. Nothing uploaded."
 }
 
-# Give both built-in and custom builders a private destination. A failed
-# verification must leave the previous signed files in builds/ intact.
+# Record only clean checkouts. A title can occur on different commits.
+android_build_commit() {
+  local changes commit
+  commit="$(git rev-parse HEAD 2>/dev/null)" || return 1
+  [[ $commit =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || return 1
+  changes="$(git status --porcelain --untracked-files=normal 2>/dev/null)" || return 1
+  [[ -z $changes ]] || return 1
+  printf '%s\n' "$commit"
+}
+
+# A project can have separate modules and external build scripts. Only
+# store the digest of the options, never a key path or credential.
+android_build_record() {
+  local type="$1" commit="$2" dir="$3" script builder="" options
+  script="$(find_script build apk "$type")"
+  if [[ -f $script ]]; then builder="$(sha256sum < "$script")" || return 1; fi
+  options="$(printf '%s\0' "$builder" "${MODULE:-$(state_get module)}" "${FLAVOR_OPT:-$(state_get flavor)}" \
+    "$KEY" "${ANDROID_KEY_ALIAS:-}" | sha256sum)"
+  printf '%s/.pmc-%s-%s-%s.tsv\n' "$dir" "$type" "$commit" "${options%% *}"
+}
+
+remember_android_build() {
+  local type="$1" commit="$2" dir="$3" record tmp path name digest
+  [[ -n $commit && $(android_build_commit) == "$commit" ]] || return 0
+  valid_app_id "$APP_ID" && [[ $VERSION_CODE =~ ^[1-9][0-9]{0,9}$ && $VERSION_NAME =~ ^[0-9.]+(-test\.[0-9]+)?$ ]] || return 0
+  record="$(android_build_record "$type" "$commit" "$dir")" || return 0
+  tmp="$(mktemp "$dir/.pmc-record.XXXXXXXX")"
+  {
+    printf '%s\t%s\t%s\n' "$APP_ID" "$VERSION_NAME" "$VERSION_CODE"
+    for path in "${BUILT_FILES[@]}"; do
+      name="${path##*/}"
+      case "${name,,}" in *.apk|*.aab|*sha256sums.txt|*.sha256) ;; *) continue ;; esac
+      [[ $path == "$dir/$name" && ! -L $path && $name != *[[:cntrl:]]* ]] || continue
+      digest="$(sha256sum < "$path")"
+      printf '%s\t%s\n' "${digest%% *}" "$name"
+    done
+  } > "$tmp"
+  mv -fT "$tmp" "$record"
+}
+
+# A retry can use exactly the same test, including after a failed upload.
+# Never revive a withdrawn build or overwrite a different published test.
+current_test_build() {
+  local id="$1" version="$2" code="$3" digest="$4" base="${2%-test.*}" wanted file
+  [[ $version =~ ^[0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2}-test\.[1-9][0-9]?$ ]] || return 1
+  [[ $code == "$(test_code "$base" "${version##*.}")" ]] || return 1
+  [[ $id == "$RELEASE_APP.test" || $id == "$RELEASE_APP.test.v${base//./_}" ]] || return 1
+  [[ -z ${PMC_ANSWER_VERSION:-} || $version == "$PMC_ANSWER_VERSION" ]] || return 1
+  [[ -z ${PMC_ANSWER_CODE:-} || $code == "$PMC_ANSWER_CODE" ]] || return 1
+  [[ -z ${PMC_ANSWER_TEST_NUMBER:-} || ${version##*.} == "$PMC_ANSWER_TEST_NUMBER" ]] || return 1
+  wanted="${PMC_ANSWER_COMING:-$(branch_version)}"
+  if [[ -z $wanted ]]; then
+    wanted="$(published_test_version)"
+    [[ -z $wanted || $(printf '%s\n' "$wanted" "$base" | sort -V | tail -1) == "$base" ]] || return 1
+  else
+    if [[ $wanted =~ ^[0-9]+\.[0-9]+$ ]]; then wanted+=".0"; fi
+    [[ $base == "$wanted" ]] || return 1
+  fi
+  file="${id}_$code.apk"
+  [[ ! -e $PMC_FDROID_TEST_REPO/cache/withdrawn/$file ]] || return 1
+  (( code >= $(highest_test_code "$base") )) || return 1
+  if [[ -s $WORK/test.json ]]; then
+    jq -e --arg id "$id" --argjson code "$code" --arg hash "$digest" '
+      all(.packages[$id][]?; (.versionCode | tonumber) < $code or
+        ((.versionCode | tonumber) == $code and .hashType == "sha256" and .hash == $hash))
+    ' "$WORK/test.json" >/dev/null || return 1
+  fi
+}
+
+reuse_android_build() {
+  local type="$1" commit="$2" dir="$3" record id version code digest name path actual apk="" bundle=""
+  local -a files=()
+  [[ -n $commit && $REPUBLISH == 0 && $LEGACY_PUBLISHERS == 0 ]] || return 1
+  record="$(android_build_record "$type" "$commit" "$dir")" || return 1
+  [[ -s $record && ! -L $record ]] || return 1
+  {
+    IFS=$'\t' read -r id version code || return 1
+    [[ $code =~ ^[1-9][0-9]{0,9}$ ]] || return 1
+    if [[ $type == release ]]; then
+      [[ $version == "$SET_NAME" && $code == "$SET_CODE" && ( -z $RELEASE_APP || $id == "$RELEASE_APP" ) ]] || return 1
+    fi
+    while IFS=$'\t' read -r digest name; do
+      [[ $name != */* && $name != *[[:cntrl:]]* && $digest =~ ^[a-f0-9]{64}$ ]] || return 1
+      case "${name,,}" in
+        *.apk) [[ -z $apk ]] || return 1; apk="$digest" ;;
+        *.aab) (( BUILD_AAB )) || continue; [[ -z $bundle ]] || return 1; bundle="$digest" ;;
+        *sha256sums.txt|*.sha256) ;;
+        *) return 1 ;;
+      esac
+      path="$dir/$name"
+      [[ -f $path && ! -L $path ]] || return 1
+      actual="$(sha256sum < "$path")" || return 1
+      [[ ${actual%% *} == "$digest" ]] || return 1
+      files+=("$path")
+    done
+  } < "$record"
+  [[ -n $apk && ( $BUILD_AAB == 0 || -n $bundle ) ]] || return 1
+  if [[ $type == test ]]; then
+    current_test_build "$id" "$version" "$code" "$apk" || return 1
+    SET_NAME="$version"
+    REUSED_TEST_ID="$id"
+  fi
+  BUILT_FILES=("${files[@]}")
+  ok "Reusing $version from commit ${commit:0:12}. Skipping the build."
+}
+
+# New builds use a private destination until verification has succeeded.
 build_for_stores() {
-  local destination path name
+  local destination path name commit reused=0 REUSED_TEST_ID=""
   destination="$(output_dir)"
   local OUTPUT="$WORK/verified"
-  cmd_build "$1"
+  commit="$(android_build_commit || true)"
+  if reuse_android_build "$1" "$commit" "$destination"; then
+    reused=1
+  else
+    cmd_build "$1"
+  fi
   verify_build
   if [[ $1 == release ]]; then clean_release_source; fi
+  if (( reused )) && [[ $(android_build_commit) != "$commit" ]]; then
+    die "The source changed while checking the saved APK. Retry the upload."
+  fi
   local -a checked=("${BUILT_FILES[@]}")
   BUILT_FILES=()
   APKS_FOR_GITHUB=()
@@ -719,14 +832,15 @@ build_for_stores() {
       *sha256sums.txt|*.sha256) ;;
       *) continue ;;
     esac
-    mv -fT "$path" "$destination/$name"
+    if (( ! reused )); then mv -fT "$path" "$destination/$name"; fi
     BUILT_FILES+=("$destination/$name")
     if [[ ${path,,} != *.aab ]]; then APKS_FOR_GITHUB+=("$destination/$name"); fi
-    ok "Saved $destination/$name"
+    if (( ! reused )); then ok "Saved $destination/$name"; fi
   done
+  if (( ! reused )); then remember_android_build "$1" "$commit" "$destination"; fi
 }
 
-# Android publication always uses this invocation's output. Reject an
+# Recheck saved files just like freshly built files. Reject an
 # unexpected split, app, signer or version before contacting any uploader.
 verify_build() {
   local path sha apk="" id="$RELEASE_APP"
@@ -778,10 +892,13 @@ verify_build() {
       die "Test version $VERSION_NAME does not match Android code $VERSION_CODE."
     [[ -z $id || $APP_ID == "$id.test" || $APP_ID == "$id.test.v${base//./_}" ]] ||
       die "Unexpected test ID $APP_ID for $id."
+    [[ -z $REUSED_TEST_ID || $REUSED_TEST_ID == "$APP_ID" ]] || die "Saved test ID differs from its build record."
     if [[ -s $WORK/test.json ]]; then
-      jq -e --arg id "$APP_ID" --argjson code "$VERSION_CODE" \
-        'all(.packages[$id][]?; (.versionCode | tonumber) < $code)' "$WORK/test.json" >/dev/null ||
-        die "Test version code $VERSION_CODE is already in use or outdated."
+      if [[ -z $REUSED_TEST_ID ]]; then
+        jq -e --arg id "$APP_ID" --argjson code "$VERSION_CODE" \
+          'all(.packages[$id][]?; (.versionCode | tonumber) < $code)' "$WORK/test.json" >/dev/null ||
+          die "Test version code $VERSION_CODE is already in use or outdated."
+      fi
       local previous_cert
       previous_cert="$(jq -r --arg id "$APP_ID" '.packages[$id] // [] | max_by(.versionCode | tonumber) | .signer // empty' "$WORK/test.json")"
       if [[ -n $previous_cert && $(normalize_sha "$previous_cert") != "$sha" ]]; then die "Test signer differs from the published APK."; fi

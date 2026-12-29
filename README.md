@@ -858,7 +858,11 @@ pmc publish all
 pmc republish github fdroid myrepo --version 2.3.0
 ```
 
-`pmc run` builds and starts the debug app. `pmc test` checks the version branch, the test repository, saved builds and earlier test numbers, then signs one ARM64 APK and uploads it to the test repository. Set `PMC_ANSWER_COMING=2.3.0` if the upcoming version is unclear.
+`pmc run` builds and starts the debug app. `pmc test` uploads one signed ARM64 APK to the test repository. Set `PMC_ANSWER_COMING=2.3.0` if the upcoming version is unclear.
+
+`pmc publish` and `pmc test` reuse a matching APK from the same clean Git commit. For example, after `pmc build test`, run `pmc test` to upload that file with its original test number. The hidden build record in `builds/` lets pmc check the exact files, build options and version before verifying the signature again. Missing or changed files trigger a new build. Play also needs a matching bundle. `pmc republish` always rebuilds.
+
+Each upload to `myrepo` or the test repository keeps the two newest version names for that app ID, ordered by Android version code. Several APKs of one release count as one version. Tests such as `test-3` and `test-4` count separately. The publisher moves older files to `cache/withdrawn/` and removes them from the server. Other apps, listing edits and index repairs are unaffected.
 
 The shared test publisher checks GitHub access before building. It uses the current checkout's GitHub origin. For example, a test of `example/Mobile` creates or reuses **Mobile Roadmap**, adds only the tested version column, and puts a link labelled `test-4` there. A withdrawal replaces the link with the newest remaining download or clears it. Existing cards and other text stay in place.
 

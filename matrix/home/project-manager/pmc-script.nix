@@ -2847,7 +2847,7 @@
     info "''${C_DIM}$TEST_SCRIPT, for ''${apks[*]}''${C_RESET}"
     if run_script -q "$TEST_SCRIPT" PMC_ANSWER_FILES="$(printf '%s\n' "''${apks[@]}")" PMC_ANSWER_UPLOAD=y \
         PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_TAG="$RELEASE_TAG" PMC_ANSWER_TEST_ID="$APP_ID" \
-        PMC_ANSWER_CHECK=n PMC_ANSWER_REMOVE_OLD=n PMC_ANSWER_REMOVE_OTHERS=n; then
+        PMC_ANSWER_CHECK=n PMC_ANSWER_REMOVE_OLD=y PMC_ANSWER_REMOVE_OTHERS=n; then
       ok "$APP_LABEL $VERSION_NAME is in the test repository"
     else
       [[ -z $BUILD_PUBLISH ]] || die "Publishing to the test repository failed."
@@ -4194,6 +4194,10 @@
       state_set testName "$VERSION_NAME"
       state_set testCode "$VERSION_CODE"
     fi
+    if [[ -z $BUILD_PUBLISH && -n ''${PMC_LOCAL_BUILD_COMMIT:-} && ( $type == test || $type == release ) ]]; then
+      # A script can finish in a temporary copy of the app without Git metadata.
+      (cd "''${BRANCH_DIR:-$PWD}" && remember_android_build "$type" "$PMC_LOCAL_BUILD_COMMIT" "$(output_dir)")
+    fi
 
     step "Done"
     if [[ -n $APP_ID ]]; then
@@ -4211,7 +4215,7 @@
         caution "The new version is in ''${pending[*]}, commit them before publishing."
       fi
     elif [[ $type == test && -n $APP_ID && -z $BUILD_PUBLISH ]]; then
-      info "Use pmc test to build and publish the next test automatically."
+      info "Use pmc test to publish a matching saved APK or build the next test."
     fi
   }
 
@@ -4259,6 +4263,10 @@
     project_kind build
     variant="$(build_variant "''${1:-}")" || exit 1
     script="$(find_script build "$KIND" "$variant")"
+    if [[ $KIND == apk && -z $BUILD_PUBLISH && ( $variant == release || $variant == test ) ]]; then
+      local -x PMC_LOCAL_BUILD_COMMIT
+      PMC_LOCAL_BUILD_COMMIT="$(android_build_commit || true)"
+    fi
     if [[ -n $script ]]; then
       if [[ -n $BUILD_PUBLISH ]]; then build_by_script "$script"; else run_script "$script"; fi
       return
