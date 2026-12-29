@@ -678,7 +678,7 @@ in
   # One CLIProxyAPI model for the room, voice, terminal and photos.
   # The assistant stops on the first quota refusal. No background retry.
   services.agent = {
-    model = "claude-sonnet-5-6";
+    model = "gpt-6.3-astra(high)";
     phoneAddress = net.hosts.logos.ip;
     promptSkill = ../../matrix/shell-skills/personal-assistant;
   };

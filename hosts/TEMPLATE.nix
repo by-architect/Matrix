@@ -82,7 +82,7 @@ in
     # ../../modules/system/services/snapcast              # Sends this machine's sound to the other machines, and plays theirs (`matrix voice`)
 
     # ── Server apps ───────────────────────────────────────────────────────
-    # ../../modules/server/agent                          # The agent behind the assistant room and the voice service: Claude, with the agent tools
+    # ../../modules/server/agent                          # The model and tools shared by the assistant room and the voice service
     # ../../modules/server/agent-tools                    # The tools the agent can use (an MCP server)
     # ../../modules/server/anythingllm                    # A web app for chatting with AI models; the bots here ask it
     # ../../modules/server/assistant                      # A Matrix room where you ask the agent for anything

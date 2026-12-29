@@ -57,7 +57,9 @@ files copy nebuchadnezzar:Documents/notes.txt logos:Download/notes-copy.txt
 
 Apply the updated configurations with `matrix build logos` and `matrix build mjolnir` once the changes are on main. Logos installs the [Dicio voice client](#dicio) and supplies the shared storage links, music player and SMS bridge. Mjolnir runs the shell and connects the existing room and voice services. The assistant stays available when nebuchadnezzar is off. Files on that computer need it online.
 
-The model in `hosts/mjolnir/default.nix` is `claude-sonnet-5-6`. Check that the local CLIProxyAPI lists that exact name. The first quota response stops the request without retry or model change. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
+The room, voice, terminal and photos share `services.agent.model` in `hosts/mjolnir/default.nix`. It is set to `gpt-6.3-astra(high)`. CLIProxyAPI lists the model as `gpt-6.3-astra` and reads `(high)` as the reasoning level. Use `codex debug models` on mjolnir to check the available models and levels.
+
+The first usage limit stops the request without retrying or changing models. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
 
 </details>
 

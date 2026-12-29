@@ -147,6 +147,6 @@ if __name__ == "__main__":
         asyncio.run(main(json.loads(Path(args.config).read_text()), args))
     except LimitReached as limit:
         until = f" until {limit.reset_text()}" if limit.reset_known else ""
-        sys.exit(f"Claude limit reached{until}. Stopped without retrying. Check any earlier actions.")
+        sys.exit(f"Usage limit reached{until}. Stopped without retrying. Check any earlier actions.")
     except (AskUser, LLMError, TimeoutError) as error:
         sys.exit(str(error) or "Time limit reached. Check earlier actions before repeating them.")

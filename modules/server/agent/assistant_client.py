@@ -20,7 +20,7 @@ class ShellClient:
                     timeout=aiohttp.ClientTimeout(total=self.timeout),
                 ) as response:
                     if response.status == 429:
-                        raise LimitReached("Claude limit reached", retry_after_seconds(response.headers))
+                        raise LimitReached("Usage limit reached", retry_after_seconds(response.headers))
                     if response.status != 200:
                         raise LLMError("Assistant stopped. Check earlier actions before repeating them.")
                     return (await response.json())["answer"]

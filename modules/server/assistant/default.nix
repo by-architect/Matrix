@@ -3,16 +3,13 @@
 # How it works:
 #   1. A bot user makes (or joins) the `rooms` and reads every message.
 #   2. Only `allowedSenders` are obeyed; anyone else is told so once.
-#   3. Each message goes to the agent (modules/server/agent: Claude through
-#      CLIProxyAPI, with every tool agent-tools offers: Nextcloud, chats and
-#      mail, GitHub, music, the web). Its answer is posted back. A photo, file
-#      or voice message goes along as a note the agent reads it by
-#      (chat_file); a photo waits `attachmentWait` seconds for the words that
-#      follow it.
+#   3. The agent asks services.agent.model through CLIProxyAPI and can use
+#      the tools for Nextcloud, chats, mail, GitHub, music and the web.
+#      The bot posts the answer back to the room. The agent reads attachments
+#      with chat_file. A photo waits `attachmentWait` seconds for a caption.
 #   4. Each room is one conversation; `!reset` starts a new one, `!help`
 #      says what it can do.
-#   5. When the Claude subscription's limit is used up it answers "Limit
-#      reached" with the time it resets, instead of waiting.
+#   5. At a usage limit the bot reports the reset time if available.
 #   6. reminders.nix, imported beside it, posts tomorrow's events the
 #      evening before, as the same Matrix user.
 #

@@ -25,7 +25,8 @@
 # run them through one private worker. Keep the model key on the host.
 #   imports = [ ../../matrix/system/assistant-shell ];
 #   services.agent.phoneAddress = net.hosts.logos.ip;
-#   services.agent.model = "claude-sonnet-5-6";
+#   services.agent.model = "gpt-6.3-astra(high)";
+#   services.agentTools.vision.model = config.services.agent.model;
 #   services.agent.promptSkill = ../../matrix/shell-skills/personal-assistant;
 # For a shell that needs just one direct connection, set its tcp entry
 # alongside its other settings and leave network off.
@@ -206,7 +207,7 @@ in
 # all in place.
 #
 # ---- modules/server/agent ----------------------------------------------
-# The agent behind the assistant room and the voice service: Claude, with the agent tools
+# The model and tools shared by the assistant room and the voice service
 # services.agent.apiKey = config.services.cliproxyapi.apiKey;  # Bearer key for endpoint: the key CLIProxyAPI's clients send
 # services.agent.endpoint = "http://127.0.0.1:${cliproxyapi port}/v1/chat/completions";  # OpenAI-style chat API the agent asks: this host's CLIProxyAPI
 # services.agent.historyTurns = 12;                       # Exchanges a conversation remembers
