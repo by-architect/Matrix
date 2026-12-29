@@ -5,7 +5,7 @@
 # in its web panel, as it holds the Claude one.
 #
 # How it works:
-#   1. Installs the same Codex with visual prompt editing as OpenShell.
+#   1. Uses the same unmodified Nixpkgs Codex as OpenShell and T3 Code.
 #   2. On every switch, puts its settings into ~/.codex/config.toml: CLIProxyAPI
 #      (cliproxyapi.url) as the model provider, cliproxyapi.model as the model,
 #      no update checks (Nix updates it). Commands run in the workspace,
@@ -27,7 +27,7 @@
 #      ~/.claude/CLAUDE.md. Codex also reads a project's CLAUDE.md when it has no AGENTS.md.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/apps/codex ];
-# Inputs:      pkgs-unstable with Codex 0.180.0, passed through extraSpecialArgs.
+# Inputs:      pkgs-unstable, passed through extraSpecialArgs.
 # Settings:    cliproxyapi.apiKey, in the host file from the vault; cliproxyapi.url, where
 #              CLIProxyAPI answers (http://<machine>:<port>/v1).
 #
@@ -38,8 +38,6 @@
 
 let
   cfg = config.programs.codex.cliproxyapi;
-
-  codex = pkgs-unstable.callPackage ./package.nix { };
 
   codexHome = "${config.home.homeDirectory}/.codex";
   keyPath = "${codexHome}/cliproxyapi.key";
@@ -78,7 +76,7 @@ let
   # Ctrl+G reads VISUAL first. Neovim loads the user's existing configuration.
   launcher = pkgs.writeShellScriptBin "codex" ''
     export VISUAL=${lib.getExe pkgs.neovim}
-    exec ${lib.getExe codex} "$@"
+    exec ${lib.getExe pkgs-unstable.codex} "$@"
   '';
 in
 {
@@ -106,8 +104,7 @@ in
 
     model = lib.mkOption {
       type = lib.types.str;
-      default = codex.newestModel;
-      defaultText = lib.literalExpression "the newest model the packaged Codex knows";
+      default = import ./default-model.nix;
       example = "gpt-6.2-sol";
       description = ''
         The model Codex starts with: one CLIProxyAPI lists (GET <url>/models).

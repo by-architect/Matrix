@@ -513,20 +513,19 @@ in
 
     codexPackage = lib.mkOption {
       type = lib.types.package;
-      default = pkgs-unstable.callPackage ../../home-manager/apps/codex/package.nix { };
-      defaultText = lib.literalExpression "the shared Codex build (modules/home-manager/apps/codex/package.nix)";
+      default = pkgs-unstable.codex;
+      defaultText = lib.literalExpression "pkgs-unstable.codex";
       description = ''
         Codex in the sandbox image.
 
         The only program the provider "codex" hands CLIProxyAPI's key to.
-        The same build as the home app, including visual prompt editing.
+        Defaults to the same unmodified Nixpkgs package as the desktop.
       '';
     };
 
     codexModel = lib.mkOption {
       type = lib.types.str;
-      default = cfg.codexPackage.newestModel or "gpt-6.3-astra";
-      defaultText = lib.literalExpression "the newest model codexPackage knows";
+      default = cfg.codexPackage.newestModel or (import ../../home-manager/apps/codex/default-model.nix);
       example = "gpt-6.2-sol";
       description = ''
         The model Codex starts with in a sandbox: one CLIProxyAPI lists.
