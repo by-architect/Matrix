@@ -449,6 +449,8 @@ assert lib.elem ''exec ${lib.getExe codex} "$@"'' launcher;
 assert desktop.options.programs.codex.cliproxyapi.model.default == withTools.services.openshell.codexModel;
 assert shared.tui.vim_mode_default;
 assert shared.tui.keymap.chat.edit_queued_message == [ "alt-enter" "alt-up" ];
+assert shared.tui.keymap.chat.increase_reasoning_effort == [ "shift-k" "ctrl-x =" "ctrl-x ctrl-=" ];
+assert shared.tui.keymap.chat.decrease_reasoning_effort == [ "shift-j" "ctrl-x minus" "ctrl-x ctrl-minus" "ctrl-x ctrl-_" ];
 assert lib.elem "ctrl-g" shared.tui.keymap.global.open_external_editor;
 assert shared.tui.keymap.composer.history_search_previous == [ "ctrl-r" ];
 assert shared.tui.keymap.vim_normal.undo == [ "u" ];

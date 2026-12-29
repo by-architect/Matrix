@@ -262,7 +262,8 @@ other = "local-only"
 [tui.keymap.global]
 copy = ["ctrl-shift-c"]
 [tui.keymap.chat]
-increase_reasoning_effort = ["shift-up"]
+increase_reasoning_effort = ["shift-k"]
+decrease_reasoning_effort = ["shift-j"]
 [tui.keymap.vim_normal]
 redo = ["ctrl-r"]
 """)
@@ -282,7 +283,8 @@ redo = ["ctrl-r"]
             "project_doc_fallback_filenames": ["CLAUDE.md"],
             "tui": {"vim_mode_default": True, "alternate_screen": "always", "notifications": True,
                     "keymap": {"global": {"copy": ["ctrl-shift-c"]},
-                               "chat": {"increase_reasoning_effort": ["shift-up"]},
+                               "chat": {"increase_reasoning_effort": ["shift-k"],
+                                        "decrease_reasoning_effort": ["shift-j"]},
                                "vim_normal": {"redo": ["ctrl-r"]}}},
         })
 
