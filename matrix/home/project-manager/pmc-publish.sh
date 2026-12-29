@@ -3,6 +3,7 @@ RELEASE_SPEC=""
 RELEASE_COMMIT=""
 RELEASE_APP=""
 RELEASE_CODE=""
+TEST_CERT_SHA256=""
 LEGACY_PUBLISHERS=0
 PLAY_KEY=""
 PLAY_TRACK="${PMC_PLAY_TRACK:-production}"
@@ -690,9 +691,19 @@ verify_build() {
         PLAY_BUNDLE="$path" ;;
       *) continue ;;
     esac
-    [[ $(signature_status "$path") == release ]] || die "Expected a signed release file: $path"
     sha="$(cert_sha "$path")"
-    [[ $sha =~ ^[a-f0-9]{64}$ ]] || die "Could not read the signing certificate for $path."
+    [[ $sha =~ ^[a-f0-9]{64}$ ]] || die "Cannot verify a single signing certificate for $path."
+    # Some existing test apps have an original certificate named Android Debug.
+    # Only the exact certificate declared for this test app can use that name.
+    if [[ $BUILD_PUBLISH == test && $path == "$apk" && -n $TEST_CERT_SHA256 ]]; then
+      [[ $sha == "$TEST_CERT_SHA256" ]] || die "The APK signer differs from PMC_TEST_CERT_SHA256."
+    else
+      case "$(signature_status "$path")" in
+        release) ;;
+        debug) die "Android Debug certificate on $path. Use the app's signing key. For an existing test key, see pmc test -h." ;;
+        *) die "Signature verification failed for $path." ;;
+      esac
+    fi
     if [[ $path == "$apk" && -n $PUB_SHA && $sha != "$PUB_SHA" ]]; then die "The APK signing key differs from $PUB_TAG."; fi
     if [[ $path == "$apk" && -s $WORK/fdroid.json ]]; then
       jq -e --arg sha "$sha" '(.allowedSigners // []) | length == 0 or index($sha) != null' "$WORK/fdroid.json" >/dev/null ||
@@ -701,6 +712,7 @@ verify_build() {
   done
   [[ -n $apk ]] || die "No APK saved by this build."
   read_apk_info "$apk"
+  (( ! APK_DEBUGGABLE )) || die "Cannot publish a debuggable APK. Build the release variant."
   if ! valid_app_id "$APP_ID" || [[ ! $VERSION_CODE =~ ^[1-9][0-9]{0,9}$ || -z $VERSION_NAME ]] || (( VERSION_CODE > 2100000000 )); then
     die "Cannot read the package name or version from $apk. Check aapt2."
   fi
@@ -863,7 +875,25 @@ project_publishers() {
   fi
 }
 
+# Bind an optional public fingerprint to the project that declared it. Never
+# take an exception to the debug certificate check from the environment.
+load_test_certificate() {
+  local script="$1" app="${2:-}" line declared
+  [[ -f $script ]] || return 0
+  line="$(sed -n '/^# PMC_TEST_CERT_SHA256\b/p' "$script")"
+  [[ -n $line ]] || return 0
+  [[ $line =~ ^#\ PMC_TEST_CERT_SHA256=([a-fA-F0-9]{64})$ ]] ||
+    die "Expected one # PMC_TEST_CERT_SHA256=<64 hex digits> in $script."
+  TEST_CERT_SHA256="${BASH_REMATCH[1],,}"
+  if [[ -z $app ]]; then app="$(known_application)"; fi
+  declared="$(sed -n 's/^# PMC_APP_ID=//p' "$script")"
+  [[ -n $app && $declared == "$app" ]] ||
+    die "PMC_TEST_CERT_SHA256 requires a matching # PMC_APP_ID=$app in $script."
+  remote_build_info "the project's test certificate" "" "" "$TEST_CERT_SHA256"
+}
+
 cmd_test() {
+  local script
   (( ! $# && ! ${#PASS_ARGS[@]} )) || die "Usage: pmc test [build options]"
   [[ -z $KIND || $KIND == apk ]] || die "pmc test publishes an Android test APK."
   KIND=apk
@@ -871,7 +901,8 @@ cmd_test() {
   BUILD_AAB=0
   enter_branch
   android_lock
-  if [[ -z $(find_script build apk test) ]]; then
+  script="$(find_script build apk test)"
+  if [[ -z $script ]]; then
     open_project
     pick_app
   fi
@@ -880,6 +911,8 @@ cmd_test() {
     RELEASE_APP="$(answer APP_ID "Application ID before .test")"
     valid_app_id "$RELEASE_APP" || die "Invalid application ID."
   fi
+  PUB_STATE=none
+  load_test_certificate "$script" "$RELEASE_APP"
   APP_ID="${RELEASE_APP:+$RELEASE_APP.test}"
   find_test_repo
   if (( ! LEGACY_PUBLISHERS )) && [[ -z $TEST_SCRIPT ]]; then
@@ -889,7 +922,6 @@ cmd_test() {
     run_script -q "$TEST_SCRIPT" PMC_ANSWER_CHECK=y PMC_ANSWER_TEST_ID="$APP_ID" ||
       die "Check the test repository settings above before building."
   fi
-  PUB_STATE=none
   if repo_index test; then
     export PMC_TEST_INDEX="$WORK/test.json"
   else
@@ -996,7 +1028,12 @@ test_key_info() {
   local id cert index="${PMC_TEST_INDEX:-}"
   # Test packages can have their own keys. Never use a production signing
   # identity as proof of a test build's identity.
-  PUB_STATE=none
+  # pmc test already passed the project's pinned test certificate to its
+  # builder. A standalone build looks it up here before selecting a key.
+  if [[ $BUILD_PUBLISH != test ]]; then
+    PUB_STATE=none PUB_SHA="" PUB_TAG=""
+    load_test_certificate "$(find_script build apk test)"
+  fi
   [[ -s $index ]] || return 0
   id="$(test_app_id "${SET_NAME%-test.*}")"
   cert="$(jq -r --arg id "$id" '.packages[$id] // [] | max_by(.versionCode | tonumber) | .signer // empty' "$index")"

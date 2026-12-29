@@ -124,6 +124,7 @@ read -r name code < "$3"
 echo "package: name='${ACTUAL_ID:-$ID}' versionCode='$code' versionName='$name'"
 echo "application-label:'Sample'"
 echo "native-code: '${ABI:-arm64-v8a}'"
+if [[ -n $DEBUGGABLE ]]; then echo application-debuggable; fi
 """)
         self.tool("bundletool", r"""
 case "$*" in
@@ -720,6 +721,91 @@ echo '{"packages":{"org.example.app.test":[{"versionCode":1002000003,"versionNam
         self.pmc("test", BRANCH="main", ACTUAL_ID=APP + ".test", PMC_FDROID_TEST_REPO_URL="https://example.invalid/repo")
         self.assertEqual(self.log.read_text().splitlines(), [
             "test 2.0.0-test.4 1002000004", "tests 2.0.0-test.4 sample-test.apk"])
+
+    def setup_test_signer(self, pin=CERT):
+        """A test app whose original signing certificate is named Android Debug."""
+        self.env.update(ACTUAL_ID=APP + ".test", ANDROID_KEYSTORE_PASSWORD="example")
+        (self.key.parent / "test.key").touch(exist_ok=True)
+        self.tool("keytool", 'echo "example, PrivateKeyEntry"; echo "SHA256: ${KEY_CERT:-$CERT}"')
+        self.tool("apksigner", r"""
+echo "${SIGNER:-Signer #1} certificate DN: CN=${SUBJECT:-Android Debug}, O=Android, C=US"
+echo "${SIGNER:-Signer #1} certificate SHA-256 digest: $CERT"
+if [[ -n $SECOND_CERT ]]; then echo "Signer #2 certificate SHA-256 digest: $SECOND_CERT"; fi
+if [[ -n $INVALID_SIGNATURE ]]; then exit 1; fi
+""")
+        header = f"# PMC_TEST_CERT_SHA256={pin}\n" if pin is not None else ""
+        (self.scripts / "build-apk-test.sh").write_text(SCRIPT + f"# PMC_APP_ID={APP}\n" + header + r"""
+IS_TEST=1
+PROJECT_TYPE=android
+test_version_step
+select_key "$SCRIPT_HOME/secrets/test.key"
+echo "build $SET_NAME" >> "$LOG"
+echo "$SET_NAME $SET_CODE" > "$PMC_OUTPUT/sample-test.apk"
+""")
+        (self.scripts / "publish-apk-test.sh").write_text(SCRIPT + """
+# PMC_FDROID_TEST_REPO
+APP_ID=org.example.app.test
+echo "sent $PMC_ANSWER_TEST_ID $PMC_ANSWER_VERSION" >> "$LOG"
+""")
+
+    def test_original_test_signer_can_have_a_debug_name(self):
+        self.setup_test_signer(CERT.upper())
+        self.pmc("test")
+        self.assertEqual(self.log.read_text().splitlines(), [
+            "build 2.0.0-test.1", f"sent {APP}.test 2.0.0-test.1"])
+        self.tool("curl", r"""
+jq -n --arg id "$ACTUAL_ID" --arg signer "$CERT" \
+    '{packages:{($id):[{versionCode:1002000003, versionName:"2.0.0-test.3", signer:$signer}]}}' > "${!#}"
+""")
+        self.pmc("test", SIGNER="V3.0 Signer:", SECOND_CERT=CERT,
+                 PMC_FDROID_TEST_REPO_URL="https://example.invalid/repo")
+        self.assertEqual(self.log.read_text().splitlines()[-2:], [
+            "build 2.0.0-test.4", f"sent {APP}.test 2.0.0-test.4"])
+
+    def test_test_signer_must_match_the_project_and_repository_before_building(self):
+        for pin in ["", "not-a-digest", CERT + "\n# PMC_TEST_CERT_SHA256=" + CERT]:
+            with self.subTest(pin=pin):
+                self.setup_test_signer(pin)
+                result = self.pmc("test", success=False)
+                self.assertIn("PMC_TEST_CERT_SHA256", result.stderr)
+        self.setup_test_signer()
+        result = self.pmc("test", PMC_ANSWER_APP_ID="org.another", success=False)
+        self.assertIn("PMC_APP_ID", result.stderr)
+        result = self.pmc("test", KEY_CERT="fe" * 32, success=False)
+        self.assertIn("signing key", result.stderr)
+        (self.repo / "repo").mkdir()
+        (self.repo / "repo/index-v1.json").write_text(json.dumps({"packages": {APP + ".test": [
+            {"versionName": "1.0.0-test.1", "versionCode": 1001000001, "signer": "ff" * 32}]}}))
+        result = self.pmc("test", success=False)
+        self.assertIn("test repository", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_test_signer_never_allows_untrusted_or_debuggable_apks(self):
+        self.setup_test_signer()
+        for settings in [
+            {"INVALID_SIGNATURE": "1"}, {"SECOND_CERT": "fe" * 32}, {"DEBUGGABLE": "1"},
+            {"ACTUAL_ID": APP}, {"ACTUAL_ID": "org.another.test"},
+            {"KEY_CERT": CERT, "CERT": "fe" * 32}, {"KEY_CERT": CERT, "CERT": "fe" * 32, "SUBJECT": "Release"},
+        ]:
+            with self.subTest(settings=settings):
+                self.pmc("test", success=False, **settings)
+        self.setup_test_signer(None)
+        result = self.pmc("test", PMC_TEST_CERT_SHA256=CERT, TEST_CERT_SHA256=CERT, success=False)
+        self.assertIn("Android Debug", result.stderr)
+        self.assertFalse((self.builds / "sample-test.apk").exists())
+        self.assertNotIn("sent", self.log.read_text())
+
+    def test_local_build_also_checks_the_original_test_key_before_compiling(self):
+        self.setup_test_signer()
+        result = self.pmc("build", "test", KEY_CERT="fe" * 32, success=False)
+        self.assertIn("the project's test certificate", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_test_signer_never_authorizes_a_production_release(self):
+        self.setup_test_signer()
+        self.pmc("publish", "github", ACTUAL_ID=APP, success=False)
+        self.pmc("publish", "github", ACTUAL_ID=APP, SUBJECT="Release", DEBUGGABLE="1", success=False)
+        self.assertEqual(self.log.read_text().splitlines(), ["build 2.0.0 11 0 arm64-v8a"] * 2)
 
     def test_a_recent_test_apk_cannot_become_the_last_production_release(self):
         (self.builds / "sample-v1.9.9.apk").write_text("1.9.9 10\n")

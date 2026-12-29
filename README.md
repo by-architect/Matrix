@@ -819,6 +819,8 @@ pmc republish github fdroid myrepo --version 2.3.0
 
 `pmc run` builds and starts the debug app. `pmc test` checks the version branch, the test repository, saved builds and earlier test numbers, then signs one ARM64 APK and uploads it to the test repository. The roadmap publisher labels links `test-4`, for example, and removes links for withdrawn builds. Set `PMC_ANSWER_COMING=2.3.0` if the upcoming version is unclear.
 
+Keep the original signing key so testers can install updates. If an existing test app's certificate is named `Android Debug`, put `# PMC_APP_ID=org.example.app` and `# PMC_TEST_CERT_SHA256=<64 hex digits>` in `scripts/build-apk-test.sh`. Use the real base app ID and the public certificate fingerprint from a trusted earlier test APK. Check it with `pmc limited apksigner verify --print-certs <apk>`. The key and the finished test APK must match that fingerprint and any signer in the test repository. `pmc` rejects debuggable APKs and never allows `Android Debug` certificates for production.
+
 For a release, use a branch like `v2.3.0` or `release/2.3.0`, or pass `--version 2.3.0`. Before building, pmc requires `<project>/builds/release-2.3.0.json`. Ask the coding assistant to prepare for publishing or copy `~/Projects/Common/templates/release-X.Y.Z.json` and fill in the actual changes. Keep each language to 1–500 characters and include notes for each selected store.
 
 ```json

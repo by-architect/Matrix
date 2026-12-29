@@ -1941,7 +1941,7 @@
   #
   # `pmc build test`: the release build made into a test app — another id
   # (<id>.test), so it installs beside the app from any store and never
-  # touches it — signed with the release key, for the testers of a test
+  # touches it — signed with the test app's key, for the testers of a test
   # repository. Its versions count on their own: <coming version>-test.<n>,
   # code 1000000000 + major*1000000 + minor*10000 + patch*100 + n (as Dejavu
   # Test's), so every later test is higher.
@@ -2190,6 +2190,8 @@
     local apk="$1" aapt2="" badge=""
     aapt2="$(build_tool aapt2 2>/dev/null)" || true
     if [[ -n $aapt2 ]]; then badge="$("$aapt2" dump badging "$apk" 2>/dev/null)" || badge=""; fi
+    APK_DEBUGGABLE=0
+    if grep -qx 'application-debuggable' <<< "$badge"; then APK_DEBUGGABLE=1; fi
     APK_ABIS="$(sed -n 's/^native-code:[[:space:]]*//p' <<< "$badge" | sed -n 1p)"
     APP_ID="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badge" | sed -n 1p)"
     VERSION_CODE="$(sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p" <<< "$badge" | sed -n 1p)"
@@ -2244,10 +2246,14 @@
 
   # cert_sha <apk-or-aab>  -> SHA-256 of its signing certificate (empty if unsigned)
   cert_sha() {
-    local out=""
+    local out="" report
     case "''${1,,}" in
-      *.apk) out="$("$(build_tool apksigner)" verify --print-certs "$1" 2>/dev/null \
-                    | sed -n 's/.*certificate SHA-256 digest: //p' | sed -n 1p)" || true ;;
+      *.apk)
+        # Only trust output from a successful verification. Different signing
+        # schemes can repeat the same signer, but never select one of several.
+        report="$("$(build_tool apksigner)" verify --print-certs "$1" 2>/dev/null)" || return 0
+        out="$(sed -n 's/.*certificate SHA-256 digest: //p' <<< "$report" | sort -u)"
+        [[ $out != *$'\n'* ]] || return 0 ;;
       *.aab) out="$(keytool -printcert -jarfile "$1" 2>/dev/null \
                     | sed -n 's/^[[:space:]]*SHA256: //p' | sed -n 1p)" || true ;;
     esac

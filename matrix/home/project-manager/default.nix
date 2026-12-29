@@ -460,7 +460,7 @@ let
             items = [
               { action = "debug"; desc = "Debug APKs: <app>-<branch>-debug[-<abi>].apk (outside a branch folder <app>-v<version>-debug…)"; }
               { action = "release"; desc = "One signed ARM64 APK. Only publishing to Play builds an app bundle"; }
-              { action = "test"; desc = "A test app for testers: the release build under <id>.test, beside the app, signed with your release key"; }
+              { action = "test"; desc = "A release build under <id>.test, signed with the test app's key and installed beside the regular app"; }
               { action = "(nothing)"; desc = "Supply a variant or use --ask when several are available"; }
             ];
           }
@@ -624,6 +624,7 @@ let
           items = [
             { action = "version"; desc = "Prefer the current version branch. Check the public index, local repository, builds and remembered test number"; }
             { action = "fallback"; desc = "Set PMC_ANSWER_COMING=X.Y.Z if pmc cannot infer the upcoming version"; }
+            { action = "signing"; desc = "Use the original test key. For an existing Android Debug certificate, set # PMC_APP_ID and # PMC_TEST_CERT_SHA256 in build-apk-test.sh. Debuggable APKs cannot be published"; }
             { action = "upload"; desc = "One signed ARM64 APK with its own test app ID. No production release or Play bundle"; }
             { action = "local only"; desc = "pmc build test saves the test APK without uploading"; }
           ];
@@ -691,7 +692,7 @@ let
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.0.0"
+      PMC_VERSION="2.0.1"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"
