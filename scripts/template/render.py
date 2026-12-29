@@ -442,11 +442,15 @@ EVERY_MACHINE_SETTINGS = r'''
   # `matrix build mjolnir --stop` refuses to interrupt installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
-  # With matrix/system/matrix, running `matrix clean` locally permanently empties
-  # your home Trash on the system disk. It also asks Docker, if running, to
-  # remove unused build cache, unused untagged images and old Matrix images.
-  # It keeps current system and project images and any used by a container.
-  # During a build it leaves old builds and Matrix images alone and cleans the rest.
+  # With matrix/system/matrix, `matrix clean --report` shows space by category.
+  # Preview routine cleanup with `matrix clean --dry-run`. It collects unused
+  # Nix files, deduplicates the store, applies temporary-file rules and removes
+  # dangling Docker images and eligible build cache older than seven days.
+  # `matrix clean --deep` also removes unused tagged images, Nix generations
+  # older than 30 days and archived logs beyond 14 days or 1G. Only a local
+  # deep cleanup permanently empties home Trash on the system disk.
+  # `matrix clean --openshell` lets you review and select obsolete environments.
+  # Both modes accept --dry-run. The timer runs routine cleanup only.
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 

@@ -117,17 +117,7 @@ let
   # Only the system build, switch and cleanup run as root. Pin the checkout,
   # host and commands in the Nix store so the caller cannot supply arguments.
   matrixCheckout = "${net.self.home}/Matrix";
-  # Read pm shell's saved package selections as their owner. The installed
-  # system supplies the current image references, even for idle services.
-  # A running build can load newer images than those, so leave them alone then.
-  cleanMatrixImages = if config ? lib.matrixImages.sandbox then ''
-    if [[ $1 == clean ]]; then
-      runuser -u ${lib.escapeShellArg config.services.openshell.user} -- \
-        ${pkgs.python3}/bin/python3 -I ${../../../modules/server/openshell/docker_images.py} \
-        --apply ${lib.escapeShellArg (builtins.toJSON config.lib.matrixImages)} ||
-        echo "Could not finish removing old Matrix images. Continuing." >&2
-    fi
-  '' else "";
+  cleanActions = [ "clean" "clean-docker" "clean-deep" "clean-preview" "clean-preview-deep" "clean-report" ];
   systemJob = pkgs.writeShellScript "matrix-system-${hostName}" ''
     set -euo pipefail
     export PATH=/run/current-system/sw/bin
@@ -141,14 +131,15 @@ let
     # Direct switches hold the NixOS lock too. Probe it, then release it
     # so switch-to-configuration can take it itself. Check again after
     # building, before nixos-rebuild changes the default system profile.
-    if [[ $1 == build || $1 == switch ]]; then
+    if [[ $1 == build || $1 == switch || $1 == clean-deep ]]; then
       unit=nixos-rebuild-switch-to-configuration.service
       lock=/run/nixos/switch-to-configuration.lock
       state="$(systemctl show --property=ActiveState --value "$unit")"
       if [[ $state != inactive && $state != failed ]] ||
          { [[ -e $lock ]] && ! flock -n "$lock" true; }; then
-        echo "Another NixOS installation is running. Wait for it to finish before rebuilding." >&2
+        echo "Another NixOS installation is running. Wait for it to finish before trying again." >&2
         echo "Check systemctl status $unit and systemctl list-jobs on this host." >&2
+        if [[ $1 == clean-deep ]]; then exit 75; fi
         exit 1
       fi
     fi
@@ -171,21 +162,8 @@ let
         export NIXOS_REBUILD_NO_SYSTEMD_RUN=1
         exec nixos-rebuild switch --store-path "$system"
         ;;
-      # clean-docker is the part that is safe while a build is running.
-      clean | clean-docker)
-        if [[ $1 == clean ]]; then
-          nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system
-        fi
-        # Don't start an idle daemon through its socket or follow a remote context.
-        if command -v docker >/dev/null && systemctl is-active --quiet docker.service; then
-          unset DOCKER_CONTEXT DOCKER_CONFIG BUILDKIT_HOST
-          export DOCKER_HOST=unix:///run/docker.sock BUILDX_BUILDER=default
-          ${cleanMatrixImages}
-          echo "Removing unused Docker build cache and untagged images no container uses."
-          docker image prune --force || echo "Docker image cleanup failed. Continuing." >&2
-          docker builder prune --force || echo "Docker build cache cleanup failed. Continuing." >&2
-        fi
-        if [[ $1 == clean ]]; then exec nix-collect-garbage -d; fi
+      ${builtins.concatStringsSep " | " cleanActions})
+        ${builtins.readFile ./clean.sh}
         ;;
       *) exit 2 ;;
     esac
@@ -579,7 +557,7 @@ let
           { action = "build [host]"; desc = "Pull main in ~/Matrix and rebuild on the chosen host (default here)"; }
           { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
           { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
-          { action = "clean [host]"; desc = "Clean up Nix and Docker. Local runs also permanently empty your home Trash."; }
+          { action = "clean [host]"; desc = "Clean up Nix, temporary files and Docker. Use --dry-run to preview or --report to see disk usage."; }
           { action = "<any of these> --stop"; desc = "Safely stop that job, like matrix build --stop or matrix update mjolnir --stop"; }
           { action = "<any of these> --stop-force"; desc = "Interrupt even during installation. This can leave the system partly configured."; }
           { action = "<any of these> --log"; desc = "Show the last log of that job, like matrix build --log"; }
@@ -639,21 +617,25 @@ let
     # own; the rest get one made from their line (see printer-helper-lib).
     topics = map (name: {
       inherit name;
-      usage = "matrix ${name} [host] [--stop | --stop-force | --log]";
+      usage = if name == "clean"
+        then "matrix clean [host] [[--deep | --openshell] [--dry-run] | --report | --stop | --stop-force | --log]"
+        else "matrix ${name} [host] [--stop | --stop-force | --log]";
       description = {
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
         update = "Pull main in ~/Matrix, update the flake, commit only flake.lock, push and rebuild.";
         security-update = "Check for security fixes and install a tested update. Each check refreshes the No fix yet panel in matrix monitor --tab security.";
-        clean = "Delete old system and user generations, collect unused Nix files and clean up Docker. Local runs permanently empty your home Trash.";
+        clean = "Collect unreachable Nix files, deduplicate the store and apply system temporary-file rules. Keep all generations, tagged images, journals and Trash by default.";
       }.${name};
       help = [{
         section = "How it runs";
         items = [
           { action = "host"; desc = "This machine by default. A remote NixOS host runs its own command over SSH."; }
           { action = "permissions"; desc = "The main user on each NixOS host can run this job without a sudo password."; }
-          { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
+          { action = "Ctrl+C"; desc = if name == "clean"
+            then "Stop watching a routine or deep cleanup. It continues in the background. Previews, reports and OpenShell review run in the foreground."
+            else "Stop following the log. The job continues in the background."; }
           { action = "already busy"; desc = if name == "clean"
-            then "During a build, update or security update, skip old builds, unused Nix files and old Matrix images. Clean the rest and show only the cleanup log. Follow a cleanup that is already running."
+            then "During a build or update, only routine Docker cleanup runs. Retry --deep when the host is free."
             else "Follow the running Matrix job. If another NixOS installation is running outside Matrix, wait for it to finish and try again."; }
           { action = "--log"; desc = "Show the last saved ${name} log, finished or still running, without starting a job."; }
           { action = "--stop"; desc = "Safely end the running ${name} and release its locks.${
@@ -662,11 +644,14 @@ let
             then "Same as --stop for cleanup. Files already deleted stay deleted."
             else "Interrupt even during installation, as in matrix ${name} mjolnir --stop-force. This can leave the system partly configured."; }
         ] ++ lib.optionals (name == "clean") [
-          { action = "Trash"; desc = "Only your home Trash on the system disk. Remote runs and Trash on mounted drives are excluded."; }
-          { action = "Docker"; desc = "If Docker is running, remove unused build cache, untagged images and old Matrix images. Keep current system and project images, other tagged images and anything used by a container."; }
+          { action = "Docker"; desc = "If running, remove dangling images and eligible build cache older than 7 days. Keep containers, volumes and networks."; }
+          { action = "--deep"; desc = "Also remove all images unused by containers, Nix generations older than 30 days and archived journals beyond 14 days or 1G. Local runs permanently empty home Trash on the system disk."; }
+          { action = "--openshell"; desc = "Review obsolete, stopped OpenShell environments. Select names and confirm to remove their private files. No other cleanup runs."; }
+          { action = "--dry-run"; desc = "Preview candidates without deleting anything. Combine with --deep or --openshell to preview those modes."; }
+          { action = "--report"; desc = "Show disk usage for the system, Nix store, temporary files, journals, Docker and local home Trash."; }
         ] ++ lib.optional (name == "clean" && cfg.cleanAbovePercent != null) {
           action = "automatic";
-          desc = "Run locally once when / exceeds ${toString cfg.cleanAbovePercent}% used. This also permanently empties your home Trash.";
+          desc = "Run routine cleanup once when / exceeds ${toString cfg.cleanAbovePercent}% used. Keep home Trash.";
         } ++ lib.optional (name == "security-update") {
           action = "timer";
           desc = "The main user's matrix-security-update.timer runs this same command. See security-*.log in the builds folder.";
@@ -1068,9 +1053,9 @@ in
         Run `matrix clean` when the system disk exceeds this percent used.
 
         Check / every minute as the main user. Clean once until usage falls
-        back to this percentage or lower. During a build, leave old builds
-        for a second cleanup afterwards. This permanently empties the home
-        Trash and can remove rollback options. Leave null to disable it.
+        back to this percentage or lower. During a build, run only routine
+        Docker cleanup and retry afterwards. Keep Trash and Nix generations.
+        Leave null to disable it.
       '';
     };
 
@@ -1227,7 +1212,7 @@ in
         commands = map (action: {
           command = "${systemJob} ${action}";
           options = [ "NOSETENV" "NOPASSWD" ];
-        }) [ "build" "switch" "clean" "clean-docker" ];
+        }) ([ "build" "switch" ] ++ cleanActions);
       }];
 
       # inotify needs one watch per folder, counted per user. The kernel's
@@ -1310,8 +1295,7 @@ in
         };
         script = ''
           set -euo pipefail
-          # Read only the system filesystem. A full backup drive or a shortage
-          # of inodes must never empty the user's Trash.
+          # Only space used on the system filesystem can trigger cleanup.
           usage="$(LC_ALL=C df --output=pcent -- / | tail -n 1)"
           if [[ ! $usage =~ ^[[:space:]]*([1-9]?[0-9]|100)%$ ]]; then
             echo "Could not read disk usage for /" >&2

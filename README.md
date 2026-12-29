@@ -186,15 +186,23 @@ Run these commands from any folder. Leave off the host name to work on the curre
 | `matrix build [host]` | Pull the latest `main` in `~/Matrix`, refresh the vault and switch to the new NixOS system. |
 | `matrix update [host]` | Pull `main`, run `nix flake update`, commit changes to `flake.lock` alone and push to the configured repository. Then refresh the vault and build. |
 | `matrix security-update [host]` | Check the running system for known security problems and apply a tested Nixpkgs update when one is available. |
-| `matrix clean [host]` | Delete old system and user generations, collect unused Nix files and clean up Docker. Local runs also **permanently empty your home Trash**. This can remove Nix rollback options. |
+| `matrix clean [host]` | Collect unreachable Nix files, deduplicate the store, apply system temporary-file rules and clean up Docker. |
+| `matrix clean [host] --deep` | Also remove unused tagged images, old Nix generations and archived logs. Local runs **permanently empty your home Trash**. |
+| `matrix clean [host] --openshell` | Review obsolete OpenShell environments and remove only the ones you select and confirm. |
+| `matrix clean [host] --dry-run` | Preview cleanup candidates without deleting anything. Also works with `--deep` or `--openshell`. |
+| `matrix clean [host] --report` | Show storage use for the system disk, Nix store, temporary directories, journals, Docker and local home Trash. |
 
-`matrix clean` empties the current user's `~/.local/share/Trash` (or `$XDG_DATA_HOME/Trash`) only inside the home folder on the system disk. It skips redirected Trash folders and leaves mounted drives alone. Running `matrix clean mjolnir` from another machine leaves both machines' Trash untouched.
+Routine cleanup keeps all Nix generations, tagged images, archived journals and Trash. Deduplicating the Nix store can cause heavy disk activity. The system's temporary-file rules decide what expires. If Docker is running, Matrix removes dangling images and eligible build cache older than seven days. Later builds may take longer. Docker errors appear in the log and the rest of cleanup continues.
 
-If Docker is running on the selected host, Matrix removes unused build cache and unused untagged images. On OpenShell hosts it also removes old Matrix images from previous builds. It keeps the versions selected by the installed system and saved project package lists, including images that have no container yet.
+Run `matrix clean --deep --dry-run` before a deep cleanup to review the effects. **Deep cleanup can remove rollback options and diagnostic history.** It removes eligible system and user generations older than 30 days. It removes archived journal files older than 14 days, then trims the archives to 1G. Active logs can keep total usage above that limit. Docker removes all images unused by running or stopped containers, including locally built Matrix images. You may need to download or rebuild them. Neither routine nor deep cleanup prunes containers, volumes or networks.
 
-Cleanup leaves running and stopped containers, their images, other tagged images, volumes and networks alone. Docker errors appear in the cleanup log and the rest of the cleanup continues.
+Only a **local** `matrix clean --deep` empties the current user's `~/.local/share/Trash` (or `$XDG_DATA_HOME/Trash`) inside the home folder on the system disk. It skips redirected Trash folders and leaves mounted drives alone. Running `matrix clean mjolnir --deep` from another machine leaves both machines' Trash untouched.
 
-**You can run `matrix clean` during a build, update or security update.** It skips old generations, unused Nix files and old Matrix images because the build may need them. It still cleans unused Docker build cache, untagged images and, for local runs, your home Trash. You see only the cleanup log, and the build continues. Run `matrix clean` again after the build to remove the old builds.
+Use `matrix clean --openshell --dry-run` to list retired project environments and shells removed from the host settings. Only stopped or completed environments qualify. Run `matrix clean --openshell` in a terminal, enter the exact names separated by spaces, then type `delete` to confirm. Press Enter at the first prompt to cancel. Removing an environment permanently discards its private files. Shared volumes stay intact. This mode runs separately from routine and deep cleanup.
+
+Previews, reports and OpenShell review run in the foreground without replacing the cleanup log. Previews show current candidates and retention rules. Docker and Nix decide what can be freed when cleanup runs.
+
+**During a build, update or security update**, `matrix clean` runs only routine Docker cleanup. The build continues with a separate log. Run `matrix clean` again after the build to include Nix and temporary files. If the host is busy, `--deep` exits with code 75. Retry when the job finishes.
 
 For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running `build`, `update` or `security-update` while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
@@ -229,9 +237,9 @@ Logos restarts every day at **03:00 local time**, even when asleep. In [the phon
 
 #### Automatic cleanup
 
-On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs `matrix clean` on that host. A full backup drive cannot trigger cleanup. The local command **permanently empties the home Trash** and can remove old Nix versions you could otherwise roll back to.
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs routine `matrix clean` on that host. It keeps home Trash, Nix generations, tagged images, archived journals and OpenShell environments. A full backup drive cannot trigger cleanup.
 
-After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. If a build is running, the timer cleans everything except old builds once, then runs a full cleanup after the build if the disk is still too full. If cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
+After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. During a build, the timer runs routine Docker cleanup once, then retries routine cleanup after the build if the disk is still too full. If cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 
@@ -689,7 +697,7 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell t3 --pick` | Start or reopen a paired T3 environment and print its web address |
 | `pm shell stop` | Stop this sandbox and its T3 connection while keeping its files and history |
 
-OpenShell allows 19 characters, so the launcher shortens long project names and adds a number if a name is taken. After a settings change, the replacement sandbox uses the same project data and T3 port. Leave the previous sandbox stopped because both use the same data. Network rules approved separately belong to the old sandbox.
+OpenShell allows 19 characters, so the launcher shortens long project names and adds a number if a name is taken or retired. After a settings change, the replacement sandbox uses the same project data and T3 port. Leave the previous sandbox stopped because both use the same data. Network rules approved separately belong to the old sandbox. Use `matrix clean --openshell` to review retired sandboxes before deleting them.
 
 **By default each agent can read and change the entire selected project**, including sibling branches, assets, builds, scripts and secrets. Changes are live. Removing the project share leaves a private project directory inside the sandbox. The private data volume still holds the project's Claude, Codex and T3 history. The launcher copies the machine's global Claude instructions, Codex's own `AGENTS.md` when present and the three project script reference files from Common.
 

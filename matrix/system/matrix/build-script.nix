@@ -155,7 +155,7 @@
   }
 
   follow_build() {
-    local action="$1" host="$2" phone="$3" origin="$4"
+    local action="$1" host="$2" phone="$3" origin="$4" mode="$5"
     local log="" pid cleaning rc kind=build scope=all auto=""
     BUILD_DIR="$HOME/.local/state/matrix/builds"
     umask 077
@@ -168,10 +168,15 @@
     use_worker main
     pid="$(build_pid)"
     if [[ $action == clean ]]; then
+      if [[ $mode == --deep ]]; then scope=deep; fi
       if [[ $origin == local && ''${MATRIX_AUTO_CLEAN:-} == 1 ]]; then auto=1; fi
       if [[ -n $pid ]]; then read -r log < "$BUILD_CURRENT"; fi
       use_worker clean
       cleaning="$(build_pid)"
+      if [[ $scope == deep && ( -n $pid || -n $cleaning ) ]]; then
+        fail "Matrix is busy on $CURRENT_HOST. Run matrix clean --deep again after the job finishes."
+        return 75
+      fi
       if [[ -n $cleaning ]]; then
         # Never run two cleanups at once, even if the build just ended.
         pid="$cleaning"
@@ -199,7 +204,7 @@
       : > "$log"
       printf '%s\n' "$log" "$action" "$host" > "$BUILD_CURRENT"
       if [[ $scope == partial ]]; then
-        echo "A build is running on $CURRENT_HOST. Leaving old builds alone and cleaning the rest."
+        echo "A build is running on $CURRENT_HOST. Only cleaning dangling Docker images and old build cache."
       fi
 
       build_tmux new-session -d -s matrix -c "$HOME" \
@@ -218,15 +223,15 @@
       fail "The Matrix job on $CURRENT_HOST stopped without a result. Check $log."
       return 1
     fi
-    # Old builds are still there, so the timer has to come back for them.
+    # The timer should retry Nix and temporary files after the build.
     if [[ -n $auto && $scope == partial && $rc == 0 ]]; then return 75; fi
     return "$rc"
   }
 
   cmd_build() {
     # On the destination of an SSH request, host also equals CURRENT_HOST.
-    # Keep the origin explicit so only a local clean empties the user's Trash.
-    local origin="$1" option="" arg
+    # Keep the origin explicit so only a local deep clean empties home Trash.
+    local origin="$1" action="$2" option="" mode="" preview="" arg
     local -a words=()
     shift
     for arg in "$@"; do
@@ -238,13 +243,28 @@
           fi
           option="$arg"
           ;;
+        --deep | --openshell | --report)
+          if [[ $action != clean || -n $mode ]]; then
+            fail "Use only one of --deep, --openshell or --report with matrix clean."
+            return 2
+          fi
+          mode="$arg"
+          ;;
+        --dry-run)
+          if [[ $action != clean ]]; then fail "--dry-run requires matrix clean."; return 2; fi
+          preview="$arg"
+          ;;
         *) words+=("$arg") ;;
       esac
     done
+    if [[ ( -n $option && -n $mode$preview ) || ( $mode == --report && -n $preview ) ]]; then
+      fail "Use --report, --log, --stop or --stop-force on its own."
+      return 2
+    fi
     set -- "''${words[@]}"
-    local action="$1" host="''${2:-$CURRENT_HOST}" phone="" ip port user system adb rc=0
-    if [[ $# -gt 3 || ! $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
-      fail "Usage: matrix $action [host] [--stop | --stop-force | --log]"
+    local host="''${2:-$CURRENT_HOST}" phone="" ip port user system adb rc=0
+    if [[ $# -gt 3 || ! $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ || ( $action == clean && $# -gt 2 ) ]]; then
+      fail "Invalid host or options. See matrix $action --help."
       return 2
     fi
     if [[ $host != "$CURRENT_HOST" ]]; then
@@ -258,9 +278,14 @@
       case "$system" in
         nixos)
           if [[ $# == 2 ]]; then
+            # Only the explicit OpenShell review accepts terminal input.
+            if [[ $mode == --openshell && -z $preview ]]; then
+              ssh -t "''${SSH_OPTS[@]}" -p "$port" "$user@$ip" "matrix --on-host $host clean --openshell"
+              return
+            fi
             # The remote side has no terminal, so add the color here.
             ssh -nT "''${SSH_OPTS[@]}" -p "$port" "$user@$ip" \
-              "matrix --on-host $host $action''${option:+ $option}" | show_log || rc=$?
+              "matrix --on-host $host $action''${option:+ $option}''${mode:+ $mode}''${preview:+ $preview}" | show_log || rc=$?
             return "$rc"
           fi
           ;;
@@ -292,6 +317,16 @@
       if [[ $option == --log ]]; then last_log "$action" "$host"; else stop_build "$action" "$host" "$option"; fi
       return
     fi
-    follow_build "$action" "$host" "$phone" "$origin"
+    case "$mode" in
+      --openshell) cmd_delegate "$SHELL_CLI" shell services.openshell --clean ''${preview:+"$preview"} ;;
+      --report) "$BUILD_WORKER" clean-report "$origin" ;;
+      *)
+        if [[ -n $preview ]]; then
+          "$BUILD_WORKER" "clean-preview''${mode:+-deep}" "$origin"
+        else
+          follow_build "$action" "$host" "$phone" "$origin" "$mode"
+        fi
+        ;;
+    esac
   }
 ''

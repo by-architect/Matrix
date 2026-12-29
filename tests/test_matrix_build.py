@@ -1,11 +1,9 @@
 """Real Matrix worker, tmux, file locking and tail, with no live hosts or Git writes."""
 import fcntl
-import hashlib
 import json
 import os
 from pathlib import Path
 import pty
-import re
 import runpy
 import select
 import shlex
@@ -30,18 +28,8 @@ RULES = """
 let
   rules = host: (import ./. {
     config.networking.hostName = host;
-    config.services.openshell.user = "laptop";
-    config.lib = if host == "nebuchadnezzar" then {
-      matrixImages = {
-        sandbox = "localhost/matrix-openshell-sandbox:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-        shells = [ "localhost/matrix-shell-notes:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" ];
-        t3code = [ "localhost/matrix-t3code:cccccccccccccccccccccccccccccccc" ];
-        projectConfig = "/home/laptop/Matrix/projects.json";
-      };
-    } else {};
     lib.mkMerge = builtins.head;
     lib.escapeShellArg = value: "'${value}'";
-    pkgs.python3 = "/run/current-system/sw";
     pkgs.writeShellScript = name: text: text;
   }).config.security.sudo.extraRules;
 in builtins.mapAttrs (host: _: rules host) (import ../../helpers/host-data.nix {})
@@ -78,6 +66,7 @@ PREAMBLE = r"""
 set -euo pipefail
 BUILD_TARGETS="$FIXTURE/targets"
 BUILD_WORKER="$FIXTURE/bin/worker"
+SHELL_CLI="${SHELL_CLI:-}"
 export MATRIX_SYSTEM_JOB="$HOME/system-job"
 export MATRIX_RUNNING_LOCK="$HOME/running.lock"
 export MATRIX_SECURITY_CHECK="$FIXTURE/bin/security-check"
@@ -97,7 +86,8 @@ pause() {
 }
 case "$tool" in
   ssh)
-    [[ $1 == -nT && "$*" == *"BatchMode=yes"* ]]
+    if [[ ${!#} == *" clean --openshell" ]]; then [[ $1 == -t ]]; else [[ $1 == -nT ]]; fi
+    [[ "$*" == *"BatchMode=yes"* ]]
     [[ "$*" == *"-p 2222 sam@192.0.2.1 matrix --on-host mjolnir "* ]]
     export CURRENT_HOST=mjolnir HOME="$FIXTURE/mjolnir"
     read -ra cmd <<< "${!#}"
@@ -105,7 +95,7 @@ case "$tool" in
     ;;
   sudo)
     [[ $# == 3 && $1 == -n && $2 == "$HOME/system-job" && ! -t 0 ]]
-    [[ $3 == build || $3 == switch || $3 == clean || $3 == clean-docker ]]
+    [[ $3 =~ ^(build|switch|clean(-docker|-deep|-preview|-preview-deep|-report)?)$ ]]
     if [[ -n ${DENY_SUDO:-} ]]; then echo "permission denied" >&2; exit 1; fi
     shift
     exec "$@"
@@ -117,23 +107,30 @@ case "$tool" in
     fi
     [[ $* == "is-active --quiet docker.service" && ${DOCKER_RUNNING:-1} == 1 ]]
     ;;
-  runuser)
-    [[ $1 == -u && $2 == laptop && $3 == -- ]]
-    shift 3
-    exec "$@"
-    ;;
   docker)
     [[ $DOCKER_HOST == unix:///run/docker.sock && $BUILDX_BUILDER == default ]]
     [[ -z ${DOCKER_CONTEXT:-} && -z ${DOCKER_CONFIG:-} && -z ${BUILDKIT_HOST:-} ]]
     if [[ $1 == "${PRUNE_FAIL:-}" ]]; then exit 1; fi
     case "$1 $2" in
-      "image ls") printf '%s' "${DOCKER_IMAGES:-}" ;;
+      "image ls")
+        if [[ $* == *"dangling=true"* ]]; then echo 'untagged <none>:<none> 8MB'
+        else printf '%s\n' "${DOCKER_IMAGES:-}"; fi ;;
       "container ls") [[ $* == 'container ls --all --quiet' ]]; printf 'running\nstopped\n' ;;
       "container inspect")
         [[ $* == 'container inspect --format {{.Image}} running stopped' ]]
         printf 'active\nstale-container\n' ;;
-      "image rm") [[ $3 == --no-prune && $# == 4 ]] ;;
       "image prune"|"builder prune") echo "reclaimed $1 space" ;;
+      "system df")
+        if [[ $# == 2 ]]; then
+          echo "Images 1GB, Build Cache 6GB"
+        else
+          [[ $3 == --verbose && $4 == --format && $5 == *".LastUsedAt .CreatedAt"* && $TZ == UTC ]]
+          old="$(date -u -d '169 hours ago' '+%F %T +0000 UTC')"
+          recent="$(date -u -d '167 hours ago' '+%F %T +0000 UTC')"
+          printf '%s\n' "old-cache|3GB|false|false|regular|$old" "recent-cache|1GB|false|false|regular|$recent" \
+              "busy-cache|5GB|true|false|regular|$old" "shared-cache|6GB|false|true|regular|$old" \
+              "internal-cache|1GB|false|false|internal|$old" "frontend-cache|1GB|false|false|frontend|$old"
+        fi ;;
       *) exit 93 ;;
     esac
     ;;
@@ -142,6 +139,7 @@ case "$tool" in
     cat "$FIXTURE/mounts"
     ;;
   df)
+    if [[ $* == "-h -- /" ]]; then echo "10G /"; exit; fi
     [[ $* == "--output=pcent -- /" ]] || exit 92
     printf 'Use%%\n %s%%\n' "$DISK_PERCENT"
     exit "${DF_RC:-0}"
@@ -285,7 +283,17 @@ case "$tool" in
     echo "switch complete"
     exit "${REBUILD_RC:-0}"
     ;;
-  nix-env|nix-collect-garbage) pause hold-clean ;;
+  nix-collect-garbage)
+    if [[ ${1:-} == --dry-run ]]; then echo "2 store paths would be freed"; fi
+    pause hold-clean ;;
+  nix-store) [[ $* == --optimise ]] ;;
+  systemd-tmpfiles)
+    if [[ $* == "--dry-run --clean" ]]; then echo "Would remove /tmp/expired"
+    else [[ $* == --clean ]]; fi ;;
+  journalctl)
+    if [[ $* == --disk-usage ]]; then echo "Journals occupy 2G."
+    else [[ $* == --vacuum-time=14d || $* == --vacuum-size=1G ]]; fi ;;
+  du) echo "4G ${*:3}" ;;
   *) exit 93 ;;
 esac
 """
@@ -326,8 +334,6 @@ class MatrixBuild(unittest.TestCase):
             command = self.rules[host][0]["commands"][0]["command"]
             script, _ = command.rsplit(" ", 1)
             script = script.replace("/run/current-system/sw/bin", str(bin_dir))
-            script = re.sub(r"/nix/store/[^ /]+-docker_images.py",
-                            str(ROOT / "modules/server/openshell/docker_images.py"), script)
             script = script.replace(f"/home/{user}/Matrix", str(home / "Matrix"))
             script = script.replace("/run/matrix-build", str(home / "run"))
             script = script.replace("/run/nixos/switch-to-configuration.lock", str(home / "switch-to-configuration.lock"))
@@ -341,15 +347,15 @@ class MatrixBuild(unittest.TestCase):
         # A copied file logger wrapper would find itself first on the test PATH.
         tools = os.pathsep.join(folder for folder in os.get_exec_path()
                                 if not (Path(folder) / ".fct-shims").exists())
-        for name in ("bash", "flock", "ln", "mkdir", "python3", "readlink", "rm", "sleep", "true"):
+        for name in ("bash", "date", "flock", "ln", "mkdir", "readlink", "rm", "sleep", "true", "xargs"):
             (bin_dir / name).symlink_to(shutil.which(name, path=tools))
         for name, script in [("matrix", PREAMBLE + self.matrix), ("stub", STUB),
                              ("worker", (MODULE / "build-worker.sh").read_text())]:
             path = bin_dir / name
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
-        for name in ("ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env "
-                     "curl vulnix logger systemctl switch-to-configuration runuser findmnt df").split():
+        for name in ("ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-store "
+                     "curl vulnix logger systemctl switch-to-configuration findmnt df du journalctl systemd-tmpfiles").split():
             (bin_dir / name).symlink_to("stub")
         self.mounts()
         (self.root / "tmp").mkdir()
@@ -459,7 +465,8 @@ class MatrixBuild(unittest.TestCase):
                 self.assertNotIn("sudo ", calls.read_text())
                 self.assertTrue(trash.exists())
                 self.auto_clean(home, 95)
-                self.assertFalse(trash.exists())
+                self.assertTrue(trash.exists())
+                self.assertNotIn("--delete", calls.read_text())
                 self.auto_clean(home, 100)
                 self.assertEqual(calls.read_text().count(f"sudo -n {home}/system-job clean"), 1)
                 self.auto_clean(home, 94)
@@ -476,7 +483,7 @@ class MatrixBuild(unittest.TestCase):
         self.auto_clean(self.local, 99, DENY_SUDO="1", code=1)
         self.auto_clean(self.local, 99)
         self.assertEqual(calls.read_text().count("sudo -n "), 2)
-        self.assertEqual(calls.read_text().count("nix-collect-garbage -d"), 2)
+        self.assertEqual(calls.read_text().splitlines().count("nix-collect-garbage "), 1)
 
     def test_security_check_no_matches_or_bad_report_does_not_touch_checkout(self):
         self.security_fixture()
@@ -742,7 +749,8 @@ class MatrixBuild(unittest.TestCase):
                 script, _ = rule["commands"][0]["command"].rsplit(" ", 1)
                 self.assertEqual(rule["commands"], [
                     dict(command=f"{script} {action}", options=["NOSETENV", "NOPASSWD"])
-                    for action in ("build", "switch", "clean", "clean-docker")])
+                    for action in ("build", "switch", "clean", "clean-docker", "clean-deep",
+                                   "clean-preview", "clean-preview-deep", "clean-report")])
                 home = self.root / host
                 for args in [[], ["unknown"], ["switch", "--flake", "/tmp/other"], ["clean", "-v"]]:
                     result = sp.run([home / "system-job", *args], env=dict(self.env, HOME=str(home)))
@@ -769,9 +777,10 @@ class MatrixBuild(unittest.TestCase):
         self.assertEqual([line for line in calls if line.startswith("sudo ")],
                          [f"sudo -n {self.remote}/system-job {action}" for action in ("build", "switch", "clean")])
         self.assertEqual([line for line in calls if line.startswith("docker ")],
-                         ["docker image prune --force", "docker builder prune --force"])
-        self.assertIn("nix-env --delete-generations +5 --profile /nix/var/nix/profiles/system", calls)
-        self.assertEqual(calls.count("nix-collect-garbage -d"), 2)
+                         ["docker image prune --force", "docker builder prune --force --filter until=168h"])
+        self.assertIn("nix-store --optimise", calls)
+        self.assertIn("systemd-tmpfiles --clean", calls)
+        self.assertEqual(calls.count("nix-collect-garbage "), 1)
         self.assertNotIn("sudo ", (self.local / "calls").read_text())
         self.assertNotIn("docker ", (self.local / "calls").read_text())
         for home in (self.local, self.remote):
@@ -785,48 +794,101 @@ class MatrixBuild(unittest.TestCase):
         output = self.call("clean", PRUNE_FAIL="image")
         self.assertIn("Docker image cleanup failed", output)
         self.assertIn("reclaimed builder space", output)
-        self.assertEqual(calls.read_text().count("nix-collect-garbage -d"), 4)
+        self.assertEqual(calls.read_text().splitlines().count("nix-collect-garbage "), 2)
 
-    def test_clean_only_removes_obsolete_matrix_images(self):
+    def test_routine_preserves_generations_tagged_images_journals_and_trash(self):
         (self.root / "bin/docker").symlink_to("stub")
-        base = "localhost/matrix-t3code-project:" + "d" * 32
-        (self.local / "Matrix/projects.json").write_text(json.dumps(dict(image=base, packageBuilder="builder")))
-        state = self.local / ".local/state/matrix/project-shell"
-        state.mkdir(parents=True)
-        (state / "work.packages").write_text("-go\njdk\n")
-        key = json.dumps([base, "builder", ["-go", "jdk"]])
-        saved = hashlib.sha256(key.encode()).hexdigest()[:24]
-        images = [
-            "sandbox localhost/matrix-openshell-sandbox:" + "a" * 32,
-            "notes localhost/matrix-shell-notes:" + "b" * 32,
-            "server localhost/matrix-t3code:" + "c" * 32,
-            "base " + base,
-            "saved localhost/matrix-project-tools:" + saved,
-            "active localhost/matrix-t3code:" + "1" * 32,
-            "stale-container localhost/matrix-shell-notes:" + "2" * 32,
-            "alias localhost/matrix-openshell-sandbox:" + "3" * 32,
-            "alias my-backup:latest",
-            "manual localhost/matrix-t3code-project:keep",
-            "foreign other/matrix-t3code:" + "4" * 32,
-            "other localhost/matrix-other:" + "5" * 32,
-            "old localhost/matrix-t3code-project:" + "6" * 32,
-            "old-tools localhost/matrix-project-tools:" + "9" * 24,
-            "retired localhost/matrix-shell-planner:" + "7" * 32,
-        ]
-        output = self.call("clean", DOCKER_IMAGES="\n".join(images))
+        trash = self.local / ".local/share/Trash/files/keep"
+        trash.parent.mkdir(parents=True)
+        trash.touch()
+        self.call("clean", DOCKER_IMAGES="old localhost/matrix-t3code:" + "1" * 32)
+        self.assertTrue(trash.exists())
         calls = (self.local / "calls").read_text().splitlines()
-        self.assertEqual([line for line in calls if line.startswith("docker image rm")],
-                         [f"docker image rm --no-prune {name}" for name in ("old", "old-tools", "retired")],
-                         output)
+        self.assertEqual([line for line in calls if line.startswith(("nix-", "docker ", "journalctl ", "systemd-"))], [
+            "nix-collect-garbage ", "nix-store --optimise", "systemd-tmpfiles --clean",
+            "docker image prune --force", "docker builder prune --force --filter until=168h",
+        ])
 
-    def test_clean_skips_matrix_images_if_project_settings_are_missing(self):
+    def test_deep_on_remote_runs_age_limits_and_keeps_both_trash_folders(self):
         (self.root / "bin/docker").symlink_to("stub")
-        output = self.call("clean", DOCKER_IMAGES="old localhost/matrix-t3code:" + "1" * 32)
-        self.assertIn("Matrix image cleanup failed", output)
-        self.assertNotIn("docker image rm", (self.local / "calls").read_text())
-        self.assertIn("reclaimed builder space", output)
+        for home in (self.local, self.remote):
+            trash = home / ".local/share/Trash/files/keep"
+            trash.parent.mkdir(parents=True)
+            trash.touch()
+        self.call("clean", "--deep", "mjolnir")
+        calls = (self.remote / "calls").read_text().splitlines()
+        self.assertEqual([line for line in calls if line.startswith(("nix-", "docker ", "journalctl ", "systemd-"))], [
+            "nix-collect-garbage --delete-older-than 30d", "journalctl --vacuum-time=14d",
+            "journalctl --vacuum-size=1G", "nix-store --optimise", "systemd-tmpfiles --clean",
+            "docker image prune --all --force", "docker builder prune --force --filter until=168h",
+            "nix-collect-garbage --delete-older-than 30d",
+        ])
+        for home in (self.local, self.remote):
+            self.assertTrue((home / ".local/share/Trash/files/keep").exists())
 
-    def test_clean_empties_home_trash_without_following_links_or_visiting_drives(self):
+    def test_preview_and_report_never_run_cleanup_or_rotate_logs(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        images = ["unused unused:latest 2GB", "active running:1 1GB", "stale-container stopped:2 2GB"]
+        for home, args in ((self.local, []), (self.remote, ["mjolnir"])):
+            with self.subTest(host=home.name):
+                trash = home / ".local/share/Trash/files/keep"
+                trash.parent.mkdir(parents=True)
+                trash.touch()
+                normal = self.call("clean", *args, "--dry-run")
+                for expected in ("2 store paths", "untagged", "old-cache  3GB", "Would remove /tmp/expired"):
+                    self.assertIn(expected, normal)
+                for excluded in ("recent-cache", "busy-cache", "shared-cache", "internal-cache", "frontend-cache"):
+                    self.assertNotIn(excluded, normal)
+                self.assertNotIn("Trash", normal)
+                deep = self.call("clean", "--dry-run", *args, "--deep", DOCKER_IMAGES="\n".join(images))
+                self.assertIn("unused:latest", deep)
+                self.assertNotIn("running:1", deep)
+                self.assertNotIn("stopped:2", deep)
+                self.assertIn("30 days", deep)
+                self.assertIn("14 days", deep)
+                self.assertEqual("Would permanently empty" in deep, home == self.local)
+                report = self.call("clean", "--report", *args)
+                for expected in ("10G /", "/nix/store", "/tmp", "Journals occupy 2G", "Images 1GB"):
+                    self.assertIn(expected, report)
+                self.assertTrue(trash.exists())
+                self.assertFalse((home / ".local/state/matrix/builds").exists())
+                calls = (home / "calls").read_text()
+                for forbidden in (" prune ", "image rm", "nix-store --optimise", "systemd-tmpfiles --clean",
+                                  "--vacuum-", "nix-collect-garbage --delete", "nix-collect-garbage -d",
+                                  "nix-collect-garbage \n"):
+                    self.assertNotIn(forbidden, calls)
+                self.assertEqual(calls.count("nix-collect-garbage --dry-run --delete-older-than 30d"), 2)
+
+    def test_openshell_review_uses_the_local_gateway_launcher_only(self):
+        launcher = self.root / "bin/shell-launcher"
+        launcher.write_text('#!/usr/bin/env bash\necho "$CURRENT_HOST $*"\n')
+        launcher.chmod(0o700)
+        for home, args in ((self.local, []), (self.remote, ["mjolnir"])):
+            for mode in ([], ["--dry-run"]):
+                output = self.call("clean", *args, "--openshell", *mode, SHELL_CLI=str(launcher))
+                self.assertEqual(output.strip(), " ".join([home.name, "--clean", *mode]))
+        self.assertNotIn("sudo ", (self.local / "calls").read_text())
+        self.assertFalse((self.remote / "calls").exists())
+        self.assertIn("not enabled", self.call("clean", "--openshell", code=1))
+
+    def test_cleanup_flags_reject_conflicts_and_other_commands(self):
+        for args in [("clean", "--report", "--dry-run"), ("clean", "--deep", "--report"),
+                     ("clean", "--deep", "--openshell"), ("clean", "--dry-run", "--stop"),
+                     ("clean", "--log", "--openshell"), ("build", "--deep"), ("update", "--dry-run"),
+                     ("clean", "mjolnir", "--unknown"), ("--on-host", self.local.name, "clean", "mjolnir"),
+                     ("--on-host", self.local.name, "clean", "--deep", "--stop")]:
+            with self.subTest(args=args):
+                self.call(*args, code=2)
+        self.assertFalse((self.local / "calls").exists())
+
+    def test_deep_defers_during_an_external_installation(self):
+        (self.root / "bin/docker").symlink_to("stub")
+        self.assertIn("Another NixOS installation", self.call("clean", "--deep", SWITCH_STATE="active", code=75))
+        calls = (self.local / "calls").read_text()
+        for forbidden in ("nix-collect-garbage", "docker ", "journalctl", "systemd-tmpfiles"):
+            self.assertNotIn(forbidden, calls)
+
+    def test_deep_empties_home_trash_without_following_links_or_visiting_drives(self):
         trash = self.local / ".local/share/Trash"
         drive = self.local / "external drive"
         external = drive / f".Trash-{os.getuid()}/files"
@@ -838,14 +900,13 @@ class MatrixBuild(unittest.TestCase):
         (trash / "files/link").symlink_to(external)
         (trash / "info").mkdir()
         (trash / "info/.hidden.trashinfo").touch()
-        output = self.call("clean")
+        output = self.call("clean", "--deep")
         self.assertIn("Permanently emptying the home Trash", output)
         for folder in ("files", "info"):
             self.assertEqual(list((trash / folder).iterdir()), [])
         self.assertTrue((external / "keep").exists())
-        self.assertNotIn("systemctl ", (self.local / "calls").read_text())
 
-    def test_clean_skips_redirected_trash_and_mounts_even_on_the_same_disk(self):
+    def test_deep_skips_redirected_trash_and_mounts_even_on_the_same_disk(self):
         data = self.local / "my data"
         trash = data / "Trash"
         files = trash / "files"
@@ -855,12 +916,12 @@ class MatrixBuild(unittest.TestCase):
                              ("/dev/system", files), ("/dev/system", files / "keep")]:
             with self.subTest(path=path):
                 self.mounts((source, path))
-                self.assertIn("Skipping Trash", self.call("clean", XDG_DATA_HOME=str(data)))
+                self.assertIn("Skipping Trash", self.call("clean", "--deep", XDG_DATA_HOME=str(data)))
                 self.assertTrue((files / "keep").exists())
         self.mounts()
-        self.assertIn("Skipping Trash", self.call("clean", XDG_DATA_HOME=str(self.root)))
+        self.assertIn("Skipping Trash", self.call("clean", "--deep", XDG_DATA_HOME=str(self.root)))
         (trash / "info").symlink_to(files)
-        self.assertIn("Skipping Trash", self.call("clean", XDG_DATA_HOME=str(data)))
+        self.assertIn("Skipping Trash", self.call("clean", "--deep", XDG_DATA_HOME=str(data)))
         self.assertTrue((files / "keep").exists())
 
     def test_missing_permission_fails_without_a_password_retry(self):
@@ -992,15 +1053,15 @@ class MatrixBuild(unittest.TestCase):
                 hold = self.hold(home, "hold-build")
                 job = self.start(home, f"building {home.name}", action)
                 output = self.call("clean", *args, DOCKER_IMAGES=old)
-                self.assertIn("Leaving old builds alone", output)
+                self.assertIn("Only cleaning dangling Docker images", output)
                 self.assertIn("reclaimed image space", output)
                 self.assertIn("reclaimed builder space", output)
                 self.assertIn(f"matrix clean {home.name} finished (exit 0)", output)
                 self.assertNotIn(f"building {home.name}", output)
-                # Only a local cleanup touches the Trash.
-                self.assertEqual(keep.exists(), home == self.remote)
+                self.assertTrue(keep.exists())
+                self.assertIn("busy", self.call("clean", *args, "--deep", code=75))
                 calls = (home / "calls").read_text()
-                for unwanted in ["nix-env", "nix-collect-garbage", "docker image rm", "system-job clean\n"]:
+                for unwanted in ["nix-store", "nix-collect-garbage", "docker image rm", "systemd-tmpfiles", "--all", "system-job clean\n"]:
                     self.assertNotIn(unwanted, calls)
                 self.assertIsNone(job.poll())
                 hold.unlink()
@@ -1008,7 +1069,7 @@ class MatrixBuild(unittest.TestCase):
                 self.assertEqual(job.returncode, 0, output)
                 self.assertNotIn("reclaimed", output)
                 self.call("clean", *args)
-                self.assertEqual((home / "calls").read_text().count("nix-collect-garbage -d"), 2)
+                self.assertEqual((home / "calls").read_text().splitlines().count("nix-collect-garbage "), 1)
 
     def test_clean_during_an_installation_can_be_joined_and_stopped(self):
         docker = self.root / "bin/docker"
@@ -1046,7 +1107,7 @@ class MatrixBuild(unittest.TestCase):
         hold.unlink()
         self.assertEqual(job.wait(timeout=5), 0)
         self.auto_clean(self.local, 95)
-        self.assertEqual(calls.read_text().count("nix-collect-garbage -d"), 2)
+        self.assertEqual(calls.read_text().splitlines().count("nix-collect-garbage "), 1)
 
     def test_closing_terminal_does_not_stop_unwatched_build(self):
         hold = self.local / "hold"
@@ -1218,13 +1279,14 @@ class MatrixBuild(unittest.TestCase):
         trash.parent.mkdir(parents=True)
         trash.touch()
         self.hold(self.local, "hold-clean")
-        job = self.start(self.local, "nix-env --delete-generations", "clean")
+        job = self.start(self.local, "nix-collect-garbage --delete-older-than", "clean", "--deep")
         self.assertIn("Stopped.", self.call("clean", "--stop"))
         self.assertEqual(job.wait(timeout=5), 130)
         self.assertTrue(trash.exists())
         calls = (self.local / "calls").read_text()
         self.assertNotIn("docker ", calls)
-        self.assertNotIn("nix-collect-garbage", calls)
+        self.assertNotIn("nix-store --optimise", calls)
+        self.assertNotIn("journalctl", calls)
 
     def test_stopped_security_update_publishes_nothing(self):
         self.security_fixture()
@@ -1265,7 +1327,7 @@ class MatrixBuild(unittest.TestCase):
                                          stdout=sp.PIPE, stderr=sp.STDOUT, text=True))
         calls = self.local / "calls"
         for _ in range(100):
-            if calls.exists() and "nix-env" in calls.read_text():
+            if calls.exists() and "nix-collect-garbage" in calls.read_text():
                 break
             time.sleep(0.03)
         self.call("clean", "--stop")
@@ -1336,7 +1398,7 @@ class MatrixBuild(unittest.TestCase):
         self.assertEqual(len(list(directory.glob("build-*.log"))), 3)
         self.assertEqual(len(list(directory.glob("build-*.log.status"))), 3)
         self.assertEqual(len(list(directory.glob("clean-*.log"))), 1)
-        self.assertIn("nix-collect-garbage -d", (self.local / "calls").read_text())
+        self.assertIn("nix-collect-garbage \n", (self.local / "calls").read_text())
 
     def test_phone_targets_and_bad_arguments(self):
         self.call("build", "phone")
