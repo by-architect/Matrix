@@ -829,6 +829,7 @@ in
   #       paths.target = …;                               # Location of this share below /sandbox
   #     providers = [ ];                                  # Additional OpenShell providers to attach by name
   #     skills = [ ];                                     # Skill directories to share for editing with other shells on this machine
+  # services.openshell.sshClipboardClients = { };         # Wayland desktops for pasting images over SSH in Matrix and project shells
   # services.openshell.user = …;                          # The main user, who gets the gateway's client certificate
 
   # ---- modules/server/oracle -------------------------------------------

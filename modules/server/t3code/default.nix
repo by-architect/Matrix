@@ -334,11 +334,11 @@ let
     persistentTerminals = false;
     t3Web = "http://${config.programs.openshell.serverDnsName}:${toString config.programs.openshell.t3code.port}";
     agentEnv = projectEnv;
-    inherit (cfg) projectHosts sshClipboardClients skillPool address dataPath cpu;
+    inherit (cfg) projectHosts skillPool address dataPath cpu;
     skillState = if cfg.skillPool == null then null else skillState cfg.skillPool;
     commonSkillState = skillState "${projectRoot}/Common/skills";
     syncSkills = import ./sync-skills.nix;
-    inherit (os) dnsName;
+    inherit (os) dnsName sshClipboardClients;
     image = "${projectImage.imageName}:${projectImage.imageTag}";
   });
   launcher = pkgs.runCommand "project-shell" { } ''
@@ -348,7 +348,7 @@ let
     cp ${../openshell/codex_preferences.py} "$out/codex_preferences.py"
     cp ${../openshell/shell_skills.py} "$out/shell_skills.py"
     cp ${./shell_access.py} "$out/shell_access.py"
-    cp ${./shell_clipboard.py} "$out/shell_clipboard.py"
+    cp ${../openshell/shell_clipboard.py} "$out/shell_clipboard.py"
   '';
   projectShell = pkgs.writeShellApplication {
     name = "matrix-project-shell";
@@ -387,7 +387,11 @@ let
   forwardAddress = if portal then "127.0.0.1" else cfg.address;
 in
 {
-  imports = [ ../openshell ];
+  imports = [
+    ../openshell
+    (lib.mkAliasOptionModule [ "services" "t3code" "sshClipboardClients" ]
+      [ "services" "openshell" "sshClipboardClients" ])
+  ];
 
   options.services.t3code = {
     primary = lib.mkOption {
@@ -399,16 +403,6 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = "Machines offered by pm shell. Include this host to enable local project sandboxes.";
-    };
-    sshClipboardClients = lib.mkOption {
-      type = lib.types.attrsOf lib.types.str;
-      default = { };
-      example = { laptop = "192.0.2.10"; };
-      description = ''
-        Wayland desktops that can paste images into project shells over SSH.
-        Map each SSH host name to its incoming address. The project host must
-        be able to SSH back to the desktop user who runs wl-paste.
-      '';
     };
     skillPool = lib.mkOption {
       type = lib.types.nullOr lib.types.path;

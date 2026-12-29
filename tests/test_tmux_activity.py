@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import select
 import shutil
 import subprocess as sp
 import sys
@@ -12,6 +13,10 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+SHELLS = ROOT / "modules/server/openshell"
+sys.path.insert(0, str(SHELLS))
+import standalone_shell
+
 AGENT = r"[⠋⠙⠸⠴]"
 ORANGE_AGENT = rf"#\[fg=#d97757\]{AGENT}#\[default\]"
 COMMAND = r"[◐◓◑◒]"
@@ -107,7 +112,7 @@ class TmuxActivity(unittest.TestCase):
             self.tmux("new-window", "-d", str(exe), "--norc", "-c", "read -r line")
         # The desktop clipboard bridge stays in the foreground for an entire shell.
         self.tmux("new-window", "-d", sys.executable, "-B", "-c",
-                  f"import sys; sys.path.insert(0, {str(ROOT / 'modules/server/t3code')!r}); "
+                  f"import sys; sys.path.insert(0, {str(SHELLS)!r}); "
                   "import shell_clipboard; shell_clipboard.terminal(['bash', '--norc', '-i'], '', None, 'open')")
         self.tmux("send-keys", "sleep 30", "Enter")
         self.watch()
@@ -123,56 +128,115 @@ class TmuxActivity(unittest.TestCase):
         self.wait_for(lambda: self.status("%4", "#{E:@matrix-agent}") == "claude")
         self.assertRegex(self.status("%4"), AGENT)
 
-    def test_codex_image_paste_follows_the_attached_ssh_client(self):
-        # Start the pane without a login. A subsequent attach supplies the
-        # desktop, even after a second client changes the session environment.
-        def attach(address):
-            master, slave = os.openpty()
-            self.addCleanup(os.close, master)
-            self.addCleanup(os.close, slave)
-            termios.tcsetwinsize(slave, (24, 100))
-            env = dict(self.env, TERM="xterm-256color", SSH_CONNECTION=f"{address} 1234 192.0.2.2 22")
-            client = self.enterContext(sp.Popen(["tmux", "-S", self.socket, "attach", "-t", "test"],
-                                                env=env, stdin=slave, stdout=slave, stderr=slave))
-            self.addCleanup(client.terminate)
-            self.wait_for(lambda: str(client.pid) in self.tmux("list-clients", "-F", "#{client_pid}").split())
-            return master, os.ttyname(slave), client
+    def attach(self, address=None):
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        termios.tcsetwinsize(slave, (24, 100))
+        env = dict(self.env, TERM="xterm-256color")
+        if address:
+            env["SSH_CONNECTION"] = f"{address} 1234 192.0.2.2 22"
+        client = self.enterContext(sp.Popen(["tmux", "-S", self.socket, "attach", "-t", "test"],
+                                            env=env, stdin=slave, stdout=slave, stderr=slave))
+        self.addCleanup(client.terminate)
+        self.wait_for(lambda: str(client.pid) in self.tmux("list-clients", "-F", "#{client_pid}").split())
+        return master, os.ttyname(slave), client
 
+    def matrix_shell(self, *command, clients=None):
+        # Run the launcher and tmux for real. Stand in for the gateway and desktop.
+        spec = dict(name="sample", gateway="host", environment={})
+        (self.home / "spec").write_text(json.dumps(spec))
+        (self.home / "registry").write_text(json.dumps({"sample": {
+            "spec": "spec", "sshClipboardClients": clients or {}}}))
+        (self.home / "inventory").write_text(json.dumps({"sandboxes": [
+            dict(name="sample", phase="Ready", labels={
+                "matrix-shell": "sample", "matrix-shell-revision": standalone_shell.digest(spec)})
+        ]}))
         for tool, script in {
             "ssh": r"""printf '%s' "${@: -2:1}" >> desktop
 printf '\211PNG\r\n\032\nimage'""",
-            "openshell": 'cp "${@: -2:1}" uploaded && printf "%s" "${@: -1}" > destination',
+            "wl-paste": """echo "$@" >> desktop
+case "${*:2}" in
+  --list-types) if [[ -f image.png ]]; then echo image/png; else echo text/plain; fi ;;
+  "--type text") printf 'hello from Wayland' ;;
+  "--type image/png") cat image.png ;;
+  *) exit 1 ;;
+esac""",
+            "openshell": """[[ ${*:1:5} == '-g host --workspace default sandbox' ]] || exit 1
+case "$6" in
+  list) cat inventory ;;
+  exec) exec python3 -I receiver.py ;;
+  upload) [[ $8 == sample ]] && cp "$9" uploaded && printf '%s' "${10}" > destination ;;
+esac""",
         }.items():
             path = self.home / tool
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
-        receiver = ("import os, tty, pathlib; tty.setraw(0); print('ready', flush=True); "
-                    "pathlib.Path('received').write_bytes(os.read(0, 4096))")
-        self.tmux("new-window", "-c", str(self.home), sys.executable, "-I", "-B", "-c",
-                  f"import os, sys; sys.path.insert(0, {str(ROOT / 'modules/server/t3code')!r}); "
-                  "import shell_clipboard; os.environ['PATH'] = os.getcwd() + ':' + os.environ['PATH']; "
-                  f"shell_clipboard.terminal([sys.executable, '-c', {receiver!r}], 'host', "
-                  "lambda: 'sample', 'codex', {'laptop': '192.0.2.1', 'other': '192.0.2.3'})")
+        (self.home / "receiver.py").write_text(r"""
+import os, tty, pathlib
+tty.setraw(0)
+print('ready', flush=True)
+pathlib.Path('received').write_bytes(os.read(0, 4096))
+os.write(1, b'\x1b]52;c;SGVsbG8=\x07')
+os.read(0, 1)
+""")
+        self.tmux("new-window", "-c", str(self.home), "env", f"PATH={self.home}:{self.env['PATH']}",
+                  "WAYLAND_DISPLAY=" if clients else "WAYLAND_DISPLAY=desktop",
+                  sys.executable, "-B", str(SHELLS / "matrix_shell.py"), "registry", "sample", *command)
         self.wait_for(lambda: "ready" in self.tmux("capture-pane", "-p"))
-        keyboard, _, _ = attach("192.0.2.1")
-        _, other_tty, other = attach("192.0.2.3")
+
+    def test_matrix_shell_pastes_text_with_alt_v_and_forwards_copy_to_tmux_client(self):
+        self.matrix_shell()
+        keyboard, _, _ = self.attach()
+        self.assertFalse((self.home / "desktop").exists())
+        os.write(keyboard, b"\x1bv")
+        output = bytearray()
+
+        def copied():
+            if select.select([keyboard], [], [], 0)[0]:
+                output.extend(os.read(keyboard, 65536))
+            return b"\x1b]52;c;SGVsbG8=\x07" in output
+
+        self.wait_for(copied)
+        self.assertEqual((self.home / "received").read_bytes(), b"\x1b[200~hello from Wayland\x1b[201~")
+        self.assertFalse((self.home / "uploaded").exists())
+
+    def check_image_paste(self, keyboard, image):
+        os.write(keyboard, b"\x16")
+        received = self.home / "received"
+        self.wait_for(lambda: received.exists() and received.stat().st_size)
+        self.assertEqual((self.home / "uploaded").read_bytes(), image)
+        dest = (self.home / "destination").read_bytes()
+        self.assertRegex(dest, rb"^/tmp/pm-[a-f0-9]{32}-clipboard\.png$")
+        self.assertEqual(received.read_bytes(), b"\x1b[200~" + dest + b"\x1b[201~")
+
+    def test_matrix_shell_pastes_local_image_with_ctrl_v_in_codex(self):
+        image = b"\x89PNG\r\n\x1a\n" + bytes(range(256))
+        (self.home / "image.png").write_bytes(image)
+        self.matrix_shell("codex", "resume", "--last")
+        keyboard, _, _ = self.attach()
+        self.assertFalse((self.home / "desktop").exists())
+        self.check_image_paste(keyboard, image)
+
+    def test_codex_image_paste_follows_the_attached_ssh_client(self):
+        # Start the pane without a login. A subsequent attach supplies the
+        # desktop, even after a second client changes the session environment.
+        self.matrix_shell("codex", clients={"laptop": "192.0.2.1", "other": "192.0.2.3"})
+        keyboard, _, _ = self.attach("192.0.2.1")
+        _, other_tty, other = self.attach("192.0.2.3")
         os.write(keyboard, b"\x16")
         self.wait_for(lambda: "Attach one SSH client" in self.tmux("capture-pane", "-p"))
         self.assertFalse((self.home / "desktop").exists())
         self.tmux("detach-client", "-t", other_tty)
         other.wait(timeout=3)
-        os.write(keyboard, b"\x16")
-        self.wait_for(lambda: (self.home / "received").exists() and (self.home / "received").stat().st_size)
+        self.check_image_paste(keyboard, b"\x89PNG\r\n\x1a\nimage")
         self.assertEqual((self.home / "desktop").read_text(), "laptop")
-        self.assertEqual((self.home / "uploaded").read_bytes(), b"\x89PNG\r\n\x1a\nimage")
-        dest = (self.home / "destination").read_bytes()
-        self.assertRegex(dest, rb"^/tmp/pm-[a-f0-9]{32}-clipboard\.png$")
-        self.assertEqual((self.home / "received").read_bytes(), b"\x1b[200~" + dest + b"\x1b[201~")
 
     def test_split_priority_and_codex_bell(self):
         self.tmux("bind-key", "-n", "M-n", "display-message", "old")
         self.watch()
-        self.assertFalse(self.tmux("list-keys", "-T", "root", "M-n"))
+        # tmux 3.8 exits with an error when asked for an unbound key by name.
+        self.assertNotRegex(self.tmux("list-keys", "-T", "root"), r"\sM-n\s")
         self.tmux("split-window", "-h", "sleep", "30")
         self.wait_for(lambda: self.status(fmt="#{@command_running}") == "1")
         self.tmux("select-pane", "-t", "%0", "-T", "⠸ Working")

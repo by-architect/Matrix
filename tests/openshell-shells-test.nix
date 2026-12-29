@@ -3,6 +3,7 @@
 let
   pkgs = import nixpkgs { };
   inherit (pkgs) lib;
+  desktops = { laptop = "192.0.2.10"; };
   baseEnv = { HOME = "/sandbox"; SHELL = "/bin/bash"; XDG_CONFIG_HOME = "/sandbox/.config"; };
   base = import (nixpkgs + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
@@ -17,9 +18,15 @@ let
         # Check the actual image inputs too. Empty option defaults alone
         # would not catch accidental inheritance from the gateway image.
         nixpkgs.overlays = [ (final: prev: {
+          writeShellApplication = args:
+            assert args.name != "matrix-shell" ||
+              lib.all (pkg: lib.elem pkg args.runtimeInputs) [ final.wl-clipboard final.tmux ];
+            prev.writeShellApplication args;
           writeText = name: text:
             let spec = builtins.fromJSON (builtins.unsafeDiscardStringContext text);
             in
+            assert name != "matrix-shells.json" || !(spec ? notes) || spec.notes.sshClipboardClients == desktops;
+            assert name != "openshell-notes.json" || !(spec ? sshClipboardClients);
             assert name != "openshell-both.json" || spec.paths == [ {
               source = "${files.skillState "/home/owner" ../matrix/skills}/matrix";
               target = "/sandbox/skills/matrix";
@@ -33,7 +40,7 @@ let
           dockerTools = prev.dockerTools // {
             streamLayeredImage = args:
               assert args.name != "localhost/matrix-shell-notes" || (
-                args.contents == [ final.dockerTools.binSh final.bashInteractive final.coreutils ]
+                args.contents == [ final.dockerTools.binSh final.bashInteractive final.coreutils final.gnutar ]
                 && args.config.Env == [ "HOME=/sandbox" "SHELL=/bin/bash" "XDG_CONFIG_HOME=/sandbox/.config" ]
                 && args.config.Cmd == [ "/bin/bash" ]
                 && lib.hasInfix "sandbox:x:1001:1000:sandbox:/sandbox:/bin/bash" args.extraCommands
@@ -100,7 +107,11 @@ let
     ];
   };
   configure = shells: (base.extendModules {
-    modules = [ { services.openshell.shells = shells; } ];
+    modules = [ { services.openshell = { inherit shells; sshClipboardClients = desktops; }; } ];
+  }).config;
+  legacy = (base.extendModules {
+    specialArgs.inputs = { };
+    modules = [ ../modules/server/t3code { services.t3code.sshClipboardClients = desktops; } ];
   }).config;
   services = config: lib.filterAttrs (name: _: lib.hasPrefix "matrix-openshell-shell-" name)
     config.systemd.services;
@@ -273,6 +284,9 @@ let
 in
 assert base.config.services.openshell.shells == [ ] && services base.config == { };
 assert base.config.services.openshell.projectCredentials == { };
+assert base.config.services.openshell.sshClipboardClients == { };
+assert legacy.services.openshell.sshClipboardClients == desktops;
+assert lib.hasSuffix "-matrix-shell" configured.services.openshell.package.outPath;
 assert errors withTools == [ ];
 assert lib.hasSuffix "-matrix-shell" withTools.services.openshell.package.outPath;
 assert builtins.attrNames withTools.services.openshell.projectCredentials == [ "matrix-github" "matrix-gitlab" ];

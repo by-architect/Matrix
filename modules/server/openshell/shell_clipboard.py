@@ -23,6 +23,13 @@ def enabled(action, clients=None):
     return bool(os.environ.get("WAYLAND_DISPLAY") or remote)
 
 
+def launch(command, host, name, action, clients):
+    """Run a named or project shell with the same host terminal shortcuts."""
+    if enabled(action, clients):
+        return terminal(command, host, lambda: name, action, clients)
+    os.execvp(command[0], command)
+
+
 def clipboard(*args):
     return sp.check_output(["wl-paste", "--no-newline", *args], timeout=8,
                            stdin=sp.DEVNULL, stderr=sp.DEVNULL)
@@ -212,10 +219,10 @@ def terminal(command, host, sandbox, action, clients=None):
                         else:
                             data = paste(host, sandbox, confirm_files)
                     except PasteError as exc:
-                        print(f"\r\npm shell paste failed. {exc}\r", file=sys.stderr)
+                        print(f"\r\nOpenShell paste failed. {exc}\r", file=sys.stderr)
                         data = b""
                     except (ValueError, OSError, sp.SubprocessError) as exc:
-                        print(f"\r\npm shell paste failed ({type(exc).__name__}). "
+                        print(f"\r\nOpenShell paste failed ({type(exc).__name__}). "
                               "Check the clipboard and selected shell.\r", file=sys.stderr)
                         data = b""
                     resize()

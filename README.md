@@ -302,7 +302,7 @@ For a Node.js issue on December 17, 2026, [the CVE record](https://cveawg.mitre.
 
 #### Independent sandboxes at startup
 
-Set `services.openshell.shells` in `hosts/<machine>/default.nix`. NixOS starts each entry after that machine's OpenShell gateway is ready. The list starts empty and works independently of project shells and T3. A name alone gives you **Bash** and the basic commands in GNU coreutils, including `ls`, `pwd` and `cat`. Scripts can still use `/bin/sh`.
+Set `services.openshell.shells` in `hosts/<machine>/default.nix`. NixOS starts each entry after that machine's OpenShell gateway is ready. The list starts empty and works independently of project shells and T3. A name alone gives you **Bash**, the basic commands in GNU coreutils and `tar` for OpenShell uploads. Scripts can still use `/bin/sh`.
 
 ```nix
 services.openshell.shells = [
@@ -348,6 +348,24 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 Extra packages, host shares and providers start empty. Proxy access starts off. Use real paths without symbolic links. For a single file, the service creates a hard link under `services.openshell.dataPath`, so the file must be on the same filesystem. Sharing a folder works across filesystems.
 
 **Keep important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards its private files. Removing an entry stops the managed sandbox. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
+
+#### Copy and paste in tmux
+
+`matrix shell`, `matrix shells` and `pm shell <name>` use the same clipboard shortcuts as project shells. Save any private files you need before the first rebuild that adds `tar` to named shells.
+
+| Action | Shortcut |
+| --- | --- |
+| Paste a screenshot in `matrix shells project-manager codex` or `pm shell codex` | **Ctrl+V** |
+| Paste after starting Codex inside `matrix shell project-manager` or `pm shell` | **Alt+V** |
+| Copy the latest Codex reply | **Alt+Y** or `/copy` |
+| Copy selected text in Ghostty | Hold **Shift** while selecting, then press **Ctrl+Shift+C** |
+| Paste text in Ghostty, including over SSH | **Ctrl+Shift+V** |
+
+On a local Wayland desktop, the image shortcuts also paste text and copied files. Confirm a file list with **Y**. The host reads the clipboard only on the shortcut. It uploads files to unique paths in the selected sandbox's `/tmp`. Codex attaches images and receives other files as paths.
+
+Over SSH, image paste supports PNG, JPEG and WebP. Connect from nebuchadnezzar to mjolnir and attach to tmux. Only one client can be attached to the pane when you paste. The host checks the attached client each time and uses SSH back to that desktop to read just the image. The sandbox never gets access to the desktop clipboard.
+
+To configure another server, set `services.openshell.sshClipboardClients.laptop = "192.0.2.10";` with the desktop's SSH name and address. The old `services.t3code.sshClipboardClients` setting still works. The desktop needs `wl-paste` and a user systemd session with `WAYLAND_DISPLAY`.
 
 #### Editing shared skills
 
@@ -619,11 +637,7 @@ Paths under the owner's home map to the same location under `/sandbox`. Other so
 
 Use `pm shell env set 'PATH=$HOME/bin:$PATH'` to extend the shell's command search path. The launcher stores values on the owning machine and passes them to OpenShell as visible command arguments. Use providers for passwords and tokens.
 
-**Copy and paste in Codex** on a Wayland desktop works through the host terminal. In `pm shell codex`, press **Ctrl+V** to paste text, attach an image or paste copied files. Press **Alt+V** if you started Codex manually inside `pm shell`. Confirm a file list with **Y**. Files go to unique paths in the selected sandbox's `/tmp`. Codex attaches pasted image paths and receives other files as paths. The launcher reads the clipboard only on the paste shortcut. **Alt+Y** or `/copy` copies the latest response with the default key bindings. To copy just part of the terminal, hold **Shift** while selecting text in Ghostty and press **Ctrl+Shift+C**.
-
-**Pasting images over SSH** works when you connect from nebuchadnezzar to mjolnir, attach to tmux and run `pm shell codex`. Copy a PNG, JPEG or WebP image on the laptop and press **Ctrl+V** in Codex. Use **Alt+V** if you opened Codex from inside `pm shell`. Use **Ctrl+Shift+V** for text in Ghostty.
-
-On each paste, the host checks which SSH client is attached to the pane. If multiple clients share the pane, detach the others first. The host uses SSH back to the desktop to read just the image and uploads it to the selected sandbox. The sandbox never gets access to the desktop clipboard. To configure another server, set `services.t3code.sshClipboardClients.laptop = "192.0.2.10";` with the desktop's SSH name and address. The desktop needs `wl-paste` and a user systemd session with `WAYLAND_DISPLAY`.
+**Copy and paste in Codex** uses the [same shortcuts as named shells](#copy-and-paste-in-tmux). Press **Ctrl+V** to attach an image in `pm shell codex` or **Alt+V** if you started Codex inside `pm shell`. Over SSH, use **Ctrl+Shift+V** for text in Ghostty.
 
 If SSH back to the laptop is unavailable, run `pm shell codex --host mjolnir Kaizen/branches/main` directly on the laptop to open a new session with local clipboard access.
 

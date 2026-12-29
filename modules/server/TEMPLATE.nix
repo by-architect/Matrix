@@ -13,10 +13,6 @@
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude can edit. Stop and
 # reopen a running project after changing the selection.
-# To paste images with Ctrl+V in `pm shell codex` inside remote tmux,
-# map a trusted desktop's SSH name to its incoming address on the server.
-# The server needs SSH access back to the desktop user running Wayland.
-#   services.t3code.sshClipboardClients.laptop = "192.0.2.10";
 # Codex and Claude default to max effort in project shells. Local builds
 # and checks such as `pmc limited nix flake check` work with builds off.
 # For device or system builds, set services.project-manager.pmc.enable
@@ -34,6 +30,12 @@
 # For a shell that needs just one direct connection, set its tcp entry
 # alongside its other settings and leave network off.
 #   tcp.web = { binary = lib.getExe pkgs.curl; host = "host.openshell.internal"; port = 3130; };
+#
+# Both `matrix shell notes codex` and `pm shell codex` paste images with
+# Ctrl+V in tmux. Use Alt+V after starting Codex inside the shell.
+# For remote tmux, map the desktop's SSH name to its incoming address.
+# The server needs SSH access back to the desktop user running Wayland.
+#   services.openshell.sshClipboardClients.laptop = "192.0.2.10";
 #
 # For an independent shell, set skills directly on its entry in
 # services.openshell.shells. An entry with pkgs.codex can set
@@ -491,6 +493,7 @@ in
 #       paths.target = …;                                 # Location of this share below /sandbox
 #     providers = [ ];                                    # Additional OpenShell providers to attach by name
 #     skills = [ ];                                       # Skill directories to share for editing with other shells on this machine
+# services.openshell.sshClipboardClients = { };           # Wayland desktops for pasting images over SSH in Matrix and project shells
 # services.openshell.user = …;                            # The main user, who gets the gateway's client certificate
 #
 # ---- modules/server/oracle ---------------------------------------------

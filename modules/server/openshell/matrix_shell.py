@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 from codex_preferences import codex_preferences
+import shell_clipboard
 import standalone_shell as shell
 
 
@@ -45,7 +46,7 @@ def choose(names):
     return name
 
 
-def session(spec, action, command):
+def session(spec, action, command, clients=None):
     name = spec["name"]
     cli = shell.sandbox_cli(spec)
     current = shell.lookup(cli, name)
@@ -75,13 +76,18 @@ def session(spec, action, command):
         args.append("--tty")
     if action == "open":
         command = [spec["environment"].get("SHELL", "/bin/bash"), "-i"]
-    os.execvp("openshell", [*args, "--", *command])
+    elif Path(command[0]).name == "codex":
+        action = "codex"
+    shell_clipboard.launch([*args, "--", *command], spec["gateway"], name, action, clients)
 
 
 def main(registry, argv):
     parser = argparse.ArgumentParser(prog="matrix shell",
         description="Use local OpenShell sandboxes. Edit services.openshell.shells in Nix to change settings.",
-        epilog="Use matrix shell NAME [COMMAND ...] or pm shell NAME [COMMAND ...] on the host.")
+        epilog="Use matrix shell NAME [COMMAND ...] or pm shell NAME [COMMAND ...] on the host. "
+               "Paste with Ctrl+V in matrix shell NAME codex or Alt+V inside matrix shell NAME. "
+               "Over SSH, use Ctrl+Shift+V for text and a configured desktop for images. "
+               "Copy a Codex reply with Alt+Y or /copy.")
     parser.add_argument("--pick", nargs=argparse.REMAINDER, metavar="COMMAND",
                         help="Choose a local shell to open or run a command in")
     actions = parser.add_subparsers(dest="action", title="commands", metavar="COMMAND")
@@ -138,7 +144,7 @@ def main(registry, argv):
             settings["tcp"] = registry[name]["tcp"]
         print(json.dumps(settings if action == "config" else settings[args.field], indent=2))
         return
-    session(spec, action, getattr(args, "command", None))
+    session(spec, action, getattr(args, "command", None), registry[name].get("sshClipboardClients"))
 
 
 if __name__ == "__main__":

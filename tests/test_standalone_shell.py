@@ -20,6 +20,7 @@ class StandaloneShellTest(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.home = Path(temp.name)
+        self.enterContext(patch.dict(matrix_shell.os.environ, WAYLAND_DISPLAY=""))
         self.enterContext(patch.object(Path, "home", return_value=self.home))
         self.spec = dict(name="notes", gateway="here", image="localhost/notes:1", policy="/policy.yaml",
                          environment={}, paths=[], providers=[], command=[])
@@ -114,6 +115,41 @@ class StandaloneShellTest(unittest.TestCase):
                 self.assertEqual(argv[argv.index("--") + 1:], command)
                 for key, value in self.spec["environment"].items():
                     self.assertIn(f"{key}={value}", argv)
+
+    def test_clipboard_shortcuts_only_wrap_interactive_shells_and_codex(self):
+        self.existing("Ready")
+        spec = self.home / "notes.json"
+        spec.write_text(json.dumps(self.spec))
+        registry = {"notes": {"spec": str(spec)}}
+        with patch.dict(matrix_shell.os.environ, WAYLAND_DISPLAY="desktop"), \
+                patch.object(sys.stdin, "isatty", return_value=True) as interactive, \
+                patch.object(sys.stdout, "isatty", return_value=True), \
+                patch.object(matrix_shell, "choose", return_value="notes"), \
+                patch.object(matrix_shell.shell_clipboard, "terminal") as terminal, \
+                patch.object(matrix_shell.os, "execvp") as execute:
+            for args, mode, command in [
+                (["notes"], "open", ["/bin/bash", "-i"]),
+                (["open", "notes"], "open", ["/bin/bash", "-i"]),
+                (["notes", "codex", "resume", "--last"], "codex", ["codex", "resume", "--last"]),
+                (["exec", "notes", "--", "/bin/codex"], "codex", ["/bin/codex"]),
+                (["--pick", "codex", "my prompt"], "codex", ["codex", "my prompt"]),
+            ]:
+                with self.subTest(args=args):
+                    matrix_shell.main(registry, args)
+                    terminal.assert_called_once()
+                    argv, host, name, action, _ = terminal.call_args.args
+                    self.assertEqual((host, name(), action), ("here", "notes", mode))
+                    self.assertEqual(argv, [*self.cli, "exec", "-n", "notes", "--no-login-shell",
+                                            "--workdir", "/sandbox", "--tty", "--", *command])
+                    terminal.reset_mock()
+            execute.assert_not_called()
+            matrix_shell.main(registry, ["notes", "cat", "codex"])
+            self.assertEqual(execute.call_args.args[1][-4:], ["--tty", "--", "cat", "codex"])
+            interactive.return_value = False
+            matrix_shell.main(registry, ["notes", "codex", "exec", "-"])
+            self.assertNotIn("--tty", execute.call_args.args[1])
+            self.assertEqual(execute.call_count, 2)
+            terminal.assert_not_called()
 
     def test_codex_preferences_refresh_before_open_and_exec_without_host_access_settings(self):
         self.spec.update(syncCodex=True, environment={"CODEX_HOME": "/sandbox/.codex"}, providers=["codex"])

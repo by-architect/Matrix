@@ -8,7 +8,9 @@ let
   cli = pkgs.callPackage ../../system/apps/openshell/package.nix { };
   scripts = lib.fileset.toSource {
     root = ./.;
-    fileset = lib.fileset.unions [ ./matrix_shell.py ./standalone_shell.py ./codex_preferences.py ];
+    fileset = lib.fileset.unions [
+      ./matrix_shell.py ./standalone_shell.py ./codex_preferences.py ./shell_clipboard.py
+    ];
   };
   tools = import ./tool-config.nix {
     inherit pkgs lib;
@@ -261,7 +263,8 @@ let
   # Keep /bin/sh for scripts that request it explicitly.
   imageFor = shell: pkgs.dockerTools.streamLayeredImage {
     name = "localhost/matrix-shell-${shell.name}";
-    contents = shell.packages ++ [ pkgs.dockerTools.binSh pkgs.bashInteractive pkgs.coreutils ]
+    # OpenShell extracts clipboard uploads with tar inside the sandbox.
+    contents = shell.packages ++ [ pkgs.dockerTools.binSh pkgs.bashInteractive pkgs.coreutils pkgs.gnutar ]
       ++ lib.optional (shell.providers != [ ]) pkgs.dockerTools.caCertificates;
     extraCommands = ''
       mkdir -p etc tmp sandbox
@@ -315,6 +318,8 @@ let
   registry = lib.listToAttrs (map ({ shell, spec, ... }: lib.nameValuePair shell.name {
     inherit spec;
     inherit (shell) network tcp;
+    # Only the host launcher needs desktop addresses. Keep them out of the sandbox revision.
+    inherit (cfg) sshClipboardClients;
     packages = packageNames shell;
     skills = map skillName shell.skills;
   }) entries);
@@ -381,6 +386,16 @@ in
     readOnly = true;
     description = "The local command used by matrix shell.";
   };
+  options.services.openshell.sshClipboardClients = mkOption {
+    type = types.attrsOf types.str;
+    default = { };
+    example = { laptop = "192.0.2.10"; };
+    description = ''
+      Wayland desktops for pasting images over SSH in Matrix and project shells.
+      Map each SSH host name to its incoming address. The shell host must
+      be able to SSH back to the desktop user who runs wl-paste.
+    '';
+  };
 
   config = {
     lib.matrixImages.shells = map ({ image, ... }: "${image.imageName}:${image.imageTag}") entries;
@@ -388,7 +403,7 @@ in
       (lib.filterAttrs (_: spec: lib.any (shell: selected shell spec.binary) cfg.shells) tools.credentials);
     services.openshell.package = pkgs.writeShellApplication {
       name = "matrix-shell";
-      runtimeInputs = [ cli pkgs.openssh pkgs.fzf ];
+      runtimeInputs = [ cli pkgs.openssh pkgs.fzf pkgs.wl-clipboard pkgs.tmux ];
       text = ''
         exec ${pkgs.python3}/bin/python3 ${scripts}/matrix_shell.py \
           ${pkgs.writeText "matrix-shells.json" (builtins.toJSON registry)} "$@"

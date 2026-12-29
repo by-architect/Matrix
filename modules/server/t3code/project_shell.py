@@ -1108,10 +1108,7 @@ class Session:
                 command = ["tmux", "new-session", "-s", label, "--", *command]
             directory = self.cwd if str(self.project) in self.access.paths else self.workdir
             argv = [*self.command(directory), "--tty", "--", *command]
-            clients = self.cfg.get("sshClipboardClients")
-            if shell_clipboard.enabled(action, clients):
-                shell_clipboard.terminal(argv, self.gateway.host, lambda: self.name, action, clients)
-            os.execvp("openshell", argv)
+            shell_clipboard.launch(argv, self.gateway.host, self.name, action, self.cfg.get("sshClipboardClients"))
 
 
 def remote_sandbox(ssh, path):

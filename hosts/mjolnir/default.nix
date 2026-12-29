@@ -644,9 +644,9 @@ in
   services.nextcloud.address = me.ip;
   services.synapse.address = me.ip;   # Synapse and the bridges reach each other there
   services.openshell.address = me.ip;
+  services.openshell.sshClipboardClients.nebuchadnezzar = net.peers.nebuchadnezzar.ip;
   services.t3code.address = me.ip;
   services.t3code.projectHosts = [ "mjolnir" "nebuchadnezzar" ];
-  services.t3code.sshClipboardClients.nebuchadnezzar = net.peers.nebuchadnezzar.ip;
   services.t3code.skillPool = ../../matrix/skills;
   services.agentTools.address = me.ip;
   # Its MagicDNS name (<name>.<tailnet>), where `tailscale serve` answers them over HTTPS.
