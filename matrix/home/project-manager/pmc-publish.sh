@@ -1,0 +1,1005 @@
+# Included in pmc-script.nix. One build feeds only the requested destinations.
+RELEASE_SPEC=""
+RELEASE_COMMIT=""
+RELEASE_APP=""
+RELEASE_CODE=""
+LEGACY_PUBLISHERS=0
+PLAY_KEY=""
+PLAY_TRACK="${PMC_PLAY_TRACK:-production}"
+PLAY_BUNDLE=""
+REMOTE_VERSION=""
+REMOTE_CODE=""
+FDROID_PROJECT=36528 # gitlab.com/fdroid/fdroiddata
+FDROID_APK=""
+FDROID_CODE=""
+FDROID_GITHUB=""
+
+selected() { in_list "$1" "${SELECTED[@]}"; }
+
+branch_version() {
+  local branch
+  # The checkout folder can still be named main after switching branches.
+  branch="${PMC_BRANCH_NAME:-$(git branch --show-current 2>/dev/null || true)}"
+  branch="${branch:-$BRANCH_NAME}"
+  if [[ $branch =~ ^(release[/-])?v?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+    printf '%s\n' "${BASH_REMATCH[2]}"
+  elif [[ $branch =~ ^(release[/-])?v?([0-9]+\.[0-9]+)$ ]]; then
+    printf '%s.0\n' "${BASH_REMATCH[2]}"
+  fi
+}
+
+choose_targets() {
+  local arg target
+  local -a requested=() parts=()
+  if (( ! $# )); then
+    if (( STATUS_ONLY )); then set -- all
+    elif (( ASK )); then
+      target="$(choose "Publish where?" github fdroid myrepo playstore all)" || exit 1
+      set -- "$target"
+    else missing "destination (github, fdroid, myrepo, playstore or all)"; fi
+  fi
+  for arg in "$@"; do
+    [[ $arg != ,* && $arg != *, && $arg != *,,* ]] || die "Empty publication destination."
+    IFS=, read -r -a parts <<< "$arg"
+    for target in "${parts[@]}"; do
+      case "$target" in
+        all) requested+=(github myrepo playstore fdroid) ;;
+        github|fdroid|myrepo|playstore) requested+=("$target") ;;
+        repo) requested+=(myrepo) ;;
+        *) die "Unknown destination '$target'. Use github, fdroid, myrepo, playstore or all." ;;
+      esac
+    done
+  done
+  for target in github myrepo playstore fdroid; do
+    in_list "$target" "${requested[@]}" || continue
+    if (( REPUBLISH )) && [[ $target == playstore ]]; then
+      info "Skipping Google Play. A Play update needs a new release."
+      continue
+    fi
+    SELECTED+=("$target")
+  done
+}
+
+read_release() {
+  local version="$1" dest
+  RELEASE_SPEC="$(default_output_dir)/release-$version.json"
+  [[ -s $RELEASE_SPEC ]] || die "Missing $RELEASE_SPEC. Prepare the release notes for $version before building."
+  # Snapshot the file once so a concurrent edit cannot change a store's notes.
+  cp "$RELEASE_SPEC" "$WORK/release.json"
+  # shellcheck disable=SC2016
+  jq -e -s --arg v "$version" '
+    def notes: type == "object" and length > 0 and
+      all(to_entries[]; (.key | test("\\A[a-z]{2,3}(-[a-zA-Z0-9]{2,8})*\\z")) and
+        (.value | type == "string" and test("\\S") and length <= 500 and (contains("\u0000") | not)));
+    length == 1 and (.[0] | type == "object" and .version == $v and
+      ((keys - ["version", "versionCode", "applicationId", "fdroid", "playstore"]) | length == 0) and
+      (.applicationId == null or (.applicationId | test("\\A[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+\\z"))) and
+      (.versionCode == null or (.versionCode | type == "number" and floor == . and . > 0 and . <= 2100000000)) and
+      (.fdroid == null or (.fdroid | notes)) and (.playstore == null or (.playstore | notes)))' \
+    "$WORK/release.json" >/dev/null || die "Invalid $RELEASE_SPEC. Use version $version and 1–500 characters per language (pmc publish -h)."
+  for dest in fdroid playstore; do
+    if selected "$dest" || { [[ $dest == fdroid ]] && selected myrepo; }; then
+      jq -e --arg dest "$dest" '.[$dest] != null' "$WORK/release.json" >/dev/null ||
+        die "Missing $dest notes in $RELEASE_SPEC."
+    fi
+  done
+  if selected fdroid || selected myrepo; then
+    mkdir "$WORK/notes"
+    local locale
+    while IFS= read -r locale; do
+      jq -rj --arg lang "$locale" '.fdroid[$lang]' "$WORK/release.json" > "$WORK/notes/$locale.txt"
+    done < <(jq -r '.fdroid | keys[]' "$WORK/release.json")
+  fi
+  RELEASE_APP="$(jq -r '.applicationId // empty' "$WORK/release.json")"
+  RELEASE_CODE="$(jq -r '.versionCode // empty' "$WORK/release.json")"
+}
+
+# Use the current project, never the newest file of an unrelated checkout.
+valid_app_id() { [[ $1 =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$ ]]; }
+
+known_application() {
+  local f id="${PMC_ANSWER_APP_ID:-$RELEASE_APP}" module="${MODULE:-$(state_get module)}"
+  if [[ -n $RELEASE_APP && $id != "$RELEASE_APP" ]]; then
+    die "PMC_ANSWER_APP_ID and applicationId in the release file disagree."
+  fi
+  if [[ -n $id ]] && ! valid_app_id "$id"; then
+    die "Invalid application ID. Check PMC_ANSWER_APP_ID."
+  fi
+  if [[ -z $id ]]; then
+    for f in "$(find_script build apk release)" "$(find_script build apk test)"; do
+      [[ -f $f ]] || continue
+      id="$(sed -nE 's/^# PMC_APP_ID=([A-Za-z0-9_.]+)$/\1/p' "$f" | sed -n 1p)"
+      [[ -z $id ]] || break
+    done
+  fi
+  if [[ -z $id ]]; then
+    module="${module#:}"
+    for f in "${APP_MODULE_DIR:-${module//://}}"/build.gradle{,.kts} app/build.gradle{,.kts} android/app/build.gradle{,.kts} apps/flutter/android/app/build.gradle{,.kts} build.gradle{,.kts}; do
+      [[ -n $module || $f != /* ]] || continue
+      [[ -f $f ]] || continue
+      id="$(sed -nE "s/^[[:space:]]*applicationId[[:space:]]*=?[[:space:]]*[\"']([a-zA-Z0-9_.]+)[\"'].*/\\1/p" "$f" | sed -n 1p)"
+      [[ -z $id ]] || break
+    done
+  fi
+  if [[ -z $id ]]; then id="$(state_get appId)"; fi
+  if [[ -z $id ]]; then
+    f="$(newest_release_apk "$(default_output_dir)")"
+    if [[ -n $f ]]; then
+      read_apk_info "$f"
+      id="${APP_ID%%.test.v*}"
+      id="${id%.test}"
+    fi
+  fi
+  if valid_app_id "$id"; then printf '%s\n' "$id"; fi
+}
+
+# A shared repository's publisher may document both public addresses in
+# its project's README. Only use links on the publisher's declared host.
+documented_repo_url() {
+  local kind="$1" script root host readme url part=release
+  if [[ $kind == test ]]; then part="test"; fi
+  local APP_ID="$APP_ID"
+  if [[ $part == test && $APP_ID != *.test && $APP_ID != *.test.v* ]]; then APP_ID+=".test"; fi
+  script="$(repo_script "$part")"
+  [[ -n $script ]] || return 0
+  host="$(sed -nE 's/^PUBLIC_URL=(https:\/\/[A-Za-z0-9.-]+)$/\1/p' "$script" | sed -n 1p)"
+  [[ -n $host ]] || return 0
+  root="$(dirname "$(dirname "$script")")"
+  for readme in "$root/branches/main/README.md" "$PWD/README.md"; do
+    [[ -r $readme ]] || continue
+    while IFS= read -r url; do
+      if [[ $kind == test && $url == "$host"/test-*/repo || $kind == myrepo && $url == "$host/fdroid/repo" ]]; then
+        printf '%s\n' "$url"
+        return 0
+      fi
+    done < <(grep -oE 'https://[A-Za-z0-9.-]+/[A-Za-z0-9_-]+/repo\?fingerprint=' "$readme" | cut -d'?' -f1 || true)
+  done
+  return 0
+}
+
+# An index can name its public mirror. Prefer that copy when available.
+repo_index() {
+  local kind="$1" root="$PMC_FDROID_REPO" url="${PMC_FDROID_REPO_URL:-}" file
+  if [[ $kind == test ]]; then root="$PMC_FDROID_TEST_REPO"; url="${PMC_FDROID_TEST_REPO_URL:-}"; fi
+  file="$root/repo/index-v1.json"
+  if [[ -z $url && -s $file ]]; then url="$(jq -r '.repo.address // empty' "$file" 2>/dev/null || true)"; fi
+  if [[ -z $url && -s $root/config.yml ]]; then
+    url="$(sed -nE "s/^repo_url:[[:space:]]*['\"]?(https:\/\/[^'\" ]+).*/\\1/p" "$root/config.yml" | sed -n 1p)"
+  fi
+  if [[ -z $url ]]; then url="$(documented_repo_url "$kind")"; fi
+  url="${url%%\?*}"
+  url="${url%/index-v1.json}"
+  if [[ $url == https://* ]] && curl -fsS --max-time 20 "${url%/}/index-v1.json" -o "$WORK/$kind.remote" 2>/dev/null &&
+      jq -e '.packages | type == "object"' "$WORK/$kind.remote" >/dev/null 2>&1; then
+    cp "$WORK/$kind.remote" "$WORK/$kind.json"
+    return 0
+  fi
+  if [[ -s $file ]] && jq -e '.packages | type == "object"' "$file" >/dev/null 2>&1; then
+    caution "$kind: using the local index. The public index was unavailable."
+    cp "$file" "$WORK/$kind.json"
+    return 0
+  fi
+  return 1
+}
+
+repo_status() {
+  local kind="$1" result line
+  if ! repo_index "$kind"; then info "Index unavailable or not configured."; return; fi
+  # shellcheck disable=SC2016
+  result="$(jq -r --arg id "$APP_ID" --arg kind "$kind" --arg v "$REQUESTED_VERSION" '
+    .packages | to_entries[] |
+    select(if $kind == "test" then (.key == $id+".test" or (.key | startswith($id+".test.v"))) else .key == $id end)
+    | .key as $app | .value | map(select($v == "" or .versionName == $v or
+        ($kind == "test" and (.versionName | startswith($v+"-test.")))))
+    | max_by(.versionCode | tonumber) | select(.)
+    | "\($app)  \(.versionName) (\(.versionCode))\n  signing certificate: \(.signer // "unavailable")"' "$WORK/$kind.json")"
+  while IFS= read -r line; do info "$line"; done <<< "${result:-No published build for $APP_ID.}"
+}
+
+# The project ID works even when the shell's GitLab client rejects encoded slashes.
+gitlab_api() { glab api --hostname gitlab.com "$@"; }
+
+fdroid_requests() {
+  local username slug personal others iid verified=""
+  username="$(gitlab_api user | jq -er '.username')" || return 1
+  slug="${APP_ID##*.}"
+  personal="$(gitlab_api "projects/$FDROID_PROJECT/merge_requests?scope=all&state=all&author_username=$username&per_page=100&order_by=updated_at")" ||
+    return 1
+  # F-Droid's update bot also opens requests using the package ID as its
+  # branch. Include those in status, never in our list of editable requests.
+  others="$(gitlab_api "projects/$FDROID_PROJECT/merge_requests?scope=all&state=all&source_branch=$APP_ID&per_page=100&order_by=updated_at")" ||
+    others="[]"
+  # The checkupdates bot sometimes puts only the numeric Android code
+  # in its title. Match the requested version against the proposed recipe.
+  if [[ -n $REQUESTED_VERSION ]]; then
+    while IFS= read -r iid; do
+      if gitlab_api "projects/$FDROID_PROJECT/merge_requests/$iid/diffs?per_page=100" 2>/dev/null |
+        jq -e --arg file "metadata/$APP_ID.yml" --arg v "$REQUESTED_VERSION" '
+          any(.[]; .new_path == $file and (.diff | split("\n") |
+            any(startswith("+CurrentVersion:") and
+              (split(":")[1] | gsub("[[:space:]\"\u0027]"; "") == $v))))' >/dev/null; then
+        verified="$iid"
+        break
+      fi
+    done < <(jq -r --arg app "$APP_ID" '.[] | select(.state == "opened" and .source_branch == $app) | .iid' <<< "$others")
+  fi
+  # shellcheck disable=SC2016
+  printf '%s\n' "$personal" "$others" |
+    jq -cs --arg app "$APP_ID" --arg slug "$slug" --arg version "$REQUESTED_VERSION" --arg verified "$verified" '
+      ($version | split(".") | join("\\.")) as $v |
+      [add[] | select(.source_branch == $app or (.source_branch | startswith($app+"-")) or
+        (.source_branch | startswith($slug+"-"))) |
+        select($version == "" or (.iid | tostring) == $verified or (.source_branch | endswith("-"+$version)) or
+          ((.title // "") | test("(^|[^0-9.])"+$v+"([^0-9.]|$)")))] |
+        sort_by(.state == "opened", .updated_at, .iid) | .[-1] // empty'
+}
+
+fdroid_status() {
+  local request="${1:-}" iid mr latest pipe pid head
+  latest="$(curl -fsS --max-time 20 "https://f-droid.org/api/v1/packages/$APP_ID" 2>/dev/null |
+    jq -r --arg v "$REQUESTED_VERSION" '.packages | map(select($v == "" or .versionName == $v)) |
+      max_by(.versionCode | tonumber) | select(.) | "\(.versionName) (\(.versionCode))"' 2>/dev/null || true)"
+  info "F-Droid: ${latest:-no published build found or endpoint unavailable}"
+  if [[ -z $request ]] && ! request="$(fdroid_requests 2>/dev/null)"; then
+    caution "Cannot check GitLab. Check glab access to gitlab.com."
+    return
+  fi
+  if [[ -z $request ]]; then info "No matching merge request found."; return; fi
+  iid="$(jq -er '.iid' <<< "$request")"
+  if ! mr="$(gitlab_api "projects/$FDROID_PROJECT/merge_requests/$iid")"; then caution "Cannot read merge request !$iid."; return; fi
+  # After a submission the list can still put the update bot first, or
+  # GitLab may still report the previous commit on the corrected request.
+  if (( $# )) && [[ $(jq -r .sha <<< "$mr") != "$(jq -r .sha <<< "$request")" ]]; then
+    info "GitLab has not shown the new commit on !$iid yet. Check pmc publish fdroid --status."
+    return
+  fi
+  # A new push can be visible on the request before GitLab updates
+  # head_pipeline. Avoid attributing a previous build's result to this one.
+  if ! jq -e '.head_pipeline and (.head_pipeline.sha == null or .head_pipeline.sha == .sha)' <<< "$mr" >/dev/null; then
+    head="$(gitlab_api "projects/$FDROID_PROJECT/merge_requests/$iid/pipelines?per_page=20" 2>/dev/null |
+      jq -c --arg sha "$(jq -r .sha <<< "$mr")" '[.[] | select(.sha == $sha)] | .[0]' || true)"
+    mr="$(jq -c --argjson head "${head:-null}" '.head_pipeline = $head' <<< "$mr")"
+  fi
+  jq -r '"    !\(.iid) \(.state) \(if .draft then "(draft) " else "" end)\(.title)  \(.web_url)",
+    (if .state == "opened" and .detailed_merge_status then "    Merge: \(.detailed_merge_status)" else empty end),
+    "    Pipeline: \(.head_pipeline.status // "not started") \(.head_pipeline.web_url // "")"' <<< "$mr" >&2
+  if [[ $(jq -r '.head_pipeline.status' <<< "$mr") == failed ]]; then
+    pipe="$(jq -r '.head_pipeline.id' <<< "$mr")"
+    pid="$(jq -r '.head_pipeline.project_id // .source_project_id' <<< "$mr")"
+    gitlab_api "projects/$pid/pipelines/$pipe/jobs?per_page=100" |
+      jq -r '.[] | select(.status == "failed") | "    Failed: \(.name) \(.web_url)"' >&2 || caution "Cannot read failed jobs."
+  fi
+}
+
+github_status() {
+  local tag=() result record id
+  if [[ -n $REQUESTED_VERSION ]]; then tag=("v$REQUESTED_VERSION"); fi
+  step "GitHub"
+  find_github_repo
+  if [[ -z $GH_REPO ]]; then info "No GitHub origin."; return; fi
+  if ! result="$(gh release view "${tag[@]}" -R "$GH_REPO" --json tagName,isDraft,isPrerelease,url,assets 2>/dev/null)" ||
+      ! record="$(jq -ec 'select(.tagName and .assets) | .tag_name = .tagName' <<< "$result" 2>/dev/null)"; then
+    caution "Release unavailable. Check the tag and GitHub access."
+    return
+  fi
+  jq -r '"    \(.tagName)  \(if .isDraft then "draft" elif .isPrerelease then "prerelease" else "published" end)  \(.url)",
+    "    Files: \([.assets[].name] | join(", "))"' <<< "$record" >&2
+  if ! jq -e 'any(.assets[]; .name | endswith(".apk"))' <<< "$record" >/dev/null; then return; fi
+  if ! (build_tool aapt2 && build_tool apksigner) >/dev/null 2>&1; then
+    caution "Install aapt2 and apksigner to see the GitHub APK version and certificate."
+    return
+  fi
+  # A failed download must leave the other stores' status available. A
+  # verified APK can identify the app even when its ID is generated at build time.
+  if id="$(limited github_apk_info "$record")"; then
+    if [[ -z $APP_ID ]]; then APP_ID="$id"; fi
+  else
+    caution "GitHub APK details unavailable."
+  fi
+}
+
+publish_status() {
+  local version spec
+  enter_branch top
+  # Status is useful before the notes are ready. Use a matching file as
+  # an optional hint for apps whose package is generated at build time.
+  version="${REQUESTED_VERSION:-$(branch_version)}"
+  if [[ -n $version && -z ${PMC_ANSWER_APP_ID:-} ]]; then
+    spec="$(default_output_dir)/release-$version.json"
+    if [[ -s $spec ]]; then
+      RELEASE_APP="$(jq -r --arg v "$version" 'select(.version == $v) | .applicationId | strings' "$spec" 2>/dev/null || true)"
+      if ! valid_app_id "$RELEASE_APP"; then RELEASE_APP=""; fi
+    fi
+  fi
+  APP_ID="$(known_application)"
+  if selected github; then github_status; fi
+  if [[ -z $APP_ID ]] && { selected myrepo || selected fdroid || selected playstore; }; then
+    if (( ASK )); then APP_ID="$(ask "Application ID")"; fi
+    [[ -n $APP_ID ]] || missing "Android application ID for store status (PMC_ANSWER_APP_ID)"
+  fi
+  if [[ -n $APP_ID ]] && ! valid_app_id "$APP_ID"; then
+    die "Invalid application ID."
+  fi
+  if selected myrepo; then step "My repository"; repo_status myrepo; fi
+  if (( ${#SELECTED[@]} == 4 )); then step "Test repository"; repo_status test; fi
+  if selected fdroid; then step "F-Droid"; fdroid_status; fi
+  if selected playstore; then
+    step "Google Play"
+    PLAY_KEY="$(state_key)/secrets/playstore.json"
+    if [[ ! -s $PLAY_KEY ]]; then info "Not configured. Missing $PLAY_KEY."
+    else "$PMC_PLAY" status "$PLAY_KEY" "$APP_ID" "$PLAY_TRACK" "$REQUESTED_VERSION" || caution "Play status unavailable."; fi
+  fi
+}
+
+# Keep the greatest code across stores. A correction must also outrank other
+# versions in the same channel or Android would decline the update.
+remote_build_info() {
+  local source="$1" version="$2" code="$3" sha
+  sha="$(normalize_sha "${4:-}")"
+  if [[ -n $sha ]]; then
+    [[ $sha =~ ^[0-9a-f]{64}$ ]] || die "Invalid signing certificate for $source."
+    if [[ -n $PUB_SHA && $PUB_SHA != "$sha" ]]; then
+      die "The signing certificates for $source and $PUB_TAG differ. Check the application and key."
+    fi
+    PUB_STATE=found PUB_SHA="$sha" PUB_TAG="$source"
+  fi
+  [[ -n $code ]] || return 0
+  if [[ ! $code =~ ^[1-9][0-9]{0,9}$ ]] || (( code > 2100000000 )); then
+    die "Invalid Android version code reported by $source."
+  fi
+  info "$source: ${version:-unknown version} ($code)"
+  if (( code > ${REMOTE_CODE:-0} )); then REMOTE_CODE="$code"; REMOTE_VERSION="$version"; fi
+}
+
+# A GitHub release doesn't expose its APK signing certificate. Inspect the
+# actual signed APK and prefer arm64 when older releases have several files.
+github_apk_info() {
+  local record="$1" tag asset file cert digest local_apk expected="${RELEASE_APP:-$APP_ID}"
+  tag="$(jq -r '.tag_name' <<< "$record")"
+  [[ -n $tag && $tag != -* ]] || die "Invalid GitHub release tag."
+  asset="$(jq -r '[.assets[].name | select(endswith(".apk"))] | sort_by(contains("arm64") | not) | .[0] // empty' <<< "$record")"
+  [[ -n $asset && $asset != */* && $asset != *[\*\?\[]* && $asset != *$'\n'* ]] ||
+    die "No identifiable APK on $tag. Check the GitHub release."
+  mkdir -p "$WORK/published"
+  file="$WORK/published/$asset"
+  digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest // empty' <<< "$record")"
+  local_apk="$(default_output_dir)/$asset"
+  if [[ $digest =~ ^sha256:[a-f0-9]{64}$ && -f $local_apk && $digest == "sha256:$(sha256sum "$local_apk" | cut -d' ' -f1)" ]]; then
+    file="$local_apk"
+  else
+    gh release download "$tag" -R "$GH_REPO" -p "$asset" -D "$WORK/published" --clobber >/dev/null ||
+      die "Cannot read $asset on $tag. Check GitHub access."
+    if [[ -n $digest && $digest != "sha256:$(sha256sum "$file" | cut -d' ' -f1)" ]]; then
+      die "The download of $asset does not match GitHub's checksum."
+    fi
+  fi
+  cert="$(cert_sha "$file")"
+  [[ -n $cert && $(signature_status "$file") == release ]] || die "Cannot verify the signing certificate of $asset."
+  read_apk_info "$file"
+  valid_app_id "$APP_ID" && [[ -z $expected || $APP_ID == "$expected" ]] ||
+    die "The application ID on $tag differs from the selected project. Check applicationId."
+  RELEASE_APP="$APP_ID"
+  if [[ $tag == "$RELEASE_TAG" ]]; then
+    [[ $VERSION_NAME == "$REQUESTED_VERSION" ]] || die "$tag has a different version inside its APK."
+    [[ -n $VERSION_CODE ]] || die "Could not read the previous version code of $tag."
+    REPLACED_ASSET="$asset"
+  fi
+  if [[ ${2:-} == reference ]]; then
+    # This is the signed binary F-Droid must reproduce, not a previous
+    # release whose code the next build needs to exceed.
+    FDROID_APK="$asset"
+    FDROID_CODE="$VERSION_CODE"
+    remote_build_info "GitHub $tag" "$VERSION_NAME" "" "$cert"
+  else
+    remote_build_info "GitHub $tag" "$VERSION_NAME" "$VERSION_CODE" "$cert"
+  fi
+  if (( STATUS_ONLY )); then
+    info "$APP_ID  signing certificate: $cert"
+    printf '%s\n' "$APP_ID"
+  fi
+}
+
+github_tag_commit() {
+  # Release branches often have the tag's name. Resolve the full tag ref
+  # even for annotated tags, whose Git object is not the commit itself.
+  gh api "repos/$GH_REPO/commits/refs/tags/$1" --jq .sha
+}
+
+github_notes() {
+  local previous base
+  # A tag can move when another machine republishes. Use the published
+  # commit, even if local tags are missing or out of date.
+  previous="$(jq -r '.[] | select((.draft or .prerelease) | not) | .tag_name' "$WORK/github.json" |
+    previous_tag "$RELEASE_TAG")"
+  if [[ -z $previous ]]; then
+    commit_notes "$(last_release_tag "$RELEASE_TAG")" "$RELEASE_COMMIT"
+    return
+  fi
+  base="$(github_tag_commit "$previous")" ||
+    die "Could not resolve the previous GitHub release $previous."
+  [[ $base =~ ^[a-f0-9]{40}$ ]] || die "Unexpected commit for $previous."
+  if git cat-file -e "$base^{commit}" 2>/dev/null; then
+    commit_notes "$base" "$RELEASE_COMMIT"
+  else
+    gh api --paginate "repos/$GH_REPO/compare/$base...$RELEASE_COMMIT?per_page=100" |
+      jq -r '.commits[] | select((.parents | length) < 2) | .commit.message | split("\n")[0]' | format_titles ||
+      die "Could not compare the release commits on GitHub."
+  fi
+}
+
+github_prepare() {
+  local latest remote ref
+  need gh
+  find_github_repo
+  [[ $GH_REPO =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || missing "a GitHub origin for this branch"
+  remote="$(gh api "repos/$GH_REPO/commits/$RELEASE_COMMIT" --jq .sha)" ||
+    die "Cannot read HEAD on GitHub. Push the commit and check gh access to $GH_REPO."
+  [[ $remote == "$RELEASE_COMMIT" ]] || die "Push $RELEASE_COMMIT to $GH_REPO before publishing."
+  gh api --paginate "repos/$GH_REPO/releases?per_page=100" | jq -es 'add | arrays' > "$WORK/github.json" ||
+    die "Cannot list releases on $GH_REPO. Check gh access."
+  jq --arg tag "$RELEASE_TAG" '.[] | select(.tag_name == $tag)' "$WORK/github.json" > "$WORK/existing.json"
+  if (( REPUBLISH )); then
+    [[ -s $WORK/existing.json ]] || die "No GitHub release $RELEASE_TAG to correct. Use pmc publish github."
+    jq -e '(.draft or .immutable) | not' "$WORK/existing.json" >/dev/null ||
+      die "$RELEASE_TAG is a draft or immutable. GitHub cannot replace it here."
+    gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha > "$WORK/tag-before" ||
+      die "Cannot read the GitHub tag $RELEASE_TAG."
+    github_apk_info "$(cat "$WORK/existing.json")"
+  elif [[ -s $WORK/existing.json ]]; then
+    die "GitHub already has $RELEASE_TAG. Use pmc republish github to correct it."
+  else
+    # A tag may predate the release. Never silently release a different commit.
+    ref="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$RELEASE_TAG" |
+      jq -r --arg tag "refs/tags/$RELEASE_TAG" '.[] | select(.ref == $tag) | .object.sha')" ||
+      die "Cannot check the GitHub tag $RELEASE_TAG."
+    if [[ -n $ref && $ref != "$RELEASE_COMMIT" ]]; then
+      [[ $(github_tag_commit "$RELEASE_TAG") == "$RELEASE_COMMIT" ]] ||
+        die "Tag $RELEASE_TAG exists on a different commit."
+    fi
+    github_notes > "$WORK/github.md"
+    [[ -s $WORK/github.md ]] || die "No release commit titles found for $RELEASE_TAG."
+  fi
+  latest="$(jq -c '[.[] | select((.draft or .prerelease) | not) | select(any(.assets[]; .name | endswith(".apk")))] | .[0] // empty' "$WORK/github.json")"
+  if [[ -n $latest && $(jq -r '.tag_name' <<< "$latest") != "$RELEASE_TAG" ]]; then github_apk_info "$latest"; fi
+}
+
+github_send() {
+  step "GitHub $RELEASE_TAG"
+  if (( REPUBLISH )); then
+    "$PMC_GITHUB" "$WORK" "$GH_REPO" "$RELEASE_COMMIT" "$REPLACED_ASSET" "$@" ||
+      die "Could not finish correcting $RELEASE_TAG. Check the release files and tag on GitHub."
+  else
+    gh release create "$RELEASE_TAG" "$@" --target "$RELEASE_COMMIT" --title "$APP_LABEL $REQUESTED_VERSION" \
+      --notes-file "$WORK/github.md" -R "$GH_REPO" || die "Could not create GitHub release $RELEASE_TAG."
+  fi
+  ok "Published $RELEASE_TAG on $GH_REPO."
+}
+
+myrepo_prepare() {
+  local latest previous sha
+  APP_ID="$RELEASE_APP"
+  find_own_repo
+  [[ -n $OWN_SCRIPT ]] || missing "a configured PMC_FDROID_REPO and its publish-apk-release.sh"
+  OWN_CONF="$(own_app_conf)"
+  [[ -n $OWN_CONF ]] || missing "$OWN_REPO/apps/<app>.conf with APP_ID=$APP_ID"
+  if grep -qxF '# PMC_CHECK_REPO=1' "$OWN_SCRIPT"; then
+    run_script -q "$OWN_SCRIPT" PMC_ANSWER_APP="$(basename "$OWN_CONF" .conf)" \
+      PMC_ANSWER_CHECK=y PMC_ANSWER_SOURCE="$RELEASE_SOURCE" PMC_ANSWER_COMMIT="$RELEASE_COMMIT" ||
+      die "Check the myrepo settings above before building."
+  fi
+  sha="$(own_value "$OWN_CONF" RELEASE_CERT)"
+  remote_build_info "myrepo settings" "" "" "$sha"
+  if repo_index myrepo; then
+    latest="$(jq -c --arg id "$APP_ID" '.packages[$id] // [] | max_by(.versionCode | tonumber) // empty' "$WORK/myrepo.json")"
+    previous="$(jq -r --arg id "$APP_ID" --arg v "$REQUESTED_VERSION" \
+      '.packages[$id][]? | select(.versionName == $v) | .versionCode' "$WORK/myrepo.json")"
+    if [[ -n $latest ]]; then
+      remote_build_info myrepo "$(jq -r .versionName <<< "$latest")" "$(jq -r .versionCode <<< "$latest")" \
+        "$(jq -r '.signer // empty' <<< "$latest")"
+    fi
+    if (( ! REPUBLISH )) && [[ -n $previous ]]; then die "myrepo already has $REQUESTED_VERSION. Use pmc republish myrepo."; fi
+  fi
+  if (( REPUBLISH )) && [[ -z ${previous:-} ]]; then
+    die "Could not find $REQUESTED_VERSION in the myrepo index. No release to correct."
+  fi
+}
+
+myrepo_send() {
+  local slug
+  slug="$(basename "$OWN_CONF" .conf)"
+  step "Uploading $VERSION_NAME directly to myrepo"
+  run_script "$OWN_SCRIPT" PMC_ANSWER_APP="$slug" PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_CODE="$VERSION_CODE" \
+    PMC_ANSWER_FILES="$1" PMC_ANSWER_NOTES="$WORK/notes" PMC_ANSWER_SOURCE="$RELEASE_SOURCE" \
+    PMC_ANSWER_COMMIT="$RELEASE_COMMIT" PMC_ANSWER_CHECK=n PMC_ANSWER_UPLOAD=y PMC_ANSWER_RESTORE=n PMC_ANSWER_REMOVE_OLD=n \
+    PMC_REPUBLISH="$REPUBLISH" || die "Publishing to myrepo failed."
+}
+
+
+android_lock() {
+  # Version allocation and publication must agree even with two terminals.
+  local dir
+  dir="$(default_output_dir)"
+  mkdir -p "$dir"
+  exec {release_lock}>"$dir/.pmc-publish.lock"
+  flock -n "$release_lock" || die "This project's test or release is already running."
+}
+
+# Additional version history, in the same order as version-codes.tsv.
+# Older split APKs in the shared index can have higher codes than GitHub's
+# single download. Reading the index needs no publisher or login. Never use
+# an unselected store's certificate to choose or reject a signing key.
+release_history() {
+  local ledger
+  printf '%s\t%s\n' "$(state_get versionCode)" "$(state_get versionName)"
+  ledger="$(default_output_dir)/version-codes.tsv"
+  if [[ -s $ledger ]]; then cut -f1,2 "$ledger"; fi
+  if [[ -n $APP_ID && -z $FDROID_CODE && ( -z $RELEASE_CODE || $REPUBLISH == 1 ) ]] &&
+      ! selected myrepo && repo_index myrepo 2>/dev/null; then
+    jq -r --arg id "$APP_ID" '.packages[$id] // [] | max_by(.versionCode | tonumber) |
+      select(.) | [.versionCode, .versionName] | @tsv' "$WORK/myrepo.json" 2>/dev/null || true
+  fi
+}
+
+prepare_code() {
+  local code="$RELEASE_CODE" floor="${REMOTE_CODE:-0}" previous="$REMOTE_VERSION" known last last_code
+  known="$(kept_code "$REQUESTED_VERSION")"
+  if [[ ! $known =~ ^[1-9][0-9]{0,9}$ ]]; then known=0; fi
+  while IFS=$'\t' read -r last_code last; do
+    if [[ ! $last_code =~ ^[1-9][0-9]{0,9}$ ]] || (( last_code > 2100000000 )); then continue; fi
+    if [[ $last == "$REQUESTED_VERSION" ]]; then
+      # A later publish to another store can reuse this version's build
+      # number. A correction must exceed every previous build of it.
+      if (( last_code > known )); then known="$last_code"; fi
+    elif (( last_code > floor )); then
+      floor="$last_code"
+      previous="$last"
+    fi
+  done < <(release_history)
+  if [[ -n $FDROID_CODE ]]; then
+    if [[ ! $FDROID_CODE =~ ^[1-9][0-9]{0,9}$ ]] || (( FDROID_CODE <= floor || FDROID_CODE > 2100000000 )); then
+      die "The GitHub APK code must exceed $floor for F-Droid. Include github to correct the binary too."
+    fi
+    if [[ -n $code && $code != "$FDROID_CODE" && $REPUBLISH == 0 ]]; then
+      die "versionCode in $RELEASE_SPEC must match the GitHub APK ($FDROID_CODE)."
+    fi
+    code="$FDROID_CODE"
+  elif (( REPUBLISH )); then
+    if (( known > floor )); then floor="$known"; fi
+    (( floor > 0 )) || die "No previous Android version code was found for $REQUESTED_VERSION."
+    # A release file may still contain the code of the original release.
+    if (( ${code:-0} <= floor )); then code=$((floor + 1)); fi
+  elif [[ -z $code ]]; then
+    if (( known > floor )); then code="$known"
+    elif [[ $CUR_CODE =~ ^[1-9][0-9]{0,9}$ ]] && (( CUR_CODE > floor )); then
+      if [[ $CUR_NAME == "$REQUESTED_VERSION" ]]; then code="$CUR_CODE"
+      else code="$(next_code "$CUR_NAME" "$CUR_CODE" "$REQUESTED_VERSION")"; fi
+    elif (( floor )); then code="$(next_code "$previous" "$floor" "$REQUESTED_VERSION")"
+    fi
+    if [[ -z $code ]] && (( ASK )); then code="$(ask "Android version code")"; fi
+  fi
+  if [[ ! $code =~ ^[1-9][0-9]{0,9}$ ]] || (( code <= floor || code > 2100000000 )); then
+    missing "versionCode in $RELEASE_SPEC (a number above $floor, up to 2100000000)"
+  fi
+  SET_NAME="$REQUESTED_VERSION"
+  SET_CODE="$code"
+  VERSION_SETTLED=1
+  use_version "$SET_NAME" "$SET_CODE"
+  ok "Building $SET_NAME (code $SET_CODE)"
+}
+
+fdroid_prepare() {
+  local summary reference commit
+  local -a signers=()
+  need glab
+  FDROID_SCRIPT="$(find_script publish apk fdroid)"
+  local -a flags=()
+  if [[ -n $FDROID_SCRIPT ]]; then flags+=(--custom); fi
+  if (( REPUBLISH )); then flags+=(--republish); fi
+  "$PMC_FDROID" prepare "$WORK" "$APP_ID" "$REQUESTED_VERSION" "$RELEASE_COMMIT" \
+    "$(default_output_dir)" "${flags[@]}" || die "Could not prepare the F-Droid submission."
+  summary="$WORK/fdroid.json"
+  remote_build_info F-Droid "$(jq -r '.previousVersion // empty' "$summary")" "$(jq -r '.previousCode // empty' "$summary")"
+  mapfile -t signers < <(jq -r '.allowedSigners[]?' "$summary")
+  if (( ${#signers[@]} == 1 )); then remote_build_info "F-Droid binary" "" "" "${signers[0]}"; fi
+  FDROID_GITHUB="$(jq -r '.githubBinary // empty' "$summary")"
+  if [[ -n $FDROID_GITHUB ]]; then
+    need gh
+    find_github_repo
+    [[ ${GH_REPO,,} == "${FDROID_GITHUB,,}" ]] || die "F-Droid expects a signed APK from $FDROID_GITHUB. Check origin."
+    if ! selected github; then
+      reference="$(gh api "repos/$GH_REPO/releases/tags/$RELEASE_TAG")" ||
+        die "F-Droid needs the public GitHub APK for $RELEASE_TAG. Include github or publish it first."
+      jq -e --arg tag "$RELEASE_TAG" '.tag_name == $tag and (.draft | not)' <<< "$reference" >/dev/null ||
+        die "The GitHub reference for F-Droid must be a published $RELEASE_TAG release."
+      commit="$(github_tag_commit "$RELEASE_TAG")" || die "Cannot verify $RELEASE_TAG."
+      [[ $commit == "$RELEASE_COMMIT" ]] || die "F-Droid needs the same commit as the signed GitHub APK."
+      github_apk_info "$reference" reference
+    fi
+  fi
+}
+
+fdroid_send() {
+  local apk="$1" request
+  step "F-Droid"
+  if [[ -n $FDROID_SCRIPT ]]; then
+    fdroid_project y "$apk"
+  fi
+  request="$("$PMC_FDROID" submit "$WORK" "$VERSION_CODE")" ||
+    die "F-Droid submission failed. Check pmc publish fdroid --status."
+  fdroid_status "$request"
+}
+
+fdroid_project() {
+  run_script "$FDROID_SCRIPT" PMC_ANSWER_VERSION="$SET_NAME" PMC_ANSWER_VERSIONCODE="$SET_CODE" \
+    PMC_ANSWER_COMMIT="$RELEASE_COMMIT" PMC_ANSWER_FILES="${2:-}" PMC_ANSWER_NOTES="$WORK/notes" \
+    PMC_ANSWER_UPLOAD="$1" PMC_FDROID_WORK="$WORK" PMC_REPUBLISH="$REPUBLISH" ||
+    die "The project's F-Droid step failed."
+}
+
+require_arm64() {
+  [[ -z $APK_ABIS || $APK_ABIS == "'arm64-v8a'" ]] ||
+    die "Expected only arm64-v8a native libraries. Found $APK_ABIS."
+}
+
+clean_release_source() {
+  local changes
+  changes="$(git status --porcelain --untracked-files=no)" || die "Cannot check the release checkout."
+  [[ -z $changes ]] || die "Commit the tracked changes before publishing a release."
+  [[ $(git rev-parse HEAD) == "$RELEASE_COMMIT" ]] || die "HEAD changed while preparing the release. Nothing uploaded."
+}
+
+# Give both built-in and custom builders a private destination. A failed
+# verification must leave the previous signed files in builds/ intact.
+build_for_stores() {
+  local destination path name
+  destination="$(output_dir)"
+  local OUTPUT="$WORK/verified"
+  cmd_build "$1"
+  verify_build
+  if [[ $1 == release ]]; then clean_release_source; fi
+  local -a checked=("${BUILT_FILES[@]}")
+  BUILT_FILES=()
+  APKS_FOR_GITHUB=()
+  for path in "${checked[@]}"; do
+    name="${path##*/}"
+    case "${name,,}" in
+      *.apk) RELEASE_APK="$destination/$name" ;;
+      *.aab) PLAY_BUNDLE="$destination/$name" ;;
+      *sha256sums.txt|*.sha256) ;;
+      *) continue ;;
+    esac
+    mv -fT "$path" "$destination/$name"
+    BUILT_FILES+=("$destination/$name")
+    if [[ ${path,,} != *.aab ]]; then APKS_FOR_GITHUB+=("$destination/$name"); fi
+    ok "Saved $destination/$name"
+  done
+}
+
+# Android publication always uses this invocation's output. Reject an
+# unexpected split, app, signer or version before contacting any uploader.
+verify_build() {
+  local path sha apk="" id="$RELEASE_APP"
+  for path in "${BUILT_FILES[@]}"; do
+    [[ -f $path && ! -L $path && $path != *$'\n'* ]] || die "Invalid build output: $path"
+    case "${path,,}" in
+      *.apk)
+        [[ -z $apk ]] || die "Expected one arm64 APK. Select a single app and flavor."
+        apk="$path" ;;
+      *.aab)
+        [[ $BUILD_AAB == 1 && -z $PLAY_BUNDLE ]] || die "Unexpected bundle from the project build script."
+        PLAY_BUNDLE="$path" ;;
+      *) continue ;;
+    esac
+    [[ $(signature_status "$path") == release ]] || die "Expected a signed release file: $path"
+    sha="$(cert_sha "$path")"
+    [[ $sha =~ ^[a-f0-9]{64}$ ]] || die "Could not read the signing certificate for $path."
+    if [[ $path == "$apk" && -n $PUB_SHA && $sha != "$PUB_SHA" ]]; then die "The APK signing key differs from $PUB_TAG."; fi
+    if [[ $path == "$apk" && -s $WORK/fdroid.json ]]; then
+      jq -e --arg sha "$sha" '(.allowedSigners // []) | length == 0 or index($sha) != null' "$WORK/fdroid.json" >/dev/null ||
+        die "The APK signing certificate is not allowed by F-Droid."
+    fi
+  done
+  [[ -n $apk ]] || die "No APK saved by this build."
+  read_apk_info "$apk"
+  if ! valid_app_id "$APP_ID" || [[ ! $VERSION_CODE =~ ^[1-9][0-9]{0,9}$ || -z $VERSION_NAME ]] || (( VERSION_CODE > 2100000000 )); then
+    die "Cannot read the package name or version from $apk. Check aapt2."
+  fi
+  require_arm64
+  if [[ $BUILD_PUBLISH == test ]]; then
+    [[ $APP_ID =~ \.test(\.v[0-9]+_[0-9]+_[0-9]+)?$ && $VERSION_NAME =~ ^[0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2}-test\.[1-9][0-9]?$ ]] ||
+      die "Expected a separate .test application and an X.Y.Z-test.N version."
+    local base="${VERSION_NAME%%-test.*}" expected_name="${SET_NAME:-${PMC_ANSWER_VERSION:-}}"
+    if [[ -n $expected_name && $VERSION_NAME != "$expected_name" ]]; then
+      die "Expected test version $expected_name, got $VERSION_NAME."
+    fi
+    [[ $VERSION_CODE == "$(test_code "$base" "${VERSION_NAME##*-test.}")" ]] ||
+      die "Test version $VERSION_NAME does not match Android code $VERSION_CODE."
+    [[ -z $id || $APP_ID == "$id.test" || $APP_ID == "$id.test.v${base//./_}" ]] ||
+      die "Unexpected test ID $APP_ID for $id."
+    if [[ -s $WORK/test.json ]]; then
+      jq -e --arg id "$APP_ID" --argjson code "$VERSION_CODE" \
+        'all(.packages[$id][]?; (.versionCode | tonumber) < $code)' "$WORK/test.json" >/dev/null ||
+        die "Test version code $VERSION_CODE is already in use or outdated."
+      local previous_cert
+      previous_cert="$(jq -r --arg id "$APP_ID" '.packages[$id] // [] | max_by(.versionCode | tonumber) | .signer // empty' "$WORK/test.json")"
+      if [[ -n $previous_cert && $(normalize_sha "$previous_cert") != "$sha" ]]; then die "Test signer differs from the published APK."; fi
+    fi
+  else
+    [[ $APP_ID != *.test && $APP_ID != *.test.v* && ( -z $id || $APP_ID == "$id" ) ]] ||
+      die "Unexpected release application $APP_ID. Check applicationId."
+    [[ $VERSION_NAME == "$SET_NAME" && $VERSION_CODE == "$SET_CODE" ]] ||
+      die "Expected $SET_NAME ($SET_CODE), got $VERSION_NAME ($VERSION_CODE). Nothing uploaded."
+    if (( BUILD_AAB )); then
+      [[ -n $PLAY_BUNDLE ]] || die "Google Play requires a signed .aab from this build."
+      verify_bundle "$PLAY_BUNDLE"
+    fi
+  fi
+}
+
+verify_bundle() {
+  local bundle="$1" name expected value
+  for name in package android:versionName android:versionCode; do
+    case $name in
+      package) expected="$APP_ID" ;;
+      android:versionName) expected="$VERSION_NAME" ;;
+      android:versionCode) expected="$VERSION_CODE" ;;
+    esac
+    value="$(limited bundletool dump manifest --bundle="$bundle" --xpath="/manifest/@$name")" ||
+      die "Cannot check $name in $bundle."
+    [[ $value == "$expected" ]] || die "The Play bundle has $name=$value. Expected $expected."
+  done
+}
+
+publish_release() {
+  local f
+  (( ! ${#PASS_ARGS[@]} )) || die "pmc publish takes destinations, not files or program arguments."
+  if [[ -n $REQUESTED_VERSION && ! $REQUESTED_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then die "--version needs x.y.z."; fi
+  if (( STATUS_ONLY && REPUBLISH )); then die "Use pmc publish --status."; fi
+  BUILD_AAB=0
+  if [[ -n $KIND && $KIND != apk ]] && (( ! STATUS_ONLY && ! REPUBLISH )); then
+    [[ -z $REQUESTED_VERSION ]] || die "--version is for Android releases."
+    cmd_publish "$@"
+    return
+  fi
+  choose_targets "$@"
+  (( ${#SELECTED[@]} )) || return 0
+  BUILD_PUBLISH=release
+  if (( STATUS_ONLY )); then publish_status; return; fi
+  KIND=apk
+  enter_branch
+  if [[ -z $REQUESTED_VERSION ]]; then REQUESTED_VERSION="$(branch_version)"; fi
+  if [[ -z $REQUESTED_VERSION && $ASK == 1 ]]; then REQUESTED_VERSION="$(ask "Release version (x.y.z)")"; fi
+  [[ $REQUESTED_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || missing "version (use a vX.Y.Z branch or --version x.y.z)"
+  read_release "$REQUESTED_VERSION"
+  RELEASE_TAG="v$REQUESTED_VERSION"
+  RELEASE_SOURCE="$(git rev-parse --show-toplevel)" || die "Run this in the project's Git checkout."
+  RELEASE_COMMIT="$(git rev-parse HEAD)" || die "The release needs a commit."
+  clean_release_source
+  android_lock
+  if [[ -z $(find_script build apk release) ]]; then
+    open_project
+    pick_app
+    find_version_source
+  elif is_flutter_root . || is_flutter_root apps/flutter; then
+    # A monorepo's custom build can still use the Flutter version as a
+    # starting point, including on machines with no local build history.
+    local flutter_dir=.
+    if ! is_flutter_root .; then flutter_dir=apps/flutter; fi
+    local project_version
+    project_version="$(cd "$flutter_dir" && PROJECT_TYPE=flutter find_version_source && printf '%s+%s' "$CUR_NAME" "$CUR_CODE")"
+    CUR_NAME="${project_version%%+*}"
+    CUR_CODE="${project_version##*+}"
+  elif is_android_root . && ! is_mach_root .; then
+    find_version_source
+  fi
+  RELEASE_APP="$(known_application)"
+  # The release certificate is taken only from the requested stores. Play's
+  # distribution certificate may legitimately differ from its upload key.
+  PUB_STATE=none
+  if selected github; then github_prepare; fi
+  if [[ -z $RELEASE_APP && $ASK == 1 ]]; then RELEASE_APP="$(ask "Release application ID")"; fi
+  if [[ -n $RELEASE_APP ]] && ! valid_app_id "$RELEASE_APP"; then
+    die "Invalid release application ID."
+  fi
+  if [[ -z $RELEASE_APP && ( ${#SELECTED[@]} -gt 1 || ${SELECTED[0]} != github ) ]]; then
+    missing "applicationId in $RELEASE_SPEC"
+  fi
+  APP_ID="$RELEASE_APP"
+  if (( LEGACY_PUBLISHERS )) && [[ -n $APP_ID ]]; then
+    find_own_repo
+    if [[ -n $OWN_REPO && -n $(own_app_conf) ]]; then SELECTED+=(myrepo); fi
+  fi
+  if selected myrepo; then myrepo_prepare; fi
+  if selected playstore; then
+    BUILD_AAB=1
+    need bundletool
+    PLAY_KEY="$(state_key)/secrets/playstore.json"
+    [[ -s $PLAY_KEY ]] || die "Missing Google Play service account key: $PLAY_KEY."
+    "$PMC_PLAY" check "$PLAY_KEY" "$APP_ID" "$PLAY_TRACK" "$REQUESTED_VERSION" > "$WORK/play.json" ||
+      die "Google Play is not ready for this update. Check pmc publish playstore --status."
+    remote_build_info "Google Play" "$(jq -r '.name // empty' "$WORK/play.json")" "$(jq -r '.code // empty' "$WORK/play.json")"
+  fi
+  if selected fdroid; then fdroid_prepare; fi
+  prepare_code
+  if [[ -n ${FDROID_SCRIPT:-} ]]; then fdroid_project n; fi
+  if selected fdroid; then
+    "$PMC_FDROID" check "$WORK" "$SET_CODE" || die "The F-Droid build recipe needs attention."
+  fi
+  unset PMC_ANSWER_FILES
+  build_for_stores release
+  if [[ -n $FDROID_GITHUB ]]; then
+    "$PMC_FDROID" check "$WORK" "$VERSION_CODE" --apk "${FDROID_APK:-${RELEASE_APK##*/}}" ||
+      die "Cannot use this APK as F-Droid's signed reference."
+  fi
+  state_set appId "$APP_ID"
+  state_set versionName "$VERSION_NAME"
+  state_set versionCode "$VERSION_CODE"
+  keep_code "$VERSION_NAME" "$VERSION_CODE"
+  for f in "${SELECTED[@]}"; do
+    case "$f" in
+      github) github_send "${APKS_FOR_GITHUB[@]}" ;;
+      myrepo) myrepo_send "$RELEASE_APK" ;;
+      playstore) "$PMC_PLAY" publish "$PLAY_KEY" "$APP_ID" "$PLAY_TRACK" "$PLAY_BUNDLE" \
+        "$VERSION_NAME" "$VERSION_CODE" "$WORK/release.json" || die "Play submission failed. Check pmc publish --status." ;;
+      fdroid) fdroid_send "$RELEASE_APK" ;;
+    esac
+  done
+  if (( LEGACY_PUBLISHERS )); then project_publishers; fi
+  ok "Published $VERSION_NAME ($VERSION_CODE) to ${SELECTED[*]}."
+}
+
+# Keep build-publish's extra project hooks separate from explicit store
+# selection. In particular, never call the F-Droid adapter a second time.
+project_publishers() {
+  local script count=0
+  while IFS= read -r script; do
+    if [[ -z $script || ${script##*/} == publish-apk-fdroid* ]] || is_repo_script "$script"; then continue; fi
+    publish_script "$script" PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_TAG="$RELEASE_TAG" \
+      PMC_ANSWER_FILES="$(printf '%s\n' "${BUILT_FILES[@]}")"
+    count=$((count + 1))
+  done < <(publish_scripts apk)
+  if (( ! count )) && [[ $BUILD_PUBLISH == test && -z $TEST_SCRIPT ]]; then
+    die "No configured destination for this test build of $APP_LABEL."
+  fi
+}
+
+cmd_test() {
+  (( ! $# && ! ${#PASS_ARGS[@]} )) || die "Usage: pmc test [build options]"
+  [[ -z $KIND || $KIND == apk ]] || die "pmc test publishes an Android test APK."
+  KIND=apk
+  BUILD_PUBLISH="test"
+  BUILD_AAB=0
+  enter_branch
+  android_lock
+  if [[ -z $(find_script build apk test) ]]; then
+    open_project
+    pick_app
+  fi
+  RELEASE_APP="$(known_application)"
+  if [[ -z $RELEASE_APP ]] && (( ! LEGACY_PUBLISHERS )); then
+    RELEASE_APP="$(answer APP_ID "Application ID before .test")"
+    valid_app_id "$RELEASE_APP" || die "Invalid application ID."
+  fi
+  APP_ID="${RELEASE_APP:+$RELEASE_APP.test}"
+  find_test_repo
+  if (( ! LEGACY_PUBLISHERS )) && [[ -z $TEST_SCRIPT ]]; then
+    missing "test repository (PMC_FDROID_TEST_REPO) and publish-apk-test.sh for ${APP_ID:-this app}"
+  fi
+  if [[ -n $TEST_SCRIPT ]] && grep -qxF '# PMC_CHECK_REPO=1' "$TEST_SCRIPT"; then
+    run_script -q "$TEST_SCRIPT" PMC_ANSWER_CHECK=y PMC_ANSWER_TEST_ID="$APP_ID" ||
+      die "Check the test repository settings above before building."
+  fi
+  PUB_STATE=none
+  if repo_index test; then
+    export PMC_TEST_INDEX="$WORK/test.json"
+  else
+    caution "Test index unavailable. Checking local builds and test repository files."
+  fi
+  export PMC_TEST_APP="$RELEASE_APP"
+  unset PMC_ANSWER_FILES
+  build_for_stores test
+  RELEASE_TAG="v$VERSION_NAME"
+  NOTES="$WORK/test.md"
+  commit_notes "$(last_release_tag "$RELEASE_TAG")" HEAD > "$NOTES"
+  if (( LEGACY_PUBLISHERS )); then TEST_LOOKED=0; find_test_repo; fi
+  if [[ -n $TEST_SCRIPT ]]; then
+    [[ $(repo_script test) == "$TEST_SCRIPT" ]] || die "No test publisher for $APP_ID."
+    test_repo_step "$RELEASE_APK"
+  fi
+  if (( LEGACY_PUBLISHERS )); then project_publishers; fi
+  state_set testName "$VERSION_NAME"
+  state_set testCode "$VERSION_CODE"
+}
+
+
+# Restrict APK tasks at configuration time. Merely throwing other APKs away
+# would still compile them. Bundle tasks run separately, without this script.
+arm64_init_script() {
+  local file="$WORK/pmc-arm64.gradle"
+  cat > "$file" <<'GRADLE'
+gradle.beforeProject { project ->
+    project.pluginManager.withPlugin("com.android.application") {
+        project.extensions.getByName("androidComponents").finalizeDsl { android ->
+            def abi = android.splits.abi
+            if (abi.enable) {
+                abi.reset()
+                abi.include("arm64-v8a")
+                abi.universalApk = false
+            } else {
+                android.defaultConfig.ndk.abiFilters.clear()
+                android.defaultConfig.ndk.abiFilters.add("arm64-v8a")
+                android.productFlavors.each { it.ndk.abiFilters.clear() }
+            }
+        }
+    }
+}
+GRADLE
+  printf '%s\n' "$file"
+}
+
+test_app_id() {
+  local base="${PMC_TEST_APP:-}" coming="$1" id index="${PMC_TEST_INDEX:-}"
+  if [[ -z $base ]]; then base="$(known_application)"; fi
+  id="$base.test.v${coming//./_}"
+  if [[ ${PMC_TEST_PER_VERSION:-0} == 1 ]] ||
+    { [[ -s $index ]] && jq -e --arg id "$id" '.packages[$id] != null' "$index" >/dev/null; } ||
+    compgen -G "$PMC_FDROID_TEST_REPO/repo/$base.test.v*_*_*_*.apk" >/dev/null; then
+    printf '%s\n' "$id"
+  else
+    printf '%s\n' "$base.test"
+  fi
+}
+
+# On a non-version branch a second build machine may know neither the
+# upcoming version nor the tests already published from another checkout.
+published_test_version() {
+  local base="${PMC_TEST_APP:-}" index="${PMC_TEST_INDEX:-}"
+  [[ -n $base && -s $index ]] || return 0
+  jq -r --arg app "$base.test" '
+    .packages | to_entries[] | select(.key == $app or (.key | startswith($app+".v"))) |
+    .value[].versionName | strings | select(test("^[0-9]+\\.[0-9]+\\.[0-9]+-test\\.[1-9][0-9]?$")) |
+    split("-test.")[0]' "$index" | sort -V | tail -1
+}
+
+highest_test_code() {
+  local f code high coming="$1" last id index="${PMC_TEST_INDEX:-}"
+  high="$(state_get testCode)"
+  high="${high:-0}"
+  id="$(test_app_id "$coming")"
+  if [[ $id == *.test.v* ]]; then
+    last="$(state_get testName)"
+    if [[ ${last%-test.*} != "$coming" ]]; then high=0; fi
+  fi
+  if [[ -s $index ]]; then
+    code="$(jq -r --arg id "$id" '[.packages[$id][]?.versionCode | tonumber] | max // 0' "$index")"
+    if [[ $code =~ ^[0-9]{1,10}$ ]] && (( code > high )); then high="$code"; fi
+  fi
+  for f in "$PMC_FDROID_TEST_REPO/repo/$id"_*.apk; do
+    [[ -f $f ]] || continue
+    code="${f##*_}"
+    code="${code%.apk}"
+    if [[ $code =~ ^[0-9]{1,10}$ ]] && (( code > high )); then high="$code"; fi
+  done
+  # Testers may still have a withdrawn build or one made on a different
+  # branch. Keep the next number above the project's archived APKs too.
+  for f in "$(default_output_dir)"/*-v"$coming"-test.*.apk "$(default_output_dir)"/*-"$coming"-test.*-SHA256SUMS.txt; do
+    [[ -f $f ]] || continue
+    if [[ ${f##*-test.} =~ ^([1-9][0-9]?)([-.]) ]]; then
+      code="$(test_code "$coming" "${BASH_REMATCH[1]}")"
+      if (( code > high )); then high="$code"; fi
+    fi
+  done
+  echo "$high"
+}
+
+test_key_info() {
+  local id cert index="${PMC_TEST_INDEX:-}"
+  # Test packages can have their own keys. Never use a production signing
+  # identity as proof of a test build's identity.
+  PUB_STATE=none
+  [[ -s $index ]] || return 0
+  id="$(test_app_id "${SET_NAME%-test.*}")"
+  cert="$(jq -r --arg id "$id" '.packages[$id] // [] | max_by(.versionCode | tonumber) | .signer // empty' "$index")"
+  if [[ -n $cert ]]; then remote_build_info "test repository ($id)" "" "" "$cert"; fi
+}
+

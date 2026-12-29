@@ -122,7 +122,6 @@ let
           dnsName = "local.test";
           proxyKey = "unused";
           proxyPort = 8017;
-          selfCheck = false;
           claudePackage = pkgs.runCommand "claude-code-1" { } "mkdir $out";
           sandboxPackages = [ pkgs.curl ];
         };
@@ -178,6 +177,13 @@ let
   units = services configured;
   gateway = configured.systemd.services.docker-matrix-server-openshell;
   gatewayImages = configured.systemd.services.matrix-openshell-images;
+  setup = configured.systemd.services.matrix-server-openshell-setup;
+  modelCheck = configured.systemd.services.matrix-server-openshell-check;
+  checkUnit = "matrix-server-openshell-check.service";
+  noCheck = settings: let
+    services = (base.extendModules { modules = [ { services.openshell = settings; } ]; }).config.systemd.services;
+  in !(services ? matrix-server-openshell-check)
+    && !(lib.elem checkUnit services.matrix-server-openshell-setup.wants);
   imageService = config: name: config.systemd.services."matrix-openshell-image-${name}";
   waitsFor = unit: dependency: lib.elem dependency unit.after && lib.elem dependency unit.requires;
   usesImage = config: name: let
@@ -356,6 +362,14 @@ assert gateway.serviceConfig.TimeoutStartSec == "15min";
 assert configured.virtualisation.oci-containers.containers.matrix-server-openshell.imageFile == null;
 assert configured.virtualisation.oci-containers.containers.matrix-server-openshell.pull == "never";
 assert waitsFor gateway "matrix-openshell-images.service" && waitsFor gatewayImages "docker.service";
+assert waitsFor setup "docker-matrix-server-openshell.service";
+assert lib.elem checkUnit setup.wants && waitsFor modelCheck "matrix-server-openshell-setup.service";
+assert lib.all (unit: !(lib.elem checkUnit (unit.requires ++ unit.after)))
+  ([ setup legacy.systemd.services.matrix-server-t3code ] ++ lib.attrValues units);
+assert modelCheck.serviceConfig.Type == "exec";
+assert lib.hasSuffix "/bin/matrix-openshell-check" modelCheck.serviceConfig.ExecStart;
+assert !(modelCheck.environment ? CLIPROXYAPI_API_KEY) && !(modelCheck.environment ? ANTHROPIC_AUTH_TOKEN);
+assert noCheck { selfCheck = false; } && noCheck { proxyKey = lib.mkForce null; };
 assert lib.length (lib.splitString "/bin/matrix-load-image " gatewayImages.script) == 5;
 assert lib.all (service: service.serviceConfig.TimeoutStartSec == "30min"
   && service.serviceConfig.Type == "oneshot" && service.serviceConfig.Restart == "no"

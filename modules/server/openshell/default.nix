@@ -29,9 +29,9 @@
 #      stand-in key, and the supervisor puts the real one in only on their
 #      own requests there. Nothing in a sandbox ever holds a subscription's
 #      token. It also gives root and the main user the client certificate.
-#      After a change of the image, a profile or the key it checks the whole
-#      chain once: a throwaway sandbox asks Claude Code a sum, another asks
-#      Codex, and a wrong answer fails the unit (the switch says so).
+#      Once setup succeeds, matrix-server-openshell-check tests Claude Code
+#      and Codex in the background. A failed check logs a warning and is
+#      retried the next time setup runs.
 #   5. Imports modules/system/apps/openshell: the `openshell` command,
 #      registered with this gateway under this machine's name. Other machines
 #      import that module alone, and it fetches the client certificate from
@@ -399,16 +399,21 @@ let
     };
   };
 
+  checkModels = cfg.selfCheck && apiKey != null;
+  cliSettings = ''
+    gateway=${lib.escapeShellArg gatewayName}
+    state_dir=${lib.escapeShellArg "${cfg.dataPath}/cli"}
+  '';
+  cliEnvironment = {
+    NO_COLOR = "1";
+    OPENSHELL_TELEMETRY_ENABLED = "false";
+  };
   setupScript = pkgs.writeShellApplication {
     name = "matrix-openshell-setup";
-    # openssh: openshell attaches to a sandbox by running `ssh`.
-    runtimeInputs = [ cli pkgs.openssh pkgs.jq pkgs.coreutils pkgs.diffutils pkgs.gnugrep pkgs.util-linux ];
-    text = ''
-      gateway=${lib.escapeShellArg gatewayName}
+    runtimeInputs = [ cli pkgs.jq pkgs.coreutils pkgs.diffutils pkgs.util-linux ];
+    text = cliSettings + ''
       endpoint=${lib.escapeShellArg "https://127.0.0.1:${toString cfg.port}"}
       tls_dir=${lib.escapeShellArg tlsDir}
-      state_dir=${lib.escapeShellArg "${cfg.dataPath}/cli"}
-      image_ref=${lib.escapeShellArg sandboxImageRef}
       providers=(
       ${lib.concatMapStringsSep "\n" (provider: "  " + lib.escapeShellArg
         "${provider.name} ${provider.profile.id} ${profileFile provider} ${provider.keyVariable} ${provider.item or ""}") providers}
@@ -416,8 +421,15 @@ let
       user_name=${lib.escapeShellArg cfg.user}
       user_group=users
       user_home=${lib.escapeShellArg home}
-      self_check=${if cfg.selfCheck then "1" else "0"}
     '' + import ./setup-script.nix { };
+  };
+  checkScript = pkgs.writeShellApplication {
+    name = "matrix-openshell-check";
+    # OpenShell uses ssh to attach to a sandbox.
+    runtimeInputs = [ cli pkgs.openssh pkgs.coreutils pkgs.gnugrep ];
+    text = cliSettings + ''
+      image_ref=${lib.escapeShellArg sandboxImageRef}
+    '' + import ./check-script.nix { };
   };
 in
 {
@@ -567,12 +579,12 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        Ask Claude Code and Codex a sum, each from a throwaway sandbox, after each change.
+        Check Claude Code and Codex in the background after gateway setup.
 
-        Runs once after the sandbox image, a profile or the key changes,
-        and fails matrix-server-openshell-setup (which the switch reports)
-        when an answer does not come back. Each check is one short request
-        on a subscription.
+        Each check asks a sum in a throwaway sandbox using one subscription
+        request. A success is remembered until the image, profile or key changes.
+        Failures log a warning in matrix-server-openshell-check and are retried
+        the next time setup runs. Shells can start while the checks run.
       '';
     };
   };
@@ -745,15 +757,13 @@ in
 
     # After every start of the gateway (Requires: a restart of it reruns this).
     systemd.services."${serviceName}-setup" = {
-      description = "Ready OpenShell: Claude Code and Codex through CLIProxyAPI, the client certificates, a check";
+      description = "Prepare OpenShell client certificates and providers";
       wantedBy = [ "multi-user.target" ];
       after = [ "docker-${serviceName}.service" "cliproxyapi.service" ];
       requires = [ "docker-${serviceName}.service" ];
+      wants = lib.optional checkModels "${serviceName}-check.service";
       # The keys the providers get (providers above): CLIProxyAPI's client key, for each.
-      environment = {
-        NO_COLOR = "1";
-        OPENSHELL_TELEMETRY_ENABLED = "false";
-      } // lib.optionalAttrs (apiKey != null) {
+      environment = cliEnvironment // lib.optionalAttrs (apiKey != null) {
         ANTHROPIC_AUTH_TOKEN = apiKey;
         CLIPROXYAPI_API_KEY = apiKey;
       };
@@ -762,8 +772,22 @@ in
         RemainAfterExit = true;
         SyslogIdentifier = "matrix-openshell-setup";
         ExecStart = lib.getExe setupScript;
-        # The check makes two sandboxes and waits for Claude Code and Codex; never hang a switch.
-        TimeoutStartSec = "25min";
+        TimeoutStartSec = "5min";
+      };
+    };
+
+    # Start only after setup has written both providers' hashes. Type=exec
+    # lets activation and the dependent shells proceed without waiting for
+    # either subscription. The check does not need the proxy key.
+    systemd.services."${serviceName}-check" = lib.mkIf checkModels {
+      description = "Check Claude Code and Codex through OpenShell";
+      after = [ "${serviceName}-setup.service" ];
+      requires = [ "${serviceName}-setup.service" ];
+      environment = cliEnvironment;
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = lib.getExe checkScript;
+        RuntimeMaxSec = "25min";
       };
     };
   };

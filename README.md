@@ -445,6 +445,12 @@ Check the gateway on its host with `openshell status -g mjolnir` and `sudo journ
 
 After fixing a startup failure, run `sudo systemctl reset-failed docker-matrix-server-openshell` and `sudo systemctl start matrix-server-openshell-setup`. Check `matrix shells list` and start any missing service with `sudo systemctl start matrix-openshell-shell-notes` for the example above. If a project still reports `Error`, run `pm shell stop` in that project on the host, then reopen it with `pm shell codex`.
 
+#### If Claude Code or Codex cannot sign in
+
+OpenShell starts the configured shells and T3 once the gateway, certificates and providers are ready. With `services.openshell.selfCheck` enabled, a separate service tests Claude Code and Codex in the background. Each successful check stays valid until its image, profile or key changes. A failed check logs a warning and runs again after the next setup.
+
+Read `journalctl -u matrix-server-openshell-check -n 50` on the gateway host. If Claude reports that the organization disallows OAuth, check the account's sign-in permissions with the organization administrator. On mjolnir, review the login in CLIProxyAPI at `http://mjolnir:8017/management.html`. After restoring access, run `sudo systemctl start matrix-server-openshell-check` to retry outstanding checks without restarting the shells.
+
 #### Copy and paste in tmux
 
 `matrix shell`, `matrix shells` and `pm shell <name>` use the same clipboard shortcuts as project shells. Save any private files you need before the first rebuild that adds `tar` to named shells.
@@ -817,16 +823,56 @@ pm shell
 
 The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. Use `pmc build debug` to build or `pmc run debug` to build, install and start the app. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
 
-**Build and publish in one command** from the project branch. On the host you can add the usual `--memory <size>` option.
+**Android builds and releases**
+
+Run these commands in the app's branch folder. Missing information stops the command and names the settings to supply. Add `--ask` to answer questions in a terminal. Use `pmc build test` or `pmc build release` when you only need a local file.
 
 ```sh
-pmc apk build-publish test
-pmc build-publish release
+pmc run
+pmc test
+pmc publish --status
+pmc publish github myrepo
+pmc publish fdroid --version 2.3.0
+pmc publish playstore
+pmc publish all
+pmc republish github fdroid myrepo --version 2.3.0
 ```
 
-`test` uses the next available Android test number. It sends APKs to the matching test repository and runs the project's `publish-<kind>-test*` scripts. It skips GitHub. `release` uses the current version and runs the project's publishers except test and debug scripts. For built-in kinds with a GitHub remote it publishes to GitHub first, then to your own F-Droid repository if the app is configured there. Push the commit before a GitHub release. Use `pmc publish fdroid` separately for the interactive F-Droid wizard.
+`pmc run` builds and starts the debug app. `pmc test` checks the version branch, the test repository, saved builds and earlier test numbers, then signs one ARM64 APK and uploads it to the test repository. The roadmap publisher labels links `test-4`, for example, and removes links for withdrawn builds. Set `PMC_ANSWER_COMING=2.3.0` if the upcoming version is unclear.
 
-The command runs without questions. Supply any missing choices with build options or `PMC_ANSWER_*` settings. Project build scripts must save their files through `output_dir` or `PMC_OUTPUT`. Publishers receive only this run's files in `PMC_ANSWER_FILES`, one path per line, with `PMC_ANSWER_UPLOAD=y`. A failed build, missing answer, empty output, missing destination or failed upload stops the command.
+For a release, use a branch like `v2.3.0` or `release/2.3.0`, or pass `--version 2.3.0`. Before building, pmc requires `<project>/builds/release-2.3.0.json`. Ask the coding assistant to prepare for publishing or copy `~/Projects/Common/templates/release-X.Y.Z.json` and fill in the actual changes. Keep each language to 1–500 characters and include notes for each selected store.
+
+```json
+{
+  "version": "2.3.0",
+  "fdroid": {"en-US": "You can now export bookmarks from Settings."},
+  "playstore": {"en-US": "Save a copy of your bookmarks from Settings."}
+}
+```
+
+pmc checks the selected stores, the project's version and saved build history to choose the Android version code. It also checks the shared repository index when available, even for a GitHub-only release. Older APKs built separately for each processor can have higher codes than the GitHub download. A second store can use the same code for the same version. A correction needs a higher code.
+
+Add `applicationId` or a numeric `versionCode` when pmc cannot infer them. Keep the Android signing settings in `secrets/key.properties` or supply `--key`. Public certificates identify the previous signer. The private key must be available locally.
+
+For Flutter projects, pmc prefers `<project>/tools/flutter/bin/flutter` when available. A release stops if the installed version differs from a numbered version in `.fvmrc`.
+
+| Destination | What pmc sends |
+|---|---|
+| `github` | The signed ARM64 APK and any checksum files on a new `vX.Y.Z` release. Push the source commit first. GitHub notes come from commit titles. |
+| `myrepo` | The new APK and `fdroid` notes go straight to the configured repository. Each app needs its `apps/<app>.conf` and `.yml`. |
+| `fdroid` | A GitLab merge request on `fdroid/fdroiddata` with the pinned source and `fdroid` notes. Sign in with `glab`. pmc finds or creates a GitLab fork. Set `PMC_FDROID_FORK_ID` to select one by project number. For a new listing, provide `fdroid/<applicationId>.yml` or `builds/fdroid-<applicationId>.yml` with the build recipe. The manual wizard is available with `pmc fdroid --ask`. |
+| `playstore` | A signed Android App Bundle and the `playstore` notes, submitted for review on `production` by default. Set `PMC_PLAY_TRACK` to choose another track. Give a Google Play service account permission to release updates and save its key in `secrets/playstore.json`. |
+| `all` | All four destinations share one build. Only a selection that includes Play builds a bundle. |
+
+When F-Droid compares its build with the signed GitHub APK, run `pmc publish github fdroid` together or publish the matching APK on GitHub first. For corrections to that APK, use `pmc republish github fdroid` so both stores use the same higher version code.
+
+`pmc publish --status` reads remote releases, app and test indexes, F-Droid merge requests and pipelines, and Play review states. It checks the GitHub APK for the version code and signing certificate. It reuses a local file with a matching GitHub checksum or downloads the APK to a temporary folder. Google Play can sign the APKs it distributes with a different key from the one used to upload a bundle.
+
+Supply a destination to check just that store. Set `PMC_FDROID_REPO_URL` and `PMC_FDROID_TEST_REPO_URL` to override the public repository base URLs. A failed upload stops the command. Check status before retrying because an earlier destination may already have accepted the release.
+
+`pmc republish` keeps the same version name and notes, uses a higher Android version code and skips Play. GitHub verifies the replacement files before retiring the old ones and moves the version tag to the corrected pushed commit. The release and its notes stay in place. Myrepo replaces that version's build. F-Droid updates the matching open merge request. Use a new release for Google Play.
+
+The compatibility command `pmc [<kind>] build-publish <test|release>` also runs project publishing scripts. Scripts save outputs through `output_dir` or `PMC_OUTPUT` and receive only the current build's paths in `PMC_ANSWER_FILES`.
 
 The host mounts a private socket directory read-only for this project. Its service checks the user and container of the connecting process and its parent, then asks systemd to move the parent into `pmc.slice`. It accepts no command line or process number. Build tools, their output and their children stay inside OpenShell. The host keeps its systemd and Docker sockets private.
 
