@@ -1788,6 +1788,7 @@ Run `matrix vault pull` before using a server script or a manual build. The rebu
 | --- | --- |
 | `matrix vault config list` | Find configuration notes and the names of their settings. |
 | `matrix vault config add demo` | Create `config-demo` with a hidden JSON settings object. |
+| `matrix vault config edit services feedGroups` | Open just the feed groups in Vim. |
 | `matrix vault config edit services roomIds` | Edit just the room list used by the Karakeep collector. |
 | `matrix vault config edit wifi --field networks` | Edit a different JSON field. |
 | `matrix vault config remove demo` | Move the entire note to the trash after confirmation. |
@@ -1800,7 +1801,9 @@ Run `matrix vault pull` before using a server script or a manual build. The rebu
 | `matrix vault item add service-demo key` | Create a note with a hidden field. Use `item edit service-demo key` to change it. |
 | `matrix vault item remove service-demo` | Move the item to the trash after confirmation. |
 
-For one property, use `config add demo enabled`, `config edit demo enabled` or `config remove demo enabled`. The last command removes just that property. The first two open a private temporary file with `VISUAL`, `EDITOR` or Vim. You can also pipe JSON into them, for example `printf 'true' | matrix vault config add demo enabled`. Keep secrets out of your command history. Each removal asks first unless you pass `--yes`.
+In a terminal, `matrix vault config add` and `matrix vault config edit` always open Vim, even if `VISUAL` or `EDITOR` names another editor. The private temporary file contains only the selected JSON. Use `:wq` to save and quit. You can also pipe in JSON with a command like `printf 'true' | matrix vault config add demo enabled`. Keep secrets out of your command history.
+
+For one property, use `config add demo enabled`, `config edit demo enabled` or `config remove demo enabled`. The last command removes just that property. Each removal asks first unless you pass `--yes`.
 
 The room list on mjolnir stores the local part of each Matrix room ID, including the leading `!`. The host appends the server name. **An empty list collects from every room.** Rebuild mjolnir after changing this list.
 

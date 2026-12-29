@@ -53,8 +53,8 @@ let
         section = "Settings";
         items = [
           { action = "config list [name]"; desc = "List configuration notes and setting names without values"; }
-          { action = "config add <name> [setting]"; desc = "Add a note or one setting using your editor or JSON on stdin"; }
-          { action = "config edit <name> [setting]"; desc = "Edit a note or one setting, such as services roomIds"; }
+          { action = "config add <name> [setting]"; desc = "Add a note or one setting in Vim or from piped JSON"; }
+          { action = "config edit <name> [setting]"; desc = "Edit a note or one setting in Vim or from piped JSON"; }
           { action = "config remove <name> [setting]"; desc = "Remove one setting or move a whole note to the trash"; }
         ];
       }
