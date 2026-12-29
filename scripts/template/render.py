@@ -435,6 +435,10 @@ EVERY_MACHINE_SETTINGS = r'''
   # Inside, run system-helper hosts and system-helper journalctl -b -p err.
   # Remote checks follow matrix.machine.access. Repairs are left to you.
 
+  # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
+  # copies here and to available clipboards on trusted machines that allow
+  # each other access through matrix.machine.access.
+  #
   # `matrix build mjolnir --stop` refuses to interrupt installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #

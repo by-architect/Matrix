@@ -693,7 +693,7 @@ pub static ANDROID: &[Def] = &[
         .sets("usb-debugging", "off")
         .words("adb developer debug usb")
         .risk(Risk::Ask)
-        .info("adb stops, over USB and the network: the laptop's keys for the phone's volume go through it."),
+        .info("Stops adb over USB and the network. The laptop's volume keys still work over SSH."),
     c("wireless-debugging-on", "Wireless debugging on", DEBUGGING, "", "settings put global adb_wifi_enabled 1")
         .sets("wireless-debugging", "on")
         .words("adb wifi wireless pair debug developer")
@@ -710,7 +710,7 @@ pub static ANDROID: &[Def] = &[
         .sets("adb-network", "off")
         .words("adb tcp network debug 5555")
         .risk(Risk::Ask)
-        .info("adb stops listening on port 5555: the laptop's keys for the phone's volume connect there, and stop working."),
+        .info("Stops adb on port 5555. USB debugging stays available."),
 ];
 
 /// A phone's command by its name.

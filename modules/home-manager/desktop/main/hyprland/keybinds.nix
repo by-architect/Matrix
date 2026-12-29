@@ -1,22 +1,33 @@
 # hyprland/keybinds — window, app, laptop and mouse shortcuts.
-{ lib, config, ... }:
+{ lib, config, pkgs, ... }:
 let
   inherit (config.programs.desktop) phone touchpadDevice;
   toLua = lib.generators.toLua { };
 
-  # Presses a key on the phone (logos): SSH to it, and there adb sends the
-  # key to the phone itself.
-  logosKey = code:
-    "ssh -p ${toString phone.sshPort} ${phone.user}@${phone.address} "
-    + ''"adb connect 127.0.0.1:5555 && adb -s 127.0.0.1:5555 shell input keyevent ${code}"'';
+  # Nixup's SSH user can run Android commands with su. Stream 3 is media,
+  # even while the phone is idle or a call is in progress.
+  phoneCommand = command: lib.escapeShellArgs [
+    "ssh" "-n" "-o" "BatchMode=yes" "-o" "ConnectTimeout=3"
+    "-p" (toString phone.sshPort) "--" "${phone.user}@${phone.address}"
+    "su -c '${command}'"
+  ];
+  phoneVolume = direction:
+    phoneCommand "cmd media_session volume --stream 3 --adj ${direction} --show";
+
+  playerVolume = pkgs.writeShellApplication {
+    name = "player-volume";
+    runtimeInputs = with pkgs; [ jq pipewire playerctl wireplumber ]
+      ++ lib.optional (config.programs.dank-material-shell.enable or false)
+        config.programs.dank-material-shell.package;
+    text = builtins.readFile ./player-volume.sh;
+  };
 in
 {
-  # The phone the Shift + volume keys press keys on: how to reach it over SSH. Set in the host file (from the
-  # vault).
+  # Set in the host file from the vault.
   options.programs.desktop.phone = {
     user = lib.mkOption {
       type = lib.types.str;
-      description = "The phone's login user, which the key presses log in as over SSH.";
+      description = "Phone login for Shift + Volume over SSH. This user needs access to su.";
     };
     address = lib.mkOption {
       type = lib.types.str;
@@ -123,9 +134,11 @@ in
       run("XF86AudioLowerVolume", "wpctl set-volume @DEFAULT_AUDIO_SINK@ 5%-")  -- Volume down
       run("XF86AudioMute", "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle")  -- Mute output
       run("XF86AudioMicMute", "wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle")  -- Mute microphone
-      run("SHIFT + XF86AudioRaiseVolume", ${toLua (logosKey "24")})  -- Volume up on logos (the phone)
-      run("SHIFT + XF86AudioLowerVolume", ${toLua (logosKey "25")})  -- Volume down on logos (the phone)
-      run("SHIFT + XF86AudioMute", ${toLua (logosKey "164")})  -- Mute logos (the phone)
+      run("SHIFT + XF86AudioRaiseVolume", ${toLua (phoneVolume "raise")})  -- Phone media volume up
+      run("SHIFT + XF86AudioLowerVolume", ${toLua (phoneVolume "lower")})  -- Phone media volume down
+      run("SHIFT + XF86AudioMute", ${toLua (phoneCommand "input keyevent 164")})  -- Mute the phone
+      run("CTRL + XF86AudioRaiseVolume", "${playerVolume}/bin/player-volume up")  -- Active player volume up
+      run("CTRL + XF86AudioLowerVolume", "${playerVolume}/bin/player-volume down")  -- Active player volume down
 
       -- Hardware
       run("XF86MonBrightnessUp", "brightnessctl set 5%+", { repeating = true })

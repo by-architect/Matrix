@@ -272,7 +272,7 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
     async def running(self, job):
         task = asyncio.create_task(job)
         try:
-            async with asyncio.timeout(3):
+            async with asyncio.timeout(30):
                 yield
         finally:
             task.cancel()
@@ -328,7 +328,7 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.object(social, "Nextcloud", return_value=self.cloud.client))
         with self.assertLogs("social", level="WARNING") as logs:
             async with self.running(social.main()):
-                await asyncio.to_thread(server.idling.wait, 3)
+                self.assertTrue(await asyncio.to_thread(server.idling.wait, 10))
                 server.add("INBOX", 1, headers("first"))
                 self.assertIn("mid:first@test", await self.cloud.writes.get())
                 while sum("gitlab" in base for base, _ in calls) < 2:
@@ -342,6 +342,16 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                 writer.send(b'{"site":"all"}')
                 self.assertIn("https://github.com/owner/test/issues/1", await self.cloud.writes.get())
                 self.assertEqual(len(self.cloud.items), 2)
+                self.assertTrue(await asyncio.to_thread(server.idling.wait, 10))
+                # The provider missed the notification. A project poll leaves
+                # mail alone, but a manual check must wake the idle mailbox.
+                self.assertEqual(server.commands.count("IDLE"), 2)
+                server.folders["INBOX"].append((2, headers("missed", subject="")))
+                server.commands.clear()
+                writer.send(b'{"site":"all","rescanMail":true}')
+                self.assertIn("mid:missed@test", await self.cloud.writes.get())
+                self.assertEqual(sum("SEARCH SINCE" in cmd for cmd in server.commands), 2)
+                self.assertEqual(len(self.cloud.items), 3)
         # GitLab failed twice for each kind of check. Each says so once.
         self.assertEqual(len(logs.output), 2)
         self.assertIn("GitLab", str(logs.output))
@@ -451,6 +461,27 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                             and ("FETCH" not in c or "PEEK" in c) for c in server.commands), server.commands)
         self.assertNotIn("SINCE", server.commands[-1] + server.commands[-2])
 
+    async def test_mail_catches_up_from_installation_after_upgrade(self):
+        server = self.server()
+        server.add("INBOX", -1, headers("before"))
+        server.add("INBOX", 1, b"From: Reader <reader@example.invalid>\r\nMessage-ID: <report@test>\r\n\r\n")
+        server.add("INBOX", 2, headers("bulk", Precedence="bulk"))
+        server.add("INBOX", 3, headers("copy", author=BOX))
+        # An older worker started live checks later and advanced past this message.
+        self.state.save("live_start_ms", (NOW + 10) * 1000)
+        self.state.save(f"mail/{BOX}/inbox", "7:4")
+        self.state = social.State(self.db)
+        with self.assertLogs("social", level="INFO") as logs:
+            await self.read_mail(server)
+        self.assertIn("1 incoming and 0 sent. Skipped 1 automatic and 1 from me", str(logs.output))
+        self.assertNotIn("@", str(logs.output))
+        self.assertEqual(self.cloud.open(), {"mid:report@test"})
+        self.assertEqual(self.cloud.todo().value("SUMMARY"), "Mail · reader@example.invalid · (no subject)")
+        server.commands.clear()
+        await self.read_mail(server)
+        self.assertIn("UID SEARCH UID 5:*", server.commands)
+        self.assertEqual(self.cloud.writes.qsize(), 1)
+
     async def test_mail_i_start_is_listed_once_someone_answers(self):
         server = self.server()
         server.add("Sent", 1, headers("mine"))
@@ -495,11 +526,18 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
     async def test_mail_without_idle_or_with_a_refused_login(self):
         server = self.server()
         server.idle = False
-        box = mail.Mailbox(dict(ACCOUNT, port=server.port))
-        with patch.object(mail.time, "sleep") as sleep:
-            box.wait(60)
-        sleep.assert_called_once_with(60)
-        box.close()
+        wake = asyncio.Event()
+        watching = mail.watch(self.state, dict(ACCOUNT, port=server.port), {BOX}, True, 3600, wake=wake)
+        await anext(watching)
+        server.add("INBOX", 1, headers("missed"))
+        self.state.save(f"mail/{BOX}/inbox", "7:1")
+        waiting = asyncio.create_task(anext(watching))
+        await asyncio.sleep(0)
+        wake.set()
+        await asyncio.wait_for(waiting, 10)
+        await watching.aclose()
+        self.assertEqual([item["url"] for item in self.state.pending()], ["mid:missed@test"])
+        self.assertNotIn("IDLE", server.commands)
         server.refuse = True
         with self.assertRaises(mail.MailLoginRefused) as caught:
             mail.Mailbox(dict(ACCOUNT, port=server.port))
@@ -911,6 +949,19 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             "Desk": dict(address="Me@example.invalid", host="imap.invalid", port=143, ssl=True, password="plain")})
         self.assertEqual(set(mail.selected(config["mailboxes"], ["WORK", "me"])), {BOX, "me@example.invalid"})
         self.assertEqual(set(mail.selected(select(BOX)["mailboxes"], [BOX])), {BOX})
+        # The project's dashed name is neither its address name nor its alias.
+        items["mail-desk"]["mail"] = "helpdesk@example.invalid"
+        wrong = select("help-desk")["mailboxes"]
+        self.assertFalse(any("password" in account for account in wrong.values()))
+        with self.assertLogs("social", level="WARNING") as logs:
+            self.assertEqual(mail.selected(wrong, ["help-desk"]), {})
+        self.assertIn("No mailbox matches", str(logs.output))
+        # Follow the actual alias without giving the worker a second account's
+        # password just because its address starts with the same name.
+        items["mail-spare"]["mail"] = "desk@example.invalid"
+        chosen = select("desk")["mailboxes"]
+        self.assertEqual(chosen["spare"], {"address": "desk@example.invalid"})
+        self.assertEqual(set(mail.selected(chosen, ["desk"])), {"helpdesk@example.invalid"})
         self.assertIsNone(config["buymeacoffee"])
         items["buymeacoffee.com"] = {"key": "coffee"}
         self.assertEqual(select("work")["buymeacoffee"], {"token": "coffee"})

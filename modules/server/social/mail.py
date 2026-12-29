@@ -5,6 +5,7 @@ A reply counts wherever it was written, once the mail server has it in Sent.
 """
 
 import asyncio
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from email import message_from_bytes, policy
 from email.utils import parseaddr
@@ -147,9 +148,6 @@ class Mailbox:
 
     def wait(self, seconds):
         """Until the Inbox gets a message, but no longer than this."""
-        if "IDLE" not in self.conn.capabilities:
-            time.sleep(seconds)
-            return
         self.conn.untagged_responses.clear()
         with self.conn.idle(duration=seconds) as events:
             for kind, _ in events:
@@ -173,32 +171,45 @@ def text(headers, name):
 
 
 def receive(state, account, mine, skip_automatic, validity, uid, when, headers, sent):
-    ids = message_ids(text(headers, "References"), text(headers, "In-Reply-To"), text(headers, "Message-ID"))
     sender = parseaddr(text(headers, "From"))[1].casefold()
-    if not sent and (sender in mine or skip_automatic and automatic(headers, sender)):
-        return
+    if not sent and sender in mine:
+        return "own"
+    if not sent and skip_automatic and automatic(headers, sender):
+        return "automatic"
+    ids = message_ids(text(headers, "References"), text(headers, "In-Reply-To"), text(headers, "Message-ID"))
     thread = state.conversation(ids or [f"{account['address']}/{validity}/{uid}"])
     own = message_ids(text(headers, "Message-ID"))
     title = f"Mail · {sender or 'Unknown sender'} · {text(headers, 'Subject') or '(no subject)'}"
     state.record("mail/" + thread, when * 1000, int(sent), sent, title, link(account, own[0] if own else ""))
+    return "sent" if sent else "incoming"
 
 
-async def check(run, box, state, account, mine, skip_automatic):
-    start = state.live_start_ms // 1000
+async def check(run, box, state, account, mine, skip_automatic, rescan=False):
+    prefix = f"mail/{account['address'].casefold()}/"
+    # Older cursors skipped mail between installation and the start of live
+    # checks. Replay both folders together once, then resume by UID as usual.
+    rescan = rescan or state.cursor(prefix + "since") != str(state.start)
     folders = []
     # The Inbox comes last and stays open for wait().
     for folder in filter(None, (box.sent, "INBOX")):
-        key = f"mail/{account['address'].casefold()}/{'inbox' if folder == 'INBOX' else 'sent'}"
-        folders.append((key, folder != "INBOX", *await run(box.read, folder, state.cursor(key), start)))
+        key = prefix + ("inbox" if folder == "INBOX" else "sent")
+        cursor = None if rescan else state.cursor(key)
+        folders.append((key, folder != "INBOX", *await run(box.read, folder, cursor, state.start)))
     # Record questions before their answers.
+    counts = Counter()
     for key, sent, messages, cursor in reversed(folders):
         for uid, when, headers in messages:
-            receive(state, account, mine, skip_automatic, cursor.partition(":")[0], uid, when, headers, sent)
+            kind = receive(state, account, mine, skip_automatic, cursor.partition(":")[0], uid, when, headers, sent)
+            counts[kind] += 1
         if cursor:
             state.save(key, cursor)
+    if rescan:
+        state.save(prefix + "since", state.start)
+        log.info("Mail recheck since installation found %d incoming and %d sent. Skipped %d automatic and %d from me",
+                 counts["incoming"], counts["sent"], counts["automatic"], counts["own"])
 
 
-async def watch(state, account, mine, skip_automatic, seconds, connect=Mailbox):
+async def watch(state, account, mine, skip_automatic, seconds, connect=Mailbox, *, wake=None):
     """Follow one mailbox until the connection fails."""
     loop = asyncio.get_running_loop()
     # Waiting for mail holds a thread. Don't take one from the shared pool.
@@ -207,15 +218,41 @@ async def watch(state, account, mine, skip_automatic, seconds, connect=Mailbox):
     def run(*call):
         return loop.run_in_executor(with_thread, *call)
 
+    wake = wake or asyncio.Event()
     box = None
     try:
-        box = await run(connect, account)
-        if not box.sent:
-            log.warning("A mailbox has no Sent folder. Check its tasks by hand")
         while True:
-            await check(run, box, state, account, mine, skip_automatic)
+            if box is None:
+                box = await run(connect, account)
+                if not box.sent:
+                    log.warning("A mailbox has no Sent folder. Check its tasks by hand")
+            rescan = wake.is_set()
+            await check(run, box, state, account, mine, skip_automatic, rescan)
+            if rescan:
+                wake.clear()
             yield
-            await run(box.wait, seconds)
+            if wake.is_set():
+                continue
+            if "IDLE" not in box.conn.capabilities:
+                try:
+                    await asyncio.wait_for(wake.wait(), seconds)
+                except TimeoutError:
+                    pass
+                continue
+            # A manual check must also wake an idle IMAP connection. Only the
+            # mailbox thread can issue commands, so interrupt its read first.
+            idle = run(box.wait, seconds)
+            request = asyncio.create_task(wake.wait())
+            try:
+                await asyncio.wait((idle, request), return_when=asyncio.FIRST_COMPLETED)
+                if idle.done():
+                    await idle
+                else:
+                    box.close()
+                    box = None
+            finally:
+                request.cancel()
+                idle.cancel()
     finally:
         if box:
             box.close()

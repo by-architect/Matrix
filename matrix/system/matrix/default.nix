@@ -24,6 +24,8 @@
 #      user. It shares the build worker and its log with manual commands.
 #   7. With cleanAbovePercent set, the main user runs `matrix clean` once
 #      when the system disk goes above that percentage.
+#   8. `matrix-copy` copies standard input here and on trusted peers with
+#      an available clipboard. It uses the same SSH names as matrix/home/ssh.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/matrix ];
 # Settings:    logs: each machine's named logs and logger targets, matrix.machine.logs in its host file
@@ -616,6 +618,7 @@ let
       {
         section = "Notes";
         items = [
+          { action = "matrix-copy"; desc = "Pipe input to the available clipboards on this machine and its trusted peers"; }
           { action = "matrix vpn, matrix tor"; desc = "Short for `matrix security shield vpn` and `… shield tor`"; }
           { action = "check-health"; desc = "The old name of `matrix health check-all`; still works"; }
         ];
@@ -970,6 +973,37 @@ let
     ];
   };
 
+  # Clipboard contents can be private. Only include machines that allow
+  # access in both directions, as for sending a project with `pmc build -m`.
+  copyApp = printer.mkApp {
+    name = "matrix-copy";
+    description = "Copy standard input to the available clipboards in this machine's group.";
+    usage = "command | matrix-copy  or  matrix-copy < file";
+    help = [
+      {
+        section = "Examples";
+        items = [
+          { action = "ls | matrix-copy"; desc = "Copy the directory listing"; }
+          { action = "matrix-copy < file.md"; desc = "Copy the contents of file.md"; }
+        ];
+      }
+      {
+        section = "Notes";
+        items = [
+          { action = "Group"; desc = "This machine and trusted hosts that allow each other access through matrix.machine.access"; }
+          { action = "Clipboards"; desc = "Use Wayland, X11 or termux-clipboard-set where available"; }
+          { action = "Result"; desc = "Skip offline hosts and missing clipboards. Fail if no clipboard accepts the input."; }
+        ];
+      }
+    ];
+    runtimeInputs = with pkgs; [ bash openssh python3 systemd wl-clipboard xclip ];
+    text = ''
+      if help_wanted "$@"; then help_output "$@"; exit 0; fi
+      if (( $# != 0 )) || [[ -t 0 ]]; then help_output >&2; exit 2; fi
+      exec python3 -I ${./matrix-copy.py} ${./copy-receiver.sh} ${lib.escapeShellArgs (builtins.attrNames net.peers)}
+    '';
+  };
+
   loggerApp = printer.mkApp {
     name = "matrix-logger";
     description = "Persist selected journal identifiers to files.";
@@ -1183,7 +1217,7 @@ in
   config = lib.mkMerge [
     {
       services.matrix.package = matrixApp;
-      environment.systemPackages = [ matrixApp ];
+      environment.systemPackages = [ matrixApp copyApp ];
 
       # The main user controls the system through the configuration in ~/Matrix.
       # Keep the worker, Git, vault and log readers outside this permission.

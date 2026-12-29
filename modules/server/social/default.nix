@@ -38,7 +38,8 @@ in
       description = ''
         Mailboxes to follow, each by alias, address or the part before the @.
 
-        A name before the @ that several accounts share follows all of them.
+        An alias takes priority. A name before the @ that several accounts
+        share follows all of them when no alias matches.
       '';
     };
     skipAutomaticMail = lib.mkOption {
@@ -105,7 +106,7 @@ in
       pathConfig.PathChanged = [ cfg.accountsFile ]
         ++ lib.optional chat cfg.matrixSessionFile;
     };
-    # The same signal the project watcher sends after each round.
+    # Only a manual check also asks to replay mail headers.
     systemd.services.matrix-social-check = {
       description = "Check for messages that need an answer now";
       after = [ "${unit}.socket" ];
@@ -113,7 +114,7 @@ in
       serviceConfig = {
         Type = "oneshot";
         ExecStart = pkgs.writeShellScript "social-check" ''
-          printf '{"site":"all"}' | ${lib.getExe pkgs.socat} -u STDIN UNIX-SENDTO:${socket}
+          printf '{"site":"all","rescanMail":true}' | ${lib.getExe pkgs.socat} -u STDIN UNIX-SENDTO:${socket}
         '';
       };
     };
