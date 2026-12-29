@@ -46,6 +46,16 @@ struct Follow {
     partial: Vec<u8>,
 }
 
+/// The worker names its logs in start order and publishes a status only
+/// after the scan, any switch and the final log line. Manual runs count too.
+pub fn last_security_run(builds: &std::path::Path) -> Option<std::ffi::OsString> {
+    std::fs::read_dir(builds).ok()?
+        .flatten()
+        .map(|entry| entry.file_name())
+        .filter(|name| name.to_str().is_some_and(|s| s.starts_with("security-") && s.ends_with(".log.status")))
+        .max()
+}
+
 pub fn run(ctx: Arc<Ctx>, emit: Emit) {
     let targets: Vec<(String, String)> =
         crate::config::own_logs(&ctx.host).into_iter().filter(|(k, _)| !SKIP.contains(&k.as_str())).collect();

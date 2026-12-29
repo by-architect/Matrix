@@ -5,7 +5,7 @@
 // It also decides when to ask the machines the slow questions. Health,
 // security and the sync configuration are asked once each machine is
 // connected, then again as they age (health every 15 minutes, security
-// every 5, sync every 10), so every tab has an answer without a key press;
+// every 5 and after each security update, sync every 10);
 // `r` asks again right away. While the Machines tab shows a machine, it
 // asks that machine for every process (not only the busiest), every 10
 // seconds.
@@ -291,7 +291,7 @@ impl App {
                 }
                 let d = st.hosts[i].demand(which);
                 let due = if d.at == 0.0 { up > after } else { d.age() > every };
-                if due && !d.pending() {
+                if (due || d.refresh) && !d.pending() {
                     ask(st, hub, i, which);
                 }
             }
@@ -831,7 +831,9 @@ impl App {
 fn ask(st: &mut State, hub: &Hub, i: usize, which: &str) -> bool {
     match hub.ask(i, which) {
         Some(id) => {
-            st.hosts[i].demand_mut(which).asked = Some((id, now()));
+            let d = st.hosts[i].demand_mut(which);
+            d.asked = Some((id, now()));
+            d.refresh = false;
             true
         }
         None => false,
@@ -1160,8 +1162,39 @@ pub(crate) mod tests {
         assert!(row(&text, "no fix yet").contains("updates stuck") && text.contains("NixOS release upgrades are manual."), "{text}");
         answer["packages"] = serde_json::json!({"checked": null, "packages": []});
         assert!(show(&answer, false, 43).contains("Not checked yet"));
+        answer["packages"]["run"] = serde_json::json!({"ok": false, "why": "First scan failed."});
+        assert!(show(&answer, false, 43).contains("First scan failed."));
+        answer["packages"] = serde_json::json!({"checked": 800, "current": true, "packages": []});
+        let text = show(&answer, false, 43);
+        assert!(text.contains("no known problem") && !text.contains("openssl"), "{text}");
+        answer["packages"]["current"] = serde_json::json!(false);
+        assert!(show(&answer, false, 43).contains("before the last switch"));
         answer.as_object_mut().unwrap().remove("packages");
-        assert!(show(&answer, false, 43).contains("nebuchadnezzar cannot say yet: rebuild it."));
+        assert!(show(&answer, false, 43).contains("did not send a package report"));
+        answer["errors"]["packages"] = serde_json::json!("Package command failed (exit 126)");
+        let text = show(&answer, false, 43);
+        assert!(row(&text, "no fix yet").contains("report unavailable") && text.contains("exit 126") && !text.contains("rebuild it"), "{text}");
+    }
+
+    #[test]
+    fn a_finished_security_check_refreshes_only_that_host_even_during_a_request() {
+        let mut st = filled();
+        let mut app = App::new(Tab::Security, st.hosts.len());
+        let (hub, rx) = Hub::start(&st.fleet, Mode::Demo);
+        // The demo accepts commands by the time it has sent its backlog.
+        while !matches!(rx.recv_timeout(Duration::from_secs(5)).unwrap(), Event::Msg(0, Msg::BacklogDone(_))) {}
+        for host in &mut st.hosts {
+            host.shield.at = now();
+        }
+        st.hosts[0].shield.asked = Some((7, now()));
+        let msg = parse(&to_line(&Msg::SecurityUpdated)).unwrap();
+        st.apply(Event::Msg(0, msg));
+        app.tick(&mut st, &hub);
+        assert_eq!(st.hosts[0].shield.asked.unwrap().0, 7);
+        st.apply(Event::Msg(0, Msg::Reply(Reply { id: 7, cmd: "shield".into(), ok: true, ..Default::default() })));
+        app.tick(&mut st, &hub);
+        assert!(st.hosts[0].shield.pending() && !st.hosts[0].shield.refresh);
+        assert!(!st.hosts[1].shield.pending());
     }
 
     #[test]

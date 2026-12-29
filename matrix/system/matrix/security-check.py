@@ -159,11 +159,22 @@ def remember(system, findings, details):
 
 
 def hold(system, fixes):
-    """Mark the problems a refused update would have fixed. The others have no fix."""
+    """Separate known fixes from reports still waiting for one on this system."""
     systems = open_problems()
-    for problem in systems.get(system, dict(problems=[]))["problems"]:
-        problem["held"] = (problem["name"], problem["cve"]) in fixes
-    keep(systems)
+    changed = False
+    for problem in systems.get(system, {}).get("problems", []):
+        held = (problem["name"], problem["cve"]) in fixes
+        if problem["held"] != held:
+            problem["held"] = held
+            changed = True
+    if changed:
+        keep(systems)
+
+
+def latest(work):
+    """The running revisions are the newest. No earlier trial's fixes apply."""
+    before = json.loads((work / "findings.json").read_text())
+    hold(before["system"], set())
 
 
 def plain(text):
@@ -270,7 +281,9 @@ def verify(work):
         fixed.append(f"{name} {version} -> {', '.join(sorted(replacements))}  {ident}")
         fixed_names.add(name)
         fixes.add((name, ident))
-    hold(before["system"], fixes if remaining - previous else set())
+    # Until the switch succeeds the old system is still the one queried.
+    # A failed push or switch must not turn known fixes into missing ones.
+    hold(before["system"], fixes)
     if not fixed:
         print("No matching security fixes in the candidate. Leaving the system unchanged.")
         return
@@ -288,6 +301,6 @@ def verify(work):
 
 if __name__ == "__main__":
     try:
-        {"scan": scan, "verify": verify}[sys.argv[1]](Path(sys.argv[2]))
+        {"scan": scan, "latest": latest, "verify": verify}[sys.argv[1]](Path(sys.argv[2]))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         sys.exit(f"Security check failed. No update approved. {exc}")

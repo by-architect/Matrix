@@ -190,6 +190,10 @@ in
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
+  # Each security check refreshes the list of packages waiting for fixes.
+  # See No fix yet in `matrix monitor --tab security`.
+  # services.matrix.securityUpdates.enable = true;
+
   # The main user: its name and password from the vault (the item
   # host-<name>), its full name from its vault note host-<name>. A plain password
   # lands in /nix/store as it is, where every program on the machine can
