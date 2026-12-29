@@ -259,6 +259,10 @@ For a Node.js issue on December 17, 2026, [the CVE record](https://cveawg.mitre.
 <details>
 <summary><h3>metabase</h3></summary>
 
+On mjolnir, check Metabase with `curl -fsS http://127.0.0.1:8004/api/health`. A healthy server returns `{"status":"ok"}`.
+
+If Docker reports that the endpoint already exists, check `journalctl -u docker-matrix-server-metabase -n 40`. At startup the [network check](modules/server/docker-network-pre-start.nix) clears a leftover `matrix-server-metabase` entry on `bridge` only when no running or stopped container owns its name or ID. If the service hit its start limit, run `sudo systemctl reset-failed docker-matrix-server-metabase` and `sudo systemctl start docker-matrix-server-metabase`.
+
 </details>
 
 <details>
@@ -884,6 +888,10 @@ The bridge checks storage on each trusted computer and phone at startup and ever
 Healthy disks stay quiet. If usage stays high, the room repeats the alert every six hours by default. Freeing space resets the alert for the next increase. A device going offline does not reset its alerts or delay checks on other devices. The room uses its own limits, so desktop warnings stay unchanged.
 
 Network scans, newly discovered devices, SSH link updates and routine successful SSH logins stay out of the room. The records remain available through `matrix log network-device`, `matrix log all` and `matrix log login`. Run `matrix-bridge-test` on `mjolnir` to preview the current rules without sending messages.
+
+#### Postmoogle startup
+
+Check `journalctl -u docker-matrix-server-synapse-postmoogle -n 40` if mail stops arriving. Before each start, the [network check](modules/server/docker-network-pre-start.nix) clears a leftover `matrix-server-synapse-postmoogle` entry on `synapse-net` only when no container owns its name or ID. Postmoogle retries every 30 seconds.
 
 #### Email replies
 
