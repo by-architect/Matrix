@@ -1,6 +1,7 @@
 """Follow the Inbox and Sent folders of the selected mailboxes over IMAP.
 
-Reads headers only and opens folders read-only, so nothing is marked as read.
+Reads the text of incoming mail and only the headers in Sent. Folders stay
+read-only, so nothing is marked as read.
 A reply counts wherever it was written, once the mail server has it in Sent.
 """
 
@@ -9,6 +10,7 @@ from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from email import message_from_bytes, policy
 from email.utils import parseaddr
+from html.parser import HTMLParser
 import imaplib
 import logging
 import re
@@ -20,6 +22,8 @@ log = logging.getLogger("social")
 
 FETCH = ("(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPLY-TO REFERENCES "
          "LIST-ID LIST-UNSUBSCRIBE PRECEDENCE AUTO-SUBMITTED)])")
+# Read enough for the text without downloading a whole large attachment.
+BODY = "(BODY.PEEK[]<0.262144>)"
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 ROBOT = re.compile(r"(^|[-+._])((no|do-?not)[-_.]?reply|mailer-daemon|postmaster|bounces?|notifications?)([-+._]|$)")
 
@@ -58,12 +62,68 @@ def automatic(headers, sender):
 
 
 def link(account, message_id):
+    """For standalone installations without a Matrix session."""
     if not message_id:
         return ""
     ident = quote(message_id.strip("<>"), safe="@")
     if account["host"].casefold() in ("imap.gmail.com", "imap.googlemail.com"):
         return "https://mail.google.com/mail/#search/rfc822msgid:" + ident
     return "mid:" + ident  # Opens the message in mail programs such as Thunderbird.
+
+
+class MailText(HTMLParser):
+    """Read HTML-only mail as text, without fetching any of its resources."""
+
+    HIDDEN = {"head", "script", "style", "template"}
+    BLOCK = {"div", "p", "li", "tr", "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "pre"}
+
+    def __init__(self):
+        super().__init__()
+        self.parts = []
+        self.hidden = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in self.HIDDEN:
+            self.hidden += 1
+        if tag == "br" or tag in self.BLOCK:
+            self.parts.append("\n")
+
+    def handle_endtag(self, tag):
+        if tag in self.HIDDEN and self.hidden:
+            self.hidden -= 1
+        if tag in self.BLOCK:
+            self.parts.append("\n")
+        if tag in ("td", "th"):
+            self.parts.append(" ")
+
+    def handle_data(self, data):
+        if not self.hidden:
+            self.parts.append(re.sub(r"\s+", " ", data))
+
+
+def body_text(raw):
+    try:
+        message = message_from_bytes(raw, policy=policy.default)
+        for subtype in ("plain", "html"):
+            part = message.get_body(preferencelist=(subtype,))
+            if part is None:
+                continue
+            data = part.get_payload(decode=True)
+            try:
+                body = data.decode(part.get_content_charset() or "utf-8", "replace")
+            except LookupError:
+                body = data.decode("utf-8", "replace")
+            if not body.strip():
+                continue
+            if subtype == "plain":
+                return body.replace("\r\n", "\n").replace("\r", "\n").strip()
+            parser = MailText()
+            parser.feed(body)
+            parser.close()
+            return "\n".join(line.strip() for line in "".join(parser.parts).splitlines() if line.strip())
+    except Exception:  # A broken MIME part must not block the rest of the Inbox.
+        log.warning("Could not read a mail body")
+    return ""
 
 
 class Mailbox:
@@ -146,6 +206,13 @@ class Mailbox:
                                   message_from_bytes(part[1], policy=policy.default)))
         return found, f"{validity}:{uids[-1]}" if uids else cursor
 
+    def body(self, uid):
+        """The Inbox is still selected. A message may since have been moved."""
+        for part in self.ask(self.conn.uid("FETCH", str(uid), BODY)):
+            if isinstance(part, tuple):
+                return body_text(part[1])
+        return ""
+
     def wait(self, seconds):
         """Until the Inbox gets a message, but no longer than this."""
         self.conn.untagged_responses.clear()
@@ -170,25 +237,31 @@ def text(headers, name):
         return ""
 
 
-def receive(state, account, mine, skip_automatic, validity, uid, when, headers, sent):
+async def receive(state, account, mine, skip_automatic, validity, uid, when, headers, sent, read_body, matrix):
     sender = parseaddr(text(headers, "From"))[1].casefold()
     if not sent and sender in mine:
         return "own"
     if not sent and skip_automatic and automatic(headers, sender):
         return "automatic"
     ids = message_ids(text(headers, "References"), text(headers, "In-Reply-To"), text(headers, "Message-ID"))
-    thread = state.conversation(ids or [f"{account['address']}/{validity}/{uid}"])
-    own = message_ids(text(headers, "Message-ID"))
-    title = f"Mail · {sender or 'Unknown sender'} · {text(headers, 'Subject') or '(no subject)'}"
-    state.record("mail/" + thread, when * 1000, int(sent), sent, title, link(account, own[0] if own else ""))
+    address = account["address"]
+    key = "mail/" + state.conversation(ids or [f"{address}/{validity}/{uid}"])
+    stamp = when * 1000
+    if sent:
+        state.record(key, stamp, 1, True, None, None)
+    elif state.needs_mail(key, stamp):
+        own = message_ids(text(headers, "Message-ID"))
+        ident = own[0] if own else ""
+        title = f"{sender or 'Unknown sender'} · {text(headers, 'Subject') or '(no subject)'}"
+        state.record(key, stamp, 0, False, title, "" if matrix else link(account, ident),
+                     message=(address, ident), description=await read_body(uid))
     return "sent" if sent else "incoming"
 
 
-async def check(run, box, state, account, mine, skip_automatic, rescan=False):
+async def check(run, box, state, account, mine, skip_automatic, rescan=False, matrix=False):
     prefix = f"mail/{account['address'].casefold()}/"
-    # Older cursors skipped mail between installation and the start of live
-    # checks. Replay both folders together once, then resume by UID as usual.
-    rescan = rescan or state.cursor(prefix + "since") != str(state.start)
+    # Replay both folders once to fill in tasks made by the header-only reader.
+    rescan = rescan or state.cursor(prefix + "details-since") != str(state.start)
     folders = []
     # The Inbox comes last and stays open for wait().
     for folder in filter(None, (box.sent, "INBOX")):
@@ -196,20 +269,24 @@ async def check(run, box, state, account, mine, skip_automatic, rescan=False):
         cursor = None if rescan else state.cursor(key)
         folders.append((key, folder != "INBOX", *await run(box.read, folder, cursor, state.start)))
     # Record questions before their answers.
+    def read_body(uid):
+        return run(box.body, uid)
+
     counts = Counter()
     for key, sent, messages, cursor in reversed(folders):
         for uid, when, headers in messages:
-            kind = receive(state, account, mine, skip_automatic, cursor.partition(":")[0], uid, when, headers, sent)
+            kind = await receive(state, account, mine, skip_automatic, cursor.partition(":")[0],
+                                 uid, when, headers, sent, read_body, matrix)
             counts[kind] += 1
         if cursor:
             state.save(key, cursor)
     if rescan:
-        state.save(prefix + "since", state.start)
+        state.save(prefix + "details-since", state.start)
         log.info("Mail recheck since installation found %d incoming and %d sent. Skipped %d automatic and %d from me",
                  counts["incoming"], counts["sent"], counts["automatic"], counts["own"])
 
 
-async def watch(state, account, mine, skip_automatic, seconds, connect=Mailbox, *, wake=None):
+async def watch(state, account, mine, skip_automatic, seconds, connect=Mailbox, *, wake=None, matrix=False):
     """Follow one mailbox until the connection fails."""
     loop = asyncio.get_running_loop()
     # Waiting for mail holds a thread. Don't take one from the shared pool.
@@ -227,7 +304,7 @@ async def watch(state, account, mine, skip_automatic, seconds, connect=Mailbox, 
                 if not box.sent:
                     log.warning("A mailbox has no Sent folder. Check its tasks by hand")
             rescan = wake.is_set()
-            await check(run, box, state, account, mine, skip_automatic, rescan)
+            await check(run, box, state, account, mine, skip_automatic, rescan, matrix)
             if rescan:
                 wake.clear()
             yield

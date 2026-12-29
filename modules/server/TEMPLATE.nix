@@ -9,6 +9,9 @@
 #        services.<app>.port = 8020;
 #
 # Example for a host with T3 Code project shells:
+#   services.t3code.projectHosts = [ "workstation" ];
+# Include the local host name. The project image loads after activation
+# and on first use. Check it with journalctl -b -u matrix-project-shell-image.
 #   services.t3code.skillPool = ../../matrix/skills;
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude can edit. Stop and
@@ -25,7 +28,8 @@
 # run them through one private worker. Keep the model key on the host.
 #   imports = [ ../../matrix/system/assistant-shell ];
 #   services.agent.phoneAddress = net.hosts.logos.ip;
-#   services.agent.model = "claude-sonnet-5-6";
+#   services.agent.model = "gpt-6.3-astra(high)";
+#   services.agentTools.vision.model = config.services.agent.model;
 #   services.agent.promptSkill = ../../matrix/shell-skills/personal-assistant;
 # For a shell that needs just one direct connection, set its tcp entry
 # alongside its other settings and leave network off.
@@ -33,6 +37,8 @@
 #
 # Both `matrix shell notes codex` and `pm shell codex` paste images with
 # Ctrl+V in tmux. Use Alt+V after starting Codex inside the shell.
+# Both use the desktop Codex shortcuts. Press Ctrl+G to open the draft
+# in Neovim, then Vj"+y to copy two lines to the desktop clipboard.
 # For remote tmux, map the desktop's SSH name to its incoming address.
 # The server needs SSH access back to the desktop user running Wayland.
 #   services.openshell.sshClipboardClients.laptop = "192.0.2.10";
@@ -44,6 +50,20 @@
 # attach the same folder on this machine. Both shells and their agents edit
 # /sandbox/skills/matrix/SKILL.md and keep changes across rebuilds.
 #   skills = [ ../../matrix/skills/matrix ];
+# To keep an attached skill read-only, set readOnlySkills = true on that
+# shell. Matrix does this for system-helper on every NixOS host.
+# The shell also mounts this host's ~/Matrix read-only at /sandbox/Matrix.
+#   matrix shell system-helper
+#   ls /sandbox/Matrix/hosts
+#   system-helper --host mjolnir journalctl -b -p err
+#   matrix update mjolnir --log
+# Only the host helper service joins the group for read-only storage checks.
+# Use the same commands on peers allowed by matrix.machine.access.
+#   system-helper du /var/lib
+#   system-helper --host mjolnir docker system df -v
+#   system-helper --host mjolnir du server-data
+# On a machine without a model relay, set services.openshell.proxyKey = null
+# and services.openshell.address = "127.0.0.1" for a local gateway.
 # Import ../../modules/server/planner to run the separate planner shell.
 #   services.planner.projectsFolder = "Projects";
 #   services.planner.linkRooms = config.services.synapse.karakeepLinks.rooms;
@@ -61,6 +81,8 @@
 #   services.social.mailboxes = [ "work" ];
 #   services.social.listName = "response";
 # The Matrix import supplies the private accounts file from the vault.
+# A task like "reader@example.invalid · Meeting time" has the email text
+# in its description and one link to the exact message in its Matrix room.
 # For a standalone host, import ../../modules/server/social and set
 # services.social.accountsFile (its fields are listed in social.py).
 # Every source is checked each minute. A manual check also rereads Inbox
@@ -197,7 +219,7 @@ in
 # all in place.
 #
 # ---- modules/server/agent ----------------------------------------------
-# The agent behind the assistant room and the voice service: Claude, with the agent tools
+# The model and tools shared by the assistant room and the voice service
 # services.agent.apiKey = config.services.cliproxyapi.apiKey;  # Bearer key for endpoint: the key CLIProxyAPI's clients send
 # services.agent.endpoint = "http://127.0.0.1:${cliproxyapi port}/v1/chat/completions";  # OpenAI-style chat API the agent asks: this host's CLIProxyAPI
 # services.agent.historyTurns = 12;                       # Exchanges a conversation remembers
@@ -473,13 +495,13 @@ in
 # services.openshell.address = …;                         # This machine's Tailscale address, which the gateway's certificate names
 # services.openshell.allowDriverConfig = false;           # Let a sandbox mount a Docker volume (sandbox create --driver-config-json)
 # services.openshell.claudePackage = pkgs-unstable.claude-code;  # Claude Code in the sandbox image
-# services.openshell.codexModel = <the newest model codexPackage knows>;  # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
-# services.openshell.codexPackage = <OpenAI's Codex build (modules/home-manager/apps/codex/package.nix)>;  # Codex in the sandbox image
+# services.openshell.codexModel = "gpt-6.3-astra";        # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
+# services.openshell.codexPackage = pkgs-unstable.codex;  # Codex in the sandbox image
 # services.openshell.dataPath = "/var/lib/openshell";     # Folder where the gateway keeps its state, readable by root only.…
 # services.openshell.dnsName = …;                         # This machine's MagicDNS name, which the gateway's certificate names
 # services.openshell.port = 8016;                         # Port the gateway answers on; openshell connects here
 # services.openshell.sandboxPackages = [ … ];             # Programs in the sandbox image besides Claude Code and Codex
-# services.openshell.selfCheck = true;                    # Ask Claude Code and Codex a sum, each from a throwaway sandbox, after each…
+# services.openshell.selfCheck = true;                    # Check Claude Code and Codex in the background after gateway setup
 # services.openshell.shells = [ ];                        # Independent sandboxes to start on this machine at boot
 #   each entry has:
 #     agentInstructions = "";                             # Additional instructions for Codex and Claude in this shell's managed homes
@@ -493,6 +515,7 @@ in
 #       paths.source = …;                                 # Existing host path, absolute or starting with ~/ for the OpenShell user
 #       paths.target = …;                                 # Location of this share below /sandbox
 #     providers = [ ];                                    # Additional OpenShell providers to attach by name
+#     readOnlySkills = false;                             # Mount skills from the Nix store with read-only access
 #     skills = [ ];                                       # Skill directories to share for editing with other shells on this machine
 # services.openshell.sshClipboardClients = { };           # Wayland desktops for pasting images over SSH in Matrix and project shells
 # services.openshell.user = …;                            # The main user, who gets the gateway's client certificate

@@ -76,6 +76,8 @@ pub struct OnDemand {
     pub secs: f64,
     pub err: String,
     pub asked: Option<(u64, f64)>,
+    /// The data changed since the last request, possibly while it was running.
+    pub refresh: bool,
 }
 
 impl OnDemand {
@@ -662,6 +664,7 @@ impl State {
                 h.backlog_done = true;
                 h.kinds = b.kinds;
             }
+            Msg::SecurityUpdated => self.hosts[i].shield.refresh = true,
             Msg::Reply(r) => self.on_reply(i, r),
             Msg::Note(n) => self.feed(i, "·", n.text, Role::Info),
             // A phone's raw output is turned into the messages above by its

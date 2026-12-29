@@ -253,7 +253,11 @@ vim_mode_default = true
 alternate_screen = "always"
 notifications = false
 [tui.keymap.global]
-copy = ["ctrl-shift-c"]
+copy = ["ctrl-shift-c", "alt-y"]
+[tui.keymap.chat]
+edit_queued_message = ["alt-enter", "alt-up"]
+[tui.keymap.vim_normal]
+redo = ["ctrl-r"]
 """)
                 self.matrix("notes", *command)
                 self.assertEqual(merge.call_args.args[0], [
@@ -262,7 +266,9 @@ copy = ["ctrl-shift-c"]
                 self.assertEqual(json.loads(merge.call_args.kwargs["input"]), {
                     "model": model, "model_reasoning_effort": "high",
                     "tui": {"vim_mode_default": True, "alternate_screen": "always", "notifications": False,
-                            "keymap": {"global": {"copy": ["ctrl-shift-c", "alt-y"]}}},
+                            "keymap": {"global": {"copy": ["ctrl-shift-c", "alt-y"]},
+                                       "chat": {"edit_queued_message": ["alt-enter", "alt-up"]},
+                                       "vim_normal": {"redo": ["ctrl-r"]}}},
                 })
                 argv = execute.call_args.args[1]
                 self.assertEqual(argv[argv.index("--") + 1:], list(command) or ["/bin/bash", "-i"])

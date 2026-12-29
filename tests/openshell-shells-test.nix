@@ -1,13 +1,30 @@
 # Evaluate the actual NixOS modules without a host vault, Docker or a running gateway.
-{ nixpkgs ? <nixpkgs> }:
+{ nixpkgs ? <nixpkgs>, nixpkgs-unstable ? null }:
 let
   pkgs = import nixpkgs { };
+  # Offline shells may only have the stable input. Supply both pins to
+  # check the version and package used by the actual hosts.
+  unstable = if nixpkgs-unstable == null then pkgs else import nixpkgs-unstable { };
+  # Both launch paths must use the stock package so Nix can fetch it from the cache.
+  codex = unstable.codex;
+  shared = builtins.fromTOML (builtins.readFile ../modules/home-manager/apps/codex/claude-defaults.toml);
   inherit (pkgs) lib;
+  desktop = import ../modules/home-manager/apps/codex {
+    inherit lib;
+    pkgs = pkgs // { writeShellScriptBin = _: text: text; };
+    pkgs-unstable = unstable;
+    config = {
+      home.homeDirectory = "/home/owner";
+      programs.codex.cliproxyapi.apiKey = "";
+      lib.dag.entryAfter = _: script: script;
+    };
+  };
+  launcher = lib.splitString "\n" (builtins.head desktop.config.home.packages);
   desktops = { laptop = "192.0.2.10"; };
   baseEnv = { HOME = "/sandbox"; SHELL = "/bin/bash"; XDG_CONFIG_HOME = "/sandbox/.config"; };
   base = import (nixpkgs + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
-    specialArgs.pkgs-unstable = pkgs;
+    specialArgs.pkgs-unstable = unstable;
     modules = [
       ../modules/server/openshell
       {
@@ -21,11 +38,16 @@ let
           writeShellApplication = args:
             assert args.name != "matrix-shell" ||
               lib.all (pkg: lib.elem pkg args.runtimeInputs) [ final.wl-clipboard final.tmux ];
+            assert !(lib.elem args.name [ "matrix-project-packages" "matrix-t3code-setup" ])
+              || lib.hasInfix "/bin/matrix-load-image " args.text;
             prev.writeShellApplication args;
           writeText = name: text:
             let spec = builtins.fromJSON (builtins.unsafeDiscardStringContext text);
             in
             assert name != "matrix-shells.json" || !(spec ? notes) || spec.notes.sshClipboardClients == desktops;
+            assert name != "project-shell.json" ||
+              (lib.hasSuffix "-prepare-project-image" spec.prepareImage
+                && lib.hasSuffix "/bin/matrix-project-packages" spec.packageBuilder);
             assert name != "openshell-notes.json" || !(spec ? sshClipboardClients);
             assert name != "openshell-both.json" || spec.paths == [ {
               source = "${files.skillState "/home/owner" ../matrix/skills}/matrix";
@@ -75,7 +97,8 @@ let
                 && lib.hasInfix "sandbox/.codex/AGENTS.md" args.extraCommands
                 && !(lib.hasInfix "sandbox/.claude/CLAUDE.md" args.extraCommands)
                 && lib.elem "CODEX_HOME=/sandbox/.codex" args.config.Env
-                && lib.elem (final.callPackage ../modules/home-manager/apps/codex/package.nix { }) args.contents
+                && lib.elem codex args.contents
+                && lib.any (v: lib.hasPrefix "VISUAL=" v && lib.hasSuffix "-codex-nvim" v) args.config.Env
                 && lib.all (name: lib.hasInfix "etc/openshell/${name}" args.extraCommands) [ "gh" "glab" ]
                 && lib.elem final.dockerTools.caCertificates args.contents
                 && !(lib.hasInfix "sandbox/.config/nvim" args.extraCommands)
@@ -99,7 +122,6 @@ let
           dnsName = "local.test";
           proxyKey = "unused";
           proxyPort = 8017;
-          selfCheck = false;
           claudePackage = pkgs.runCommand "claude-code-1" { } "mkdir $out";
           sandboxPackages = [ pkgs.curl ];
         };
@@ -110,9 +132,28 @@ let
     modules = [ { services.openshell = { inherit shells; sshClipboardClients = desktops; }; } ];
   }).config;
   legacy = (base.extendModules {
-    specialArgs.inputs = { };
-    modules = [ ../modules/server/t3code { services.t3code.sshClipboardClients = desktops; } ];
+    specialArgs.inputs.nixpkgs-unstable = toString (if nixpkgs-unstable == null then nixpkgs else nixpkgs-unstable);
+    modules = [ ../modules/server/t3code {
+      options.home-manager = lib.mkOption {
+        type = lib.types.attrs;
+        default.users.owner = {
+          services.project-manager = { projectsRoot = "/home/owner/Projects"; sandboxPackages = [ ]; };
+          programs.glab.host = "gitlab.example.invalid";
+          programs.tmux = {
+            sharedConfig = ""; terminal = "tmux-256color"; baseIndex = 1; keyMode = "vi";
+            mouse = false; aggressiveResize = false; clock24 = true; prefix = "C-b";
+            escapeTime = 10; disableConfirmationPrompt = false;
+          };
+        };
+      };
+      config.services.t3code = {
+        sshClipboardClients = desktops;
+        projectHosts = [ "local" ];
+        address = "127.0.0.1";
+      };
+    } ];
   }).config;
+  project = legacy.systemd.services.matrix-project-shell-image;
   services = config: lib.filterAttrs (name: _: lib.hasPrefix "matrix-openshell-shell-" name)
     config.systemd.services;
   errors = config: map (c: c.message) (lib.filter (c: !c.assertion) config.assertions);
@@ -135,6 +176,22 @@ let
   worker = builtins.elemAt configured.services.openshell.shells 1;
   units = services configured;
   gateway = configured.systemd.services.docker-matrix-server-openshell;
+  gatewayImages = configured.systemd.services.matrix-openshell-images;
+  setup = configured.systemd.services.matrix-server-openshell-setup;
+  modelCheck = configured.systemd.services.matrix-server-openshell-check;
+  checkUnit = "matrix-server-openshell-check.service";
+  noCheck = settings: let
+    services = (base.extendModules { modules = [ { services.openshell = settings; } ]; }).config.systemd.services;
+  in !(services ? matrix-server-openshell-check)
+    && !(lib.elem checkUnit services.matrix-server-openshell-setup.wants);
+  imageService = config: name: config.systemd.services."matrix-openshell-image-${name}";
+  waitsFor = unit: dependency: lib.elem dependency unit.after && lib.elem dependency unit.requires;
+  usesImage = config: name: let
+    unit = config.systemd.services."matrix-openshell-shell-${name}";
+    image = imageService config name;
+  in waitsFor unit "matrix-openshell-image-${name}.service"
+    && waitsFor image "matrix-server-openshell-setup.service"
+    && lib.hasInfix "/bin/matrix-load-image localhost/matrix-shell-${name}:" image.serviceConfig.ExecStart;
   # Force the real laptop entry without evaluating any of its vault settings.
   laptop = import ../hosts/nebuchadnezzar {
     inherit pkgs lib;
@@ -146,6 +203,7 @@ let
   };
   withTools = configure (laptop.services.openshell.shells ++ [
     { name = "editors"; packages = [ pkgs.vim pkgs.neovim ]; environment.EDITOR = "vim"; }
+    { name = "draft"; packages = [ pkgs.codex pkgs.neovim ]; }
     { name = "github"; packages = [ pkgs.gh ]; providers = [ "matrix-github" "example" ]; }
     { name = "both"; packages = [ pkgs.codex (pkgs.runCommand "claude-code-1" { } "mkdir $out") ];
       skills = [ ../matrix/skills/matrix ]; }
@@ -301,6 +359,31 @@ assert base.config.services.openshell.sshClipboardClients == { };
 assert gateway.startLimitBurst == 3 && gateway.startLimitIntervalSec == 300;
 assert gateway.serviceConfig.Restart == "on-failure" && gateway.serviceConfig.RestartSec == "5s";
 assert gateway.serviceConfig.TimeoutStartSec == "15min";
+assert configured.virtualisation.oci-containers.containers.matrix-server-openshell.imageFile == null;
+assert configured.virtualisation.oci-containers.containers.matrix-server-openshell.pull == "never";
+assert waitsFor gateway "matrix-openshell-images.service" && waitsFor gatewayImages "docker.service";
+assert waitsFor setup "docker-matrix-server-openshell.service";
+assert lib.elem checkUnit setup.wants && waitsFor modelCheck "matrix-server-openshell-setup.service";
+assert lib.all (unit: !(lib.elem checkUnit (unit.requires ++ unit.after)))
+  ([ setup legacy.systemd.services.matrix-server-t3code ] ++ lib.attrValues units);
+assert modelCheck.serviceConfig.Type == "exec";
+assert lib.hasSuffix "/bin/matrix-openshell-check" modelCheck.serviceConfig.ExecStart;
+assert !(modelCheck.environment ? CLIPROXYAPI_API_KEY) && !(modelCheck.environment ? ANTHROPIC_AUTH_TOKEN);
+assert noCheck { selfCheck = false; } && noCheck { proxyKey = lib.mkForce null; };
+assert lib.length (lib.splitString "/bin/matrix-load-image " gatewayImages.script) == 5;
+assert lib.all (service: service.serviceConfig.TimeoutStartSec == "30min"
+  && service.serviceConfig.Type == "oneshot" && service.serviceConfig.Restart == "no"
+  && service.serviceConfig.KillMode == "control-group")
+  [ project gatewayImages legacy.systemd.services.matrix-server-t3code
+    (imageService configured "notes") (imageService configured "worker") ];
+assert lib.elem "f /run/matrix-docker.lock 0600 owner root -" configured.systemd.tmpfiles.rules;
+assert project.wantedBy == [ ] && !project.restartIfChanged;
+assert lib.hasSuffix "-project-shell.json" (toString legacy.lib.matrixImages.projectConfig);
+assert lib.elem "multi-user.target" project.after && lib.elem "docker.service" project.after;
+assert project.requires == [ "docker.service" ] && project.serviceConfig.Type == "oneshot";
+assert project.unitConfig.JobTimeoutSec == "31min";
+assert lib.hasInfix "TimeoutStartSec=30min" legacy.systemd.units."matrix-project-shell-image.service".text;
+assert legacy.systemd.timers.matrix-project-shell-image.timerConfig.OnBootSec == "1min";
 assert checksNetwork configured "matrix-server-openshell" "bridge";
 assert checksNetwork both "matrix-server-metabase" "bridge";
 assert checksNetwork both "matrix-server-synapse-postmoogle" "synapse-net";
@@ -330,7 +413,7 @@ assert serverManager.paths == [
 assert lib.all (unit: lib.elem unit managerService.requires && lib.elem unit managerService.after)
   [ "matrix-synapse-mail.socket" "matrix-nextcloud-tasks.socket" ];
 assert !(lib.elem "matrix-planner.socket" managerService.requires);
-assert lib.hasInfix "matrix-shell-project-manager:" managerService.preStart;
+assert usesImage managed.config "project-manager";
 assert lib.length (builtins.head (mjolnir { }).services.openshell.shells).paths == 1;
 assert (mjolnir { }).systemd.services.matrix-openshell-shell-project-manager.requires == [ ];
 assert errors planning == [ ];
@@ -355,10 +438,22 @@ assert planning.systemd.sockets.matrix-planner.socketConfig.SocketMode == "0600"
 assert planning.systemd.sockets.matrix-planner.socketConfig.SocketUser == "owner";
 assert lib.hasInfix "Service=matrix-server-agent-tools.service" planning.systemd.units."matrix-planner.socket".text;
 assert lib.elem "matrix-planner.socket" plannerService.requires;
-assert lib.hasInfix "matrix-shell-planner:" plannerService.preStart;
+assert usesImage planning "planner";
 assert rejected "'bad-skill'";
 assert rejected "'skill-overlap'";
 assert (codexConfig false).sandbox_workspace_write.writable_roots == skillPaths;
+assert lib.all (project: (codexConfig project).tui == shared.tui) [ true false ];
+assert lib.hasInfix "claude-defaults.toml" desktop.config.home.activation.codexSettings;
+assert lib.elem "export VISUAL=${lib.getExe pkgs.neovim}" launcher;
+assert lib.elem ''exec ${lib.getExe codex} "$@"'' launcher;
+assert desktop.options.programs.codex.cliproxyapi.model.default == withTools.services.openshell.codexModel;
+assert shared.tui.vim_mode_default;
+assert shared.tui.keymap.chat.edit_queued_message == [ "alt-enter" "alt-up" ];
+assert lib.elem "ctrl-g" shared.tui.keymap.global.open_external_editor;
+assert shared.tui.keymap.composer.history_search_previous == [ "ctrl-r" ];
+assert shared.tui.keymap.vim_normal.undo == [ "u" ];
+assert shared.tui.keymap.vim_normal.redo == [ "ctrl-r" ];
+assert tools.draft.environment.VISUAL == "nvim";
 assert !((codexConfig false) ? model_reasoning_effort);
 assert (codexConfig true).model_reasoning_effort == "max";
 assert (codexConfig false).model_providers.cliproxyapi.model_catalog_url == "http://host.openshell.internal:8017/v1/models";
@@ -379,9 +474,11 @@ assert manager.providers == [ "matrix-github" "matrix-gitlab" "codex" ] && !mana
 assert map lib.getName manager.packages == [ "git" "gh" "glab" "codex" "matrix-shell-client" ];
 assert lib.hasInfix "matrix tasks list" manager.agentInstructions && tools.empty.agentInstructions == "";
 assert lib.elem withTools.services.openshell.codexPackage manager.packages;
-assert lib.versionAtLeast withTools.services.openshell.codexPackage.version "0.179.0";
+assert withTools.services.openshell.codexPackage == codex;
+assert nixpkgs-unstable == null || lib.versionAtLeast codex.version "0.180.0";
 assert manager.environment == baseEnv // {
   CODEX_HOME = "/sandbox/.codex";
+  VISUAL = toString (import ../modules/server/openshell/tool-config.nix { inherit pkgs lib; home = {}; }).codexEditor;
   GH_NO_UPDATE_NOTIFIER = "1";
   GITLAB_HOST = "gitlab.com";
   GIT_CONFIG_SYSTEM = "/etc/gitconfig";
@@ -419,14 +516,12 @@ assert noTasks (taskServer.extendModules { modules = [ { services.nextcloud.agen
 assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
 assert laptop.services.t3code.skillPool == ../matrix/skills && !(lib.hasInfix "skill)" hostPm);
 assert !(lib.hasInfix "/local/bin/matrix-shell" sandboxPm);
-assert lib.hasInfix "matrix-shell-editors:" toolUnits.matrix-openshell-shell-editors.preStart;
-assert lib.hasInfix "matrix-shell-custom:" toolUnits.matrix-openshell-shell-custom.preStart;
-assert lib.hasInfix "matrix-shell-shared:" toolUnits.matrix-openshell-shell-shared.preStart;
-assert lib.hasInfix "matrix-shell-project-manager:" toolUnits.matrix-openshell-shell-project-manager.preStart;
+assert lib.all (usesImage withTools) [ "editors" "custom" "shared" "project-manager" ];
 assert toolUnits.matrix-openshell-shell-project-manager.serviceConfig.Restart == "on-failure";
 assert lib.hasInfix "Reader" git && lib.hasInfix "main" git && !(lib.hasInfix "private" git);
 assert lib.all (file: lib.hasInfix "relativenumber" file && lib.hasInfix "<C-d>zz" file)
   [ files.nvimConfig files.vimConfig ];
+assert lib.all (part: lib.hasInfix part files.nvimConfig) [ "darcula-solid" "osc52" "auto-pairs.lua" ];
 assert !(lib.hasInfix "delta" git) && lib.hasInfix "delta" (files.gitConfig true);
 assert lib.hasInfix "mail_root=/sandbox/Mail" mail && lib.hasInfix "synchronize_flags=false" mail;
 assert lib.hasInfix "path=/sandbox/.local/" mail && lib.hasInfix "notmuch new --quiet" files.notmuchLauncher;
@@ -438,15 +533,14 @@ assert worker.paths == [ { source = "/home/owner/My data"; target = "/sandbox/da
 assert builtins.attrNames units == [ "matrix-openshell-shell-notes" "matrix-openshell-shell-worker" ];
 assert lib.hasPrefix "localhost/matrix-openshell-sandbox:" configured.lib.matrixImages.sandbox;
 assert builtins.length configured.lib.matrixImages.shells == 2;
-assert lib.all (unit: lib.any (ref: lib.hasInfix ref unit.preStart) configured.lib.matrixImages.shells)
-  (builtins.attrValues units);
+assert lib.all (name: lib.any (ref: lib.hasInfix ref (imageService configured name).serviceConfig.ExecStart)
+  configured.lib.matrixImages.shells) [ "notes" "worker" ];
 assert lib.all (unit: lib.elem "multi-user.target" unit.wantedBy
   && lib.elem "matrix-server-openshell-setup.service" unit.after
   && lib.elem "matrix-server-openshell-setup.service" unit.requires
   && lib.hasSuffix " start" unit.serviceConfig.ExecStart
   && lib.hasSuffix " stop" unit.serviceConfig.ExecStop) (builtins.attrValues units);
-assert lib.hasInfix "localhost/matrix-shell-notes:" units.matrix-openshell-shell-notes.preStart;
-assert lib.hasInfix "localhost/matrix-shell-worker:" units.matrix-openshell-shell-worker.preStart;
+assert lib.all (usesImage configured) [ "notes" "worker" ];
 assert units.matrix-openshell-shell-notes.unitConfig.RequiresMountsFor == [ ];
 assert units.matrix-openshell-shell-worker.unitConfig.RequiresMountsFor == [ ''"/home/owner/My data"'' ];
 assert lib.all rejected [ "unique name" "'bad-command'" "'check-claude'" "'overlap'" "'outside'" "'bad-env'" ];

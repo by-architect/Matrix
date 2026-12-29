@@ -44,7 +44,7 @@ let
   cfg = config.services.t3code;
   os = config.services.openshell;
   network = config.lib.openshellNetwork;
-  docker = "${config.virtualisation.docker.package}/bin/docker";
+  loadImage = import ../openshell/load-image.nix { inherit pkgs; docker = config.virtualisation.docker.package; };
   gateway = config.networking.hostName;   # the gateway's name in every openshell (modules/server/openshell)
   cli = pkgs.callPackage ../../system/apps/openshell/package.nix { };   # the `openshell` command
 
@@ -298,7 +298,7 @@ let
       # The owner sends the effective project environment to both create
       # and exec. A removed default must not leak back in through image ENV.
       Env = imageEnv ++ [ "PATH=/bin:/usr/bin" ]
-        ++ lib.optionals (!project) ([ "LANG=C.UTF-8" ] ++ agentEnv);
+        ++ lib.optionals (!project) ([ "LANG=C.UTF-8" "VISUAL=${tools.codexEditor}" ] ++ agentEnv);
     };
   };
   image = pkgs.dockerTools.streamLayeredImage (imageArgs false);
@@ -308,6 +308,9 @@ let
     base = imageArgs true;
   };
   projectImage = projectPackages.image;
+  prepareProjectImage = pkgs.writeShellScript "prepare-project-image" ''
+    exec ${loadImage.stream projectImage}
+  '';
   buildService = pkgs.writeShellApplication {
     name = "matrix-project-builds";
     runtimeInputs = [ pkgs.systemd ];
@@ -324,6 +327,7 @@ let
     offlinePolicy = shellPolicy { online = false; };
     offlineSharedMemoryPolicy = shellPolicy { online = false; sharedMemory = true; };
     packageBuilder = lib.getExe projectPackages.builder;
+    prepareImage = prepareProjectImage;
     buildService = lib.getExe buildService;
     defaultPackages = builtins.attrNames defaultPackages;
     requiredPackages = builtins.attrNames requiredPackages;
@@ -373,7 +377,7 @@ let
       state_dir=${lib.escapeShellArg "${os.dataPath}/cli"}
       name=${lib.escapeShellArg cfg.sandboxName}
       image_ref=${lib.escapeShellArg imageRef}
-      image_stream=${image}
+      ${loadImage.stream image}
       volume=${lib.escapeShellArg cfg.volume}
       port=${toString cfg.port}
       cpu=${lib.escapeShellArg cfg.cpu}
@@ -492,16 +496,23 @@ in
       message = "Keep services.t3code.dataPath separate from /sandbox/skills.";
     } ];
     environment.systemPackages = lib.optional projects projectShell;
+    # Only project sessions use this image. Warm it at boot outside the
+    # activation transaction. Matrix also checks it after a successful
+    # switch, and the launcher can prepare it on demand under the same lock.
+    systemd.timers.matrix-project-shell-image = lib.mkIf projects {
+      wantedBy = [ "timers.target" ];
+      timerConfig.OnBootSec = "1min";
+    };
     systemd.services.matrix-project-shell-image = lib.mkIf projects {
       description = "Load the OpenShell image for local project sessions";
-      wantedBy = [ "multi-user.target" ];
-      after = [ "docker.service" ];
+      restartIfChanged = false;
+      after = [ "docker.service" "multi-user.target" ];
       requires = [ "docker.service" ];
-      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
-      script = ''
-        ${docker} image inspect ${projectImage.imageName}:${projectImage.imageTag} >/dev/null 2>&1 ||
-          ${projectImage} | ${docker} load
-      '';
+      # Also bound the time a start job can wait for its dependencies.
+      unitConfig.JobTimeoutSec = "31min";
+      serviceConfig = loadImage.serviceConfig // {
+        ExecStart = "${prepareProjectImage}";
+      };
     };
 
     # The pairing links (`matrix vault create-key t3`, modules/system/apps/openshell) name this sandbox and port.
@@ -512,13 +523,10 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "matrix-server-openshell-setup.service" ];
       requires = [ "matrix-server-openshell-setup.service" ];
-      serviceConfig = {
-        Type = "oneshot";
+      serviceConfig = loadImage.serviceConfig // {
         RemainAfterExit = true;
         SyslogIdentifier = "matrix-t3code";
         ExecStart = lib.getExe setupScript;
-        # Loading the image and making the sandbox take a while on the first start.
-        TimeoutStartSec = "20min";
       };
     };
 

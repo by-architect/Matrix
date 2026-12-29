@@ -4,6 +4,28 @@
 let
   git = home.programs.git.settings or { };
   tmux = home.programs.tmux or { };
+  nvim = ../../home-manager/apps/nvim/config;
+  plugins = builtins.fromJSON (builtins.readFile (nvim + "/lazy-lock.json"));
+  darcula = pkgs.fetchFromGitHub {
+    owner = "briones-gabriel";
+    repo = "darcula-solid.nvim";
+    rev = plugins."darcula-solid.nvim".commit;
+    hash = "sha256-lH47rd6xIlArA9BwML3ZsQYOLCr4DKVeLMRcW9kFz1A=";
+  };
+  # Share the desktop settings directly. Load just the editing plugins
+  # available offline. The sources all expose lua/ at the root, including
+  # plugins that Nix otherwise installs through LuaRocks.
+  nvimConfig = pkgs.writeText "init.lua" ''
+    ${builtins.readFile (nvim + "/lua/config/options.lua")}
+    ${builtins.readFile (nvim + "/lua/config/portable-keymap.lua")}
+    vim.g.clipboard = "osc52"
+    vim.opt.runtimepath:prepend("${pkgs.vimPlugins.lush-nvim.src}")
+    vim.opt.runtimepath:prepend("${darcula}")
+    vim.cmd.colorscheme("darcula-solid")
+    vim.opt.runtimepath:prepend("${pkgs.vimPlugins.nvim-cmp.src}")
+    vim.opt.runtimepath:prepend("${pkgs.vimPlugins.nvim-autopairs.src}")
+    dofile("${nvim + "/lua/plugins/auto-pairs.lua"}").config()
+  '';
 in
 {
   # Nix gives the checkout a new store hash on every rebuild. Identify a
@@ -75,10 +97,11 @@ in
     // { user = builtins.intersectAttrs { name = null; email = null; } (git.user or { }); }
     // lib.optionalAttrs withDelta { core.pager = "delta"; }
   ));
-  nvimConfig = pkgs.writeText "init.lua" (lib.concatMapStringsSep "\n" builtins.readFile [
-    ../../home-manager/apps/nvim/config/lua/config/options.lua
-    ../../home-manager/apps/nvim/config/lua/config/portable-keymap.lua
-  ]);
+  inherit nvimConfig;
+  # A Codex-only image may have no editor on PATH.
+  codexEditor = pkgs.writeShellScript "codex-nvim" ''
+    exec ${lib.getExe pkgs.neovim} -u ${nvimConfig} -i NONE "$@"
+  '';
   glabConfig = ../../home-manager/apps/glab/preferences.yml;
   # The mail-fetch archive can be mounted read-only. Keep the search
   # database in the sandbox and leave message names and flags alone.

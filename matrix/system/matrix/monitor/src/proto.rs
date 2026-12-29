@@ -33,6 +33,8 @@ pub enum Msg {
     Downloads(Downloads),
     Rec(Rec),
     BacklogDone(BacklogDone),
+    /// A security-update worker finished. Read this machine's shield again.
+    SecurityUpdated,
     Reply(Reply),
     Note(Note),
     Raw(Raw),

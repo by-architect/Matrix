@@ -1,7 +1,7 @@
-"""Notice replies sent from Postmoogle's Matrix rooms.
+"""Link incoming mail to Postmoogle messages and notice replies sent from Matrix.
 
 Postmoogle sends these through SMTP, and not every mail provider saves a copy
-in Sent. This only marks conversations as answered. mail.py finds the mail.
+in Sent. Only mail.py decides which incoming messages get tasks.
 """
 
 import json
@@ -9,6 +9,8 @@ import re
 from urllib.parse import quote
 
 import aiohttp
+
+import mail
 
 FIELD = "cc.etke.postmoogle."
 
@@ -57,7 +59,19 @@ async def timeline(chat, path, data, since, filters, start_ms):
     return events
 
 
-async def watch(chat, state, config, answered):
+def incoming(state, mailboxes, room, event_id, content):
+    # rcptTo is the envelope recipient, even for forwards and renamed rooms.
+    address = (content.get(FIELD + "rcptTo") or "").casefold()
+    if address not in mailboxes or not event_id or (content.get("m.relates_to") or {}).get("rel_type") == "m.replace":
+        return
+    ids = mail.message_ids(content.get(FIELD + "messageID") or "")
+    if ids:
+        # Link to this message even if it belongs to a thread.
+        url = "https://matrix.to/#/" + quote(room, safe="!:") + "/" + quote(event_id, safe="$:")
+        state.mail_link(address, ids[0], url)
+
+
+async def watch(chat, state, config, mailboxes):
     if (await chat.get("/account/whoami"))["user_id"] != config["me"]:
         raise ValueError("Unexpected Matrix session")
     messages = {"types": ["m.room.message"], "senders": [config["bot"]]}
@@ -68,7 +82,10 @@ async def watch(chat, state, config, answered):
     }}
     # Synapse answers immediately on a matching event.
     params = {"filter": json.dumps(filters), "set_presence": "offline", "timeout": "30000"}
-    since = state.cursor("matrix")
+    # The old reply-only cursor skipped incoming events. Catch up once, back
+    # to the same installation date the Inbox reader uses.
+    since = state.cursor("matrix/mail")
+    start_ms = state.start * 1000
     while True:
         if since:
             params["since"] = since
@@ -78,15 +95,18 @@ async def watch(chat, state, config, answered):
             batch = changes.get("timeline", {})
             if not since and not batch.get("events"):
                 continue
-            for event in await timeline(chat, path, batch, since, messages, state.live_start_ms):
+            for event in await timeline(chat, path, batch, since, messages, start_ms):
+                if (event.get("sender") != config["bot"] or event.get("type") != "m.room.message"
+                        or event["origin_server_ts"] < start_ms):
+                    continue
                 content = event.get("content") or {}
-                if (event.get("sender") == config["bot"] and event.get("type") == "m.room.message"
-                        and content.get("msgtype") == "m.notice"
-                        and event["origin_server_ts"] >= state.live_start_ms
-                        and await my_reply(chat, path, config["me"], content)):
-                    answered(event["origin_server_ts"], *(content.get(FIELD + name) or "" for name in
-                                                          ("references", "inReplyTo", "messageID")))
+                if content.get("msgtype") == "m.text":
+                    incoming(state, mailboxes, room, event.get("event_id"), content)
+                elif (content.get("msgtype") == "m.notice" and event["origin_server_ts"] >= state.live_start_ms
+                      and await my_reply(chat, path, config["me"], content)):
+                    state.answered(event["origin_server_ts"], *(content.get(FIELD + name) or "" for name in
+                                                                ("references", "inReplyTo", "messageID")))
         if data["next_batch"] != since:
             since = data["next_batch"]
-            state.save("matrix", since)
+            state.save("matrix/mail", since)
         yield

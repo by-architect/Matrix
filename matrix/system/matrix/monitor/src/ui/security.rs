@@ -129,20 +129,29 @@ fn cell(row: &str, g: &Value, h: &crate::state::HostState, shield: &Value, relea
             if android {
                 return (Role::Muted, "not checked on a phone".into());
             }
-            let Some(checked) = shield.get("packages").map(|p| !p.get("checked").is_none_or(Value::is_null)) else { return (Role::Muted, "rebuild it to see".into()) };
-            let (open, _) = open_packages(shield);
+            let Some(info) = shield.get("packages") else {
+                return (Role::Warn, "report unavailable".into());
+            };
+            let checked = info.get("checked").and_then(Value::as_f64).is_some();
+            let (open, held) = open_packages(shield);
             let worst = open.iter().map(|p| score_of(p)).fold(0.0, f64::max);
             let mut text = match open.len() {
                 _ if !checked => "not checked yet".to_string(),
+                0 if !held.is_empty() => format!("{} held back", held.len()),
                 0 => "nothing".to_string(),
+                1 if worst == 0.0 => "1 package, no score".to_string(),
                 1 => format!("1 package, severity {worst:.1}"),
+                n if worst == 0.0 => format!("{n} packages, no score"),
                 n => format!("{n} packages, worst {worst:.1}"),
             };
             if stuck(shield).is_some() {
                 text += ", updates stuck";
                 return (Role::Fail, text);
             }
-            return (if !checked { Role::Muted } else if open.is_empty() { Role::Ok } else if worst >= 9.0 { Role::Fail } else { Role::Warn }, text);
+            if checked && info.get("current") == Some(&Value::Bool(false)) {
+                return (Role::Warn, format!("previous system, {text}"));
+            }
+            return (if !checked { Role::Muted } else if open.is_empty() && held.is_empty() { Role::Ok } else if worst >= 9.0 { Role::Fail } else { Role::Warn }, text);
         }
         "failed services" => {
             // The live list knows at once when one is fixed.
@@ -572,14 +581,17 @@ fn unfixed(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
         empty(f, inner, "A phone's packages are not checked. Its security patch is in the table above.");
         return;
     }
-    if checked.is_none() {
-        empty(f, inner, &if h.shield.data.is_none() {
-            format!("Waiting for {}…", h.dev.name)
-        } else if info.is_none() {
-            format!("{} cannot say yet: rebuild it.", h.dev.name)
+    if info.is_none() {
+        let error = shield.get("errors").and_then(|e| e.get("packages")).and_then(Value::as_str).unwrap_or(&h.shield.err);
+        if !error.is_empty() {
+            lines.push(Line::from(sb("Package report unavailable", th.warn)));
+            lines.extend(folded(error, w).into_iter().map(|l| Line::from(s(l, th.warn))));
+            scrolled(f, inner, app, 3, lines);
+        } else if h.shield.data.is_none() {
+            empty(f, inner, &format!("Waiting for {}…", h.dev.name));
         } else {
-            "Not checked yet. The security update looks every hour.".to_string()
-        });
+            empty(f, inner, "This machine did not send a package report.");
+        }
         return;
     }
     if let Some(why) = stuck(shield) {
@@ -587,39 +599,50 @@ fn unfixed(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
         lines.extend(folded(&why, w.saturating_sub(2)).into_iter().map(|l| Line::from(s(format!("  {l}"), th.fail))));
         lines.push(Line::from(""));
     }
-    if open.is_empty() {
+    let Some(checked) = checked else {
+        lines.push(Line::from(muted("Not checked yet.")));
+        scrolled(f, inner, app, 3, lines);
+        return;
+    };
+    let current = info.and_then(|p| p.get("current")).and_then(|c| c.as_bool()) != Some(false);
+    let age = format!("checked {}", util::ago(checked));
+    lines.push(Line::from(if current { muted(age) } else { s(format!("{age}, before the last switch"), th.warn) }));
+    if open.is_empty() && held.is_empty() {
         lines.push(Line::from(s("✓ no known problem is waiting for a fix", th.ok)));
     }
-    let mut list = |packages: &[&Value]| {
+    for (held_back, packages) in [(false, open), (true, held)] {
+        if held_back && !packages.is_empty() {
+            lines.push(Line::from(""));
+            lines.push(Line::from(muted("fix held back · not installed yet")));
+        }
+        let icon = if held_back { "◐ " } else { "● " };
         for p in packages {
             let (word, role) = severity(score_of(p));
-            let reports = p.get("problems").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+            let reports = p.get("problems").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
             let score = if score_of(p) > 0.0 { format!("{:.1}", score_of(p)) } else { "?".into() };
             let since = p.get("since").and_then(|t| t.as_f64()).map(|t| util::dur_short(util::now() - t)).unwrap_or_default();
             let name = format!("{} {}", field(p, "name"), field(p, "version"));
             let c = theme::role(role);
             if app.zoom {
-                lines.push(Line::from(vec![s("● ", c), sb(util::pad(&name, 36), th.fg), s(format!("{score:>4} {word:<9}"), c), muted(format!("known for {since}"))]));
-                for r in &reports {
+                lines.push(Line::from(vec![s(icon, c), sb(util::pad(&name, 36), th.fg), s(format!("{score:>4} {word:<9}"), c), muted(format!("known for {since}"))]));
+                for r in reports {
                     let (_, role) = severity(score_of(r));
                     let score = if score_of(r) > 0.0 { format!("{:.1}", score_of(r)) } else { "?".into() };
                     lines.push(Line::from(vec![dim(format!("    {:<18}", field(r, "cve"))), s(format!("{score:>4}  "), theme::role(role)), muted(util::trunc(&field(r, "text"), w.saturating_sub(28)))]));
                 }
             } else {
-                let n = if reports.len() == 1 { "1 report".to_string() } else { format!("{} reports", reports.len()) };
-                lines.push(Line::from(vec![s("● ", c), s(util::pad(&name, w.saturating_sub(24)), th.fg), sb(format!(" {score:>4}"), c), dim(format!("  {n:<10}")), muted(format!("{since:>4}"))]));
+                // Keep the package name visible on small screens and leave
+                // room for counts wider than the usual one or two digits.
+                let count = if w >= 33 {
+                    let n = if reports.len() == 1 { "1 report".to_string() } else { format!("{} reports", reports.len()) };
+                    format!("  {n:<10}")
+                } else { String::new() };
+                let age = if w >= 40 { format!(" {since:>4}") } else { String::new() };
+                let name_w = w.saturating_sub(7 + count.len() + age.len());
+                lines.push(Line::from(vec![s(icon, c), s(util::pad(&name, name_w), th.fg), sb(format!(" {score:>4}"), c), dim(count), muted(age)]));
             }
         }
-    };
-    list(&open);
-    if !held.is_empty() {
-        lines.push(Line::from(""));
-        lines.push(Line::from(muted("fix held back: its update brings new problems")));
-        lines.extend(held.iter().map(|p| Line::from(vec![s("◐ ", th.warn), s(format!("{} {}", field(p, "name"), field(p, "version")), th.fg)])));
     }
-    lines.push(Line::from(""));
-    let current = info.and_then(|p| p.get("current")).and_then(|c| c.as_bool()) != Some(false);
-    lines.push(Line::from(muted(format!("checked {}{}", util::ago(checked.unwrap_or(0.0)), if current { ", every hour" } else { ", before the last switch" }))));
     scrolled(f, inner, app, 3, lines);
 }
 

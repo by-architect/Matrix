@@ -388,6 +388,7 @@ EVERY_MACHINE = {
     "modules/system/rules/sudo-rules.nix",
     "matrix/system/nx-vault",
     "matrix/system/machine.nix",
+    "matrix/system/system-helper",
     "modules/home-manager/firewall.nix",
 }
 
@@ -430,16 +431,32 @@ EVERY_MACHINE_SETTINGS = r'''
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
-  # `matrix build mjolnir --stop` refuses to interrupt installation.
+  # The flake adds matrix shell system-helper to every NixOS host.
+  # Inside, run system-helper hosts and system-helper journalctl -b -p err.
+  # Remote checks follow matrix.machine.access. Repairs are left to you.
+
+  # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
+  # copies here and to available clipboards on trusted machines that allow
+  # each other access through matrix.machine.access.
+  #
+  # `matrix build mjolnir --stop` stops any build, update, security update or
+  # cleanup on mjolnir. All four commands accept --stop and protect installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
   # With matrix/system/matrix, running `matrix clean` locally permanently empties
   # your home Trash on the system disk. It also asks Docker, if running, to
   # remove unused build cache, unused untagged images and old Matrix images.
   # It keeps current system and project images and any used by a container.
-  # During a build it leaves old builds and Matrix images alone and cleans the rest.
+  # Cleanup defers during builds, updates, activation and Docker imports.
+  # The timer retries each minute while the disk is full and keeps Trash.
+  # If space is low before a build, collect only unreferenced Nix files.
+  # services.matrix.minBuildFreeGiB = 15;
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
+
+  # Each security check refreshes the list of packages waiting for fixes.
+  # See No fix yet in `matrix monitor --tab security`.
+  # services.matrix.securityUpdates.enable = true;
 
   # The main user: its name and password from the vault (the item
   # host-<name>), its full name from its vault note host-<name>. A plain password

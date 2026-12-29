@@ -6,6 +6,12 @@
 #   3. Import it in the hosts that want it, in the main user's home-manager:
 #        home-manager.users.${user}.imports = [ ../../modules/home-manager/apps/<app> ];
 #
+# For Codex, pass pkgs-unstable through Home Manager's extraSpecialArgs.
+#   imports = [ ../../modules/home-manager/apps/codex ../../modules/home-manager/apps/nvim ];
+#   programs.codex.cliproxyapi.url = "http://localhost:8017/v1";
+# Alt+Enter focuses a pending question. Press Ctrl+G to open the draft
+# in Neovim, then Vj"+y to copy two lines to the desktop clipboard.
+#
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing user app.
 #
@@ -105,7 +111,7 @@ in
 # ---- modules/home-manager/apps/codex -----------------------------------
 # OpenAI's Codex in the terminal, through <host>'s CLIProxyAPI
 # programs.codex.cliproxyapi.apiKey = "";                 # CLIProxyAPI's client key (services.cliproxyapi.apiKey on its machine);…
-# programs.codex.cliproxyapi.model = <the newest model the packaged Codex knows>;  # The model Codex starts with: one CLIProxyAPI lists (GET <url>/models)
+# programs.codex.cliproxyapi.model = "gpt-6.3-astra";     # The model Codex starts with: one CLIProxyAPI lists (GET <url>/models)
 # programs.codex.cliproxyapi.url = …;                     # CLIProxyAPI's OpenAI-style address, which Codex sends every request to.…
 #
 # ---- modules/home-manager/apps/deemix ----------------------------------

@@ -1,11 +1,10 @@
 #!/usr/bin/env python3
-"""The agent: a Claude model through CLIProxyAPI, with the agent tools.
+"""Ask the configured model through CLIProxyAPI and handle its tool calls.
 
 The assistant room and the voice service both ask it. One question goes in;
 the model either answers or calls tools from agent-tools (an MCP server:
 calendar, tasks, chats, mail, GitHub, music, the web, files), whose answers go
-back to it, until it answers in words. Claude makes real tool calls, so there
-is nothing to parse out of its text.
+back to it, until it answers in words.
 
 Each conversation (a Matrix room, a phone) is a file of its own: the last
 `historyTurns` exchanges. The newest `fullTurns` keep their tool calls and

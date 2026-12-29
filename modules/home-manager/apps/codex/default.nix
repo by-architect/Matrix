@@ -5,8 +5,7 @@
 # in its web panel, as it holds the Claude one.
 #
 # How it works:
-#   1. Installs Codex: OpenAI's own build of a newer release than nixpkgs has
-#      (./package.nix), so it knows CLIProxyAPI's newest GPT model.
+#   1. Uses the same unmodified Nixpkgs Codex as OpenShell and T3 Code.
 #   2. On every switch, puts its settings into ~/.codex/config.toml: CLIProxyAPI
 #      (cliproxyapi.url) as the model provider, cliproxyapi.model as the model,
 #      no update checks (Nix updates it). Commands run in the workspace,
@@ -21,25 +20,24 @@
 #   4. With no key it does not touch the provider and shows a warning; Codex
 #      then works as it would without this module (`codex login`).
 #   5. On each switch, from-claude.jq imports Vim mode, fullscreen, notifications
-#      and effort from ~/.claude/settings.json. The launcher reads the editor at
-#      startup. The shared shortcuts are in claude-defaults.toml.
+#      and effort from ~/.claude/settings.json. Ctrl+G opens Neovim.
+#      The shared shortcuts are in claude-defaults.toml.
 #   6. Claude and Codex share the pm issue and Commit.md workflow. A separate
 #      ~/.codex/AGENTS.md keeps its other rules, otherwise it links to
 #      ~/.claude/CLAUDE.md. Codex also reads a project's CLAUDE.md when it has no AGENTS.md.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/apps/codex ];
+# Inputs:      pkgs-unstable, passed through extraSpecialArgs.
 # Settings:    cliproxyapi.apiKey, in the host file from the vault; cliproxyapi.url, where
 #              CLIProxyAPI answers (http://<machine>:<port>/v1).
 #
 # Run it:      codex                       (a session in this folder)
 #              codex exec "<a task>"       (one task, no questions)
 #              codex -m claude-opus-5-6    (another model CLIProxyAPI lists; /model picks one and its effort)
-{ config, pkgs, lib, ... }:
+{ config, pkgs, pkgs-unstable, lib, ... }:
 
 let
   cfg = config.programs.codex.cliproxyapi;
-
-  codex = pkgs.callPackage ./package.nix { };
 
   codexHome = "${config.home.homeDirectory}/.codex";
   keyPath = "${codexHome}/cliproxyapi.key";
@@ -75,16 +73,10 @@ let
   jq = lib.getExe pkgs.jq;
   claudeHome = "${config.home.homeDirectory}/.claude";
 
-  # Ctrl+G starts the editor from Codex itself, outside shell_environment_policy.
-  # Only pass these two preferences to Codex, never Claude's keys or provider.
+  # Ctrl+G reads VISUAL first. Neovim loads the user's existing configuration.
   launcher = pkgs.writeShellScriptBin "codex" ''
-    for name in EDITOR VISUAL; do
-      if value="$(${jq} -er --arg name "$name" '.env[$name] | strings | select(length > 0)' \
-          ${lib.escapeShellArg claudeHome}/settings.json 2>/dev/null)"; then
-        export "$name=$value"
-      fi
-    done
-    exec ${lib.getExe codex} "$@"
+    export VISUAL=${lib.getExe pkgs.neovim}
+    exec ${lib.getExe pkgs-unstable.codex} "$@"
   '';
 in
 {
@@ -112,8 +104,7 @@ in
 
     model = lib.mkOption {
       type = lib.types.str;
-      default = codex.newestModel;
-      defaultText = lib.literalExpression "the newest model the packaged Codex knows";
+      default = import ./default-model.nix;
       example = "gpt-6.2-sol";
       description = ''
         The model Codex starts with: one CLIProxyAPI lists (GET <url>/models).

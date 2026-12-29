@@ -23,10 +23,4 @@ def codex_preferences(home):
                "keymap", "theme", "status_line", "animations", "show_tooltips")
     if isinstance(tui, dict) and any(k in tui for k in ui_keys):
         prefs["tui"] = {k: tui[k] for k in ui_keys if k in tui}
-        # Ghostty handles Ctrl+Shift+C itself when selecting terminal text.
-        # Keep the desktop bindings and give Codex a key tmux passes through.
-        keymap = tui.get("keymap")
-        global_keys = keymap.get("global") if isinstance(keymap, dict) else None
-        if isinstance(global_keys, dict) and global_keys.get("copy") == ["ctrl-shift-c"]:
-            global_keys["copy"].append("alt-y")
     return prefs

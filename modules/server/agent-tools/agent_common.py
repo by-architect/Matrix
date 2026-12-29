@@ -29,7 +29,7 @@ class ModelLimit(ToolError):
     """CLIProxyAPI refused a tool's model request."""
 
     def __init__(self, retry_after):
-        super().__init__("Claude usage limit reached while reading the attachment.")
+        super().__init__("Usage limit reached while reading the attachment.")
         self.retry_after = retry_after
 
 

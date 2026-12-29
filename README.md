@@ -57,7 +57,9 @@ files copy nebuchadnezzar:Documents/notes.txt logos:Download/notes-copy.txt
 
 Apply the updated configurations with `matrix build logos` and `matrix build mjolnir` once the changes are on main. Logos installs the [Dicio voice client](#dicio) and supplies the shared storage links, music player and SMS bridge. Mjolnir runs the shell and connects the existing room and voice services. The assistant stays available when nebuchadnezzar is off. Files on that computer need it online.
 
-The model in `hosts/mjolnir/default.nix` is `claude-sonnet-5-6`. Check that the local CLIProxyAPI lists that exact name. The first quota response stops the request without retry or model change. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
+The room, voice, terminal and photos share `services.agent.model` in `hosts/mjolnir/default.nix`. It is set to `gpt-6.3-astra(high)`. CLIProxyAPI lists the model as `gpt-6.3-astra` and reads `(high)` as the reasoning level. Use `codex debug models` on mjolnir to check the available models and levels.
+
+The first usage limit stops the request without retrying or changing models. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
 
 </details>
 
@@ -156,6 +158,25 @@ Set `services.synapse.karakeepLinks.nextcloudUrl` to the local Nextcloud address
 <details>
 <summary><h3>matrix</h3></summary>
 
+#### Copy to your group’s clipboards
+
+Use `matrix-copy` to send the same input to every available clipboard in your group.
+
+```sh
+ls | matrix-copy
+matrix-copy < file.md
+```
+
+The group includes this machine and peers that allow each other access through `matrix.machine.access`. The command never connects to public hosts or machines with only one-way access. Use `wl-copy` for a local copy.
+
+You can run the command on a server without a desktop. It uses the SSH names configured by `matrix/home/ssh` and waits for each peer to find a clipboard tool before sending the input. The receiving machine does not need `matrix-copy` installed.
+
+- Wayland needs `wl-copy` in a running desktop session.
+- X11 needs `xclip` or `xsel` in a running desktop session.
+- Android can receive text when `termux-clipboard-set` works over SSH.
+
+Offline hosts and missing clipboards are skipped. The command succeeds quietly if at least one clipboard accepts the input.
+
 #### Build and clean a host
 
 Run these commands from any folder. Leave off the host name to work on the current machine.
@@ -173,28 +194,29 @@ If Docker is running on the selected host, Matrix removes unused build cache and
 
 Cleanup leaves running and stopped containers, their images, other tagged images, volumes and networks alone. Docker errors appear in the cleanup log and the rest of the cleanup continues.
 
-**You can run `matrix clean` during a build, update or security update.** It skips old generations, unused Nix files and old Matrix images because the build may need them. It still cleans unused Docker build cache, untagged images and, for local runs, your home Trash. You see only the cleanup log, and the build continues. Run `matrix clean` again after the build to remove the old builds.
+**Cleanup waits for a safe time.** During a build, update, security update, NixOS activation or Docker image import, `matrix clean` reports the busy operation and exits with code 75 without deleting anything. Retry a manual cleanup when the operation ends. The automatic timer checks again on its own. Matrix holds the same host lock for Docker imports, old image removal and both prune commands.
+
+Before a build, Matrix checks for 15 GiB free on the Nix store filesystem and 2 GiB on `/tmp`. Set `services.matrix.minBuildFreeGiB` to change the store minimum. If space is low, Matrix collects unreferenced Nix files once and checks again. This step keeps generations, Docker data and Trash. If the check still fails, free space on the named filesystem and rerun the command.
 
 For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running `build`, `update` or `security-update` while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
-To end a job, add `--stop` to the command that started it:
+Add `--stop` to any of the four commands to stop whichever job is running on the selected host. For example, `matrix build --stop` stops a local update, and `matrix update mjolnir --stop` stops a build on mjolnir. This works for automatic jobs and phone builds too. Naming a phone limits the stop to that phone’s build.
 
-| Command | What it stops |
-| --- | --- |
-| `matrix build --stop` | The build running on this machine, including a phone build |
-| `matrix update mjolnir --stop` | The update running on mjolnir |
-| `matrix security-update --stop` | A manual or automatic security update |
-| `matrix clean --stop` | A manual or automatic cleanup. Files already deleted stay deleted. |
+The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. Stopping cleanup cannot restore files it already deleted.
 
-The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. If another kind of job is running, the command leaves it alone and shows how to stop it.
-
-`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, `matrix build mjolnir --stop-force` interrupts the build on mjolnir even at that stage. **This can leave the system partly configured.** Use the same action and host that started the job. Both machines need the updated command for a remote stop with `--stop-force`.
+`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, use `--stop-force` with the original action and host, for example `matrix build mjolnir --stop-force`. **This can leave the system partly configured.** Both machines need the updated command for a remote stop with `--stop-force`.
 
 On NixOS, Matrix keeps the installation in its own worker so a forced stop reaches it. An older build can leave `nixos-rebuild-switch-to-configuration.service` running after its worker exits. Matrix checks for another installation before building and again before changing the default system. If it finds one, run `systemctl list-jobs` on the target host to see what is holding it up. Retry the build once that installation ends.
 
+During activation the build log lists systemd jobs every 30 seconds. Look for a running service ahead of a waiting target. On project hosts, Matrix starts `matrix-project-shell-image.service` **after activation**. A failed import fails the Matrix command and leaves the new system active. Read `journalctl -b -u matrix-project-shell-image.service` for the import log. After fixing the error, run `sudo systemctl start matrix-project-shell-image.service` to retry just that image. A boot timer and `pm shell` also check the image before use.
+
+The shared loader checks Docker storage before loading a missing image. It budgets twice the archive size or the size of the Nix files that make up the image, plus 1 GiB. That allows room for temporary files and unpacking. It is an estimate. The loader allows 25 minutes including lock waits and one retry for a missing lease, connection reset or deadline error. Each image service has a 30-minute startup limit. A failed stream or importer stops the other process and logs the error. Disk exhaustion ends the import immediately.
+
+The gateway waits for `matrix-openshell-images.service`. A named shell such as `notes` waits for `matrix-openshell-image-notes.service`. These image jobs run separately so that restarting a gateway or retrying a provider sign-in cannot repeatedly restart a failed import. Check the image unit's journal when a dependent service fails to start.
+
 Both stop options let Git finish changing the checkout. Stopping an update restores `flake.lock` unless the change is already committed. In that case the commit stays and the next `matrix update` pushes it.
 
-After `matrix clean --stop`, automatic cleanup waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
+After you stop an automatic cleanup, it waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
 
 These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to build and switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
@@ -208,9 +230,9 @@ Logos restarts every day at **03:00 local time**, even when asleep. In [the phon
 
 #### Automatic cleanup
 
-On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs `matrix clean` on that host. A full backup drive cannot trigger cleanup. The local command **permanently empties the home Trash** and can remove old Nix versions you could otherwise roll back to.
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it requests cleanup on that host. A full backup drive cannot trigger cleanup. Automatic cleanup keeps the home Trash and can remove old Nix versions you could otherwise roll back to.
 
-After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. If a build is running, the timer cleans everything except old builds once, then runs a full cleanup after the build if the disk is still too full. If cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
+After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. A deferred or failed cleanup leaves the timer ready to retry the next minute. After a successful or failed build, it cleans only if the disk is still too full. Each boot starts with a fresh check.
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 
@@ -233,7 +255,9 @@ The three most recent checks have their own `~/.local/state/matrix/builds/securi
 3. Matrix refreshes the vault, builds the proposed system and checks it again. At least one affected package must change and lose a reported problem. A new package and vulnerability match blocks the update. A failed scan or build stops the job.
 4. Matrix commits and pushes only the tested `flake.lock` change, pulls it into `~/Matrix` and switches the local system. A failed push or a different revision on `main` stops the switch. If another host has already published the fix, Matrix can apply it without another commit. Just before the switch, the **Matrix** room gets the host and the names of the packages whose security reports cleared. The message announces the start. The build log shows whether the switch succeeded.
 
-Matrix keeps the problems it could not fix in `~/.local/state/matrix/security-open.json`, with their severity and the day each was first seen. They leave the list once a fix is installed. A fix that is out but whose update would bring a new problem shows as held back.
+Each successful scan refreshes `~/.local/state/matrix/security-open.json`, even when the package revisions are unchanged. A clean scan clears the list for that system. If a scan fails, Matrix keeps the last good report and shows the failure.
+
+Open `matrix monitor --tab security` and use **←/→** to select a machine. The **No fix yet** panel refreshes when that machine finishes a scheduled or manual security check. It shows packages still waiting for a fix in the configured Nixpkgs branches, worst first. Select the panel and press **Enter** for the individual reports and when each package was first flagged. Fixes found in an update that could not be installed appear separately as **held back**.
 
 Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart.
 
@@ -308,9 +332,58 @@ If Docker reports that the endpoint already exists, check `journalctl -u docker-
 <details>
 <summary><h3>openshell</h3></summary>
 
+#### Read-only system help
+
+Every Matrix NixOS host has a `system-helper` shell. On a host with a configured model relay, run **`matrix shell system-helper codex`** and ask about a failure. The [system-helper skill](matrix/shell-skills/system-helper/SKILL.md) tells Codex to check the evidence and give you commands to run yourself in a separate terminal on the affected host.
+
+For direct checks, open `matrix shell system-helper` and run these commands **inside** it. Replace `mjolnir` with a name from the first command.
+
+```sh
+system-helper hosts
+ls /sandbox/Matrix/hosts
+system-helper report
+system-helper systemctl --failed
+system-helper journalctl -b -p err -n 80
+system-helper --host mjolnir journalctl -b -1 -u sshd.service
+system-helper --host mjolnir systemd-analyze critical-chain
+system-helper df -h
+system-helper du /var/lib
+system-helper --host mjolnir du server-data
+system-helper --host mjolnir docker system df -v
+system-helper gdu /var/log
+matrix build --log
+matrix update mjolnir --log
+```
+
+Use the `system-helper` prefix for host tools. A bare `df` shows the sandbox. Run `system-helper --help` for the supported options and phone commands. Scans stay on one filesystem and skip symbolic links and automatic mounts. Long checks time out and long output keeps the last 256 KiB. Logs can contain private information.
+
+**Storage checks** work on the local NixOS host and its allowed NixOS peers. Prefix each command below with `system-helper` or `system-helper --host NAME`. Leave out `sudo`.
+
+| What to check | Commands |
+| --- | --- |
+| Protected directories | `du /`, `du /var/lib`, `du /var/lib/docker`, `du /var/lib/docker/containerd`, `du /root`, `du /opt` |
+| Server application data | `du server-data` uses the selected host user's `~/Storage/Data/AppData/server` |
+| Docker disk use | `docker system df`, `docker system df -v`, `docker ps -a --size` |
+| Docker images, volumes and build cache | `docker image ls -a`, `docker volume ls`, `docker builder du` |
+| Btrfs space and device errors | `btrfs filesystem usage /`, `btrfs filesystem df /`, `btrfs device stats /` |
+| Btrfs subvolumes and snapshots | `btrfs subvolume list /`, `btrfs subvolume list -s /` |
+| Nix store references and unused paths | `nix-store --gc --print-roots`, `nix-store --gc --print-dead` |
+| Installed system generations | `nix-env --list-generations -p /nix/var/nix/profiles/system` |
+| Deleted files still open | `lsof +L1` |
+
+The seven size checks accept `du PATH` or `du -xhd1 PATH` and show one level of directories. The server data folder also accepts its full path on the target host. Other allowed `du` paths and all `gdu` scans use ordinary permissions.
+
+Only the host's helper service gets the `matrix-system-helper` group. It sends each request to a separate host service for that tool, which checks the arguments again. The shell gets no administrator rights or direct access to Docker or the Nix daemon. Cleanup, deletion, counter resets and extra options are blocked. Reports can reveal private paths and container details.
+
+The host checks each request against a fixed list. It uses the current machine's outgoing `matrix.machine.access` rules and the trusted host list. Both NixOS peers need the new configuration. For reachable Android phones, the helper supports a few fixed checks over SSH. Use `matrix build PHONE --log` on the computer that built the phone.
+
+The shell mounts the local host's `~/Matrix` read-only at `/sandbox/Matrix`. The folder must exist when the shell starts. Keep secrets outside it because the shell can read files Git ignores. Open `/sandbox/Matrix/hosts/<name>/default.nix` to compare settings with the logs. The files stay local even with `--host` and may differ from the running system.
+
+The sandbox also gets a read-only skill and a private socket. SSH keys, the rest of the home folder, the general network proxy and build tools stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
+
 #### Independent sandboxes at startup
 
-Set `services.openshell.shells` in `hosts/<machine>/default.nix`. NixOS starts each entry after that machine's OpenShell gateway is ready. The list starts empty and works independently of project shells and T3. A name alone gives you **Bash**, the basic commands in GNU coreutils and `tar` for OpenShell uploads. Scripts can still use `/bin/sh`.
+Set `services.openshell.shells` in `hosts/<machine>/default.nix` to add other shells. NixOS starts each entry after that machine's OpenShell gateway is ready. The list works independently of project shells and T3. A name alone gives you **Bash**, the basic commands in GNU coreutils and `tar` for OpenShell uploads. Scripts can still use `/bin/sh`.
 
 ```nix
 services.openshell.shells = [
@@ -327,7 +400,7 @@ services.openshell.shells = [
 ];
 ```
 
-Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `assistant` and `project-manager`. Change settings in Nix and rebuild the host to apply them.
+Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `assistant`, `project-manager` and `system-helper`. Change settings in Nix and rebuild the host to apply them.
 
 | Command | Result |
 | --- | --- |
@@ -345,7 +418,8 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 | `name` | A free name of up to 19 lowercase letters or digits with single hyphens between them. |
 | `packages` | Extra Nix packages for this sandbox only. |
 | `agentInstructions` | Extra instructions appended to the shared rules for Codex and Claude in this shell. Applies only when Matrix manages the agent's home. |
-| `skills` | Folders with a `SKILL.md` file. The shell, Codex and Claude can edit each attached skill under `/sandbox/skills/<name>`. |
+| `skills` | Folders with a `SKILL.md` file. By default the shell, Codex and Claude can edit each attached skill under `/sandbox/skills/<name>`. |
+| `readOnlySkills` | Set to `true` to mount skills directly from the Nix store. Changes to the editable copies in other shells stay separate. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
@@ -363,6 +437,12 @@ Check the gateway on its host with `openshell status -g mjolnir` and `sudo journ
 
 After fixing a startup failure, run `sudo systemctl reset-failed docker-matrix-server-openshell` and `sudo systemctl start matrix-server-openshell-setup`. Check `matrix shells list` and start any missing service with `sudo systemctl start matrix-openshell-shell-notes` for the example above. If a project still reports `Error`, run `pm shell stop` in that project on the host, then reopen it with `pm shell codex`.
 
+#### If Claude Code or Codex cannot sign in
+
+OpenShell starts the configured shells and T3 once the gateway, certificates and providers are ready. With `services.openshell.selfCheck` enabled, a separate service tests Claude Code and Codex in the background. Each successful check stays valid until its image, profile or key changes. A failed check logs a warning and runs again after the next setup.
+
+Read `journalctl -u matrix-server-openshell-check -n 50` on the gateway host. If Claude reports that the organization disallows OAuth, check the account's sign-in permissions with the organization administrator. On mjolnir, review the login in CLIProxyAPI at `http://mjolnir:8017/management.html`. After restoring access, run `sudo systemctl start matrix-server-openshell-check` to retry outstanding checks without restarting the shells.
+
 #### Copy and paste in tmux
 
 `matrix shell`, `matrix shells` and `pm shell <name>` use the same clipboard shortcuts as project shells. Save any private files you need before the first rebuild that adds `tar` to named shells.
@@ -371,6 +451,7 @@ After fixing a startup failure, run `sudo systemctl reset-failed docker-matrix-s
 | --- | --- |
 | Paste a screenshot in `matrix shells project-manager codex` or `pm shell codex` | **Ctrl+V** |
 | Paste after starting Codex inside `matrix shell project-manager` or `pm shell` | **Alt+V** |
+| Copy part of the Codex prompt to the desktop clipboard | Press **Ctrl+G**, select text in Neovim and type `"+y` |
 | Copy the latest Codex reply | **Alt+Y** or `/copy` |
 | Copy selected text in Ghostty | Hold **Shift** while selecting, then press **Ctrl+Shift+C** |
 | Paste text in Ghostty, including over SSH | **Ctrl+Shift+V** |
@@ -381,13 +462,23 @@ Over SSH, image paste supports PNG, JPEG and WebP. Connect from nebuchadnezzar t
 
 To configure another server, set `services.openshell.sshClipboardClients.laptop = "192.0.2.10";` with the desktop's SSH name and address. The old `services.t3code.sshClipboardClients` setting still works. The desktop needs `wl-paste` and a user systemd session with `WAYLAND_DISPLAY`.
 
+#### Editing a Codex prompt
+
+Desktop Codex, OpenShell and T3 use `pkgs-unstable.codex` and the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml). The package follows the repository's Nixpkgs update without a local patch.
+
+- **Alt+Enter** focuses the next question or edits the last queued message when no questions remain. **Enter** submits your answer.
+- Press **Esc** for Normal mode. Use `u` to undo, **Ctrl+R** to redo, `yy` to copy a line inside Codex and `p` to paste it. In Insert mode, **Ctrl+R** searches prompt history.
+- For Visual mode, press **Ctrl+G** to open the draft in Neovim. Use `v` for characters or **Shift+V** for lines, then `"+y` to copy to the desktop clipboard. For example, `Vj"+y` copies two lines. Type `:wq` and press **Enter** to return to Codex.
+
+The desktop uses your normal Neovim configuration. Shells use the same editing options, navigation keys, Darcula theme and automatic bracket pairs without downloading plugins at startup.
+
 #### Editing shared skills
 
 Each machine keeps one writable copy of a skill under the gateway user's `~/.local/state/matrix/skills/`. Only the selected skill folders are mounted. For example, run `matrix shell project-manager cat /sandbox/skills/manage-inbox/SKILL.md` to read the same file Codex uses.
 
 To share [matrix](matrix/skills/matrix/SKILL.md) with a PM project, set `skills = [ ../../matrix/skills/matrix ];` on an independent shell and select `matrix` with `pm shell skill` on the same machine. Both shells see edits immediately. Start a new agent session to reload instructions it already read. Skills with the same name from different source folders have separate copies.
 
-**Attach a skill only to shells you trust with its instructions and scripts.** Any program in one of those shells can change what another shell will read or run. Codex and Claude can improve shared guidance when they verify a correction. Keep private details out. The original files stay unchanged. When a source file changes, the launcher updates an untouched copy and keeps a file edited in a shell. Edits survive restarts and rebuilds.
+**Attach editable skills only to shells you trust with their instructions and scripts.** Any program in one of those shells can change what another shell will read or run. Codex and Claude can improve shared guidance when they verify a correction. Keep private details out. The original files stay unchanged. When a source file changes, the launcher updates an untouched copy and keeps a file edited in a shell. Edits survive restarts and rebuilds.
 
 #### Settings and sign-ins from packages
 
@@ -395,7 +486,7 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 
 | Package | What the shell gets |
 | --- | --- |
-| `pkgs.neovim`, `pkgs.vim` | Portable editing options and shortcuts without plugin downloads. The first available editor among `nvim`, `vim` and `nano` sets `EDITOR` and `VISUAL`. |
+| `pkgs.neovim`, `pkgs.vim` | The first available editor among `nvim`, `vim` and `nano` sets `EDITOR` and `VISUAL`. Shells with Codex default `VISUAL` to Neovim even when it is missing from the command path. |
 | `pkgs.tmux` | The host's shared terminal settings and keys when configured. |
 | `pkgs.git` | Git identity, default branch and submodule preferences, plus the delta pager if installed. Host signing keys and credential helpers stay outside. |
 | `pkgs.gh`, `pkgs.glab` | Each tool gets the permissions of its account token, including writes, even with `network = false`. GitLab also gets the host selection and display preferences. |
@@ -838,7 +929,9 @@ sudo systemctl start matrix-social-check
 
 The manual check rereads Inbox and Sent headers back to the date Social was installed. Use it to recover missed mail without clearing saved progress. Replaying the same messages keeps completed tasks checked. Routine checks still pick up only new mail.
 
-**Mail.** Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. An alias takes priority. If several addresses share the same name before `@`, use an alias or full address to choose just one. Social reads only the headers and leaves messages unread. Newsletters, mailing lists, receipts and no-reply senders are left out unless `skipAutomaticMail` is `false`. Links open Gmail for Gmail accounts and your mail program for others.
+**Mail.** A task title looks like `reader@example.invalid · Meeting time`. The description contains the latest incoming email's text. The task's URL points to that exact message in its Matrix room, including replies inside a thread. The link appears when Postmoogle delivers the matching email. Social updates existing tasks in place and keeps fields you edited. Without a Matrix session, the URL opens Gmail or your mail program.
+
+Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. An alias takes priority. If several addresses share the same name before `@`, use an alias or full address to choose just one. Social leaves messages unread and skips newsletters, mailing lists, receipts and no-reply senders unless `skipAutomaticMail` is `false`. For a task it reads up to the first 256 KiB of the email, converts HTML to text when needed and leaves attachments out. The first check after upgrading also fills in older tasks from messages still in the Inbox.
 
 **GitHub.** The notifications need a classic token with the `notifications` or `repo` scope. An empty `githubOwners` list selects the account's own repositories for failed builds. Closing an issue or publishing a release adds nothing.
 

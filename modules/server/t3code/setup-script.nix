@@ -8,7 +8,7 @@
 # fails. Then it waits until T3 Code answers inside.
 #
 # default.nix puts the values it uses before it: gateway, state_dir, name, image_ref,
-# image_stream, volume, port, cpu, memory, providers (an array), driver_config, recreate_key.
+# volume, port, cpu, memory, providers (an array), driver_config, recreate_key.
 # Inside this Nix string, '' is written ''' and ${ is written ''${.
 { ... }:
 
@@ -17,12 +17,6 @@
   export HOME="$state_dir"
   export XDG_CONFIG_HOME="$state_dir/.config"
   unset OPENSHELL_GATEWAY
-
-  # The image, from the Nix store, never pulled.
-  if ! docker image inspect "$image_ref" >/dev/null 2>&1; then
-    echo "Loading $image_ref"
-    "$image_stream" | docker load
-  fi
 
   # The volume, labelled so OpenShell's admission lets the sandbox mount it, and owned by the
   # sandbox's user (1000), whose home it is part of.

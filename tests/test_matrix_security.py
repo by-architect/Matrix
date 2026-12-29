@@ -129,6 +129,24 @@ class MatrixSecurity(unittest.TestCase):
         answer = json.loads(self.shield("packages", "--json"))
         self.assertEqual((answer["current"], [p["name"] for p in answer["packages"]]), (False, ["gone"]))
 
+    def test_large_package_report_reaches_the_monitor_intact(self):
+        problems = [dict(name="sample", version="1.0", cve=f"CVE-2026-{i:05d}", score=7.5,
+                         text="a" * 300, since=700, held=False) for i in range(1000)]
+        report = self.folder / "open"
+        report.write_text(json.dumps({"systems": {"/system/now": {"checked": 900, "problems": problems}}}))
+        answer = json.loads(self.shield("packages", "--json"))
+        self.assertTrue(answer["current"])
+        [package] = answer["packages"]
+        self.assertEqual([p["cve"] for p in package["problems"]], [p["cve"] for p in problems])
+        self.assertIn("sample", self.shield("packages"))
+
+    def test_a_held_fix_does_not_raise_the_score_of_an_unfixed_report(self):
+        problems = [dict(name="sample", version="1.0", cve=cve, score=score, text="", since=700, held=held)
+                    for cve, score, held in [("CVE-2026-1000", 9.8, True), ("CVE-2026-1001", 4.0, False)]]
+        (self.folder / "open").write_text(json.dumps({"systems": {"/system/now": {"checked": 900, "problems": problems}}}))
+        packages = json.loads(self.shield("packages", "--json"))["packages"]
+        self.assertEqual([(p["score"], p["held"], len(p["problems"])) for p in packages], [(9.8, True, 1), (4, False, 1)])
+
     def test_a_failed_security_update_says_why(self):
         builds = self.folder / ".local/state/matrix/builds"
         builds.mkdir(parents=True)

@@ -192,9 +192,16 @@ fn net_loop(emit: Emit) {
 fn slow_loop(ctx: Arc<Ctx>, emit: Emit, slow: Arc<Mutex<Slow>>) {
     let mut units = units::UnitCollector::new();
     let mut docker = extras::DockerCollector::new();
+    let builds = std::path::Path::new(&ctx.home).join(".local/state/matrix/builds");
+    let mut security_run = logs::last_security_run(&builds);
     let mut tick: u64 = 0;
     loop {
         let start = Instant::now();
+        let latest = logs::last_security_run(&builds);
+        if latest.is_some() && latest != security_run {
+            security_run = latest;
+            emit(Msg::SecurityUpdated);
+        }
         emit(Msg::Units(units.sample()));
         if tick % 2 == 0 {
             emit(Msg::Sessions(extras::sessions(&ctx)));

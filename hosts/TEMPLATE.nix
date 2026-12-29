@@ -82,7 +82,7 @@ in
     # ../../modules/system/services/snapcast              # Sends this machine's sound to the other machines, and plays theirs (`matrix voice`)
 
     # ── Server apps ───────────────────────────────────────────────────────
-    # ../../modules/server/agent                          # The agent behind the assistant room and the voice service: Claude, with the agent tools
+    # ../../modules/server/agent                          # The model and tools shared by the assistant room and the voice service
     # ../../modules/server/agent-tools                    # The tools the agent can use (an MCP server)
     # ../../modules/server/anythingllm                    # A web app for chatting with AI models; the bots here ask it
     # ../../modules/server/assistant                      # A Matrix room where you ask the agent for anything
@@ -171,16 +171,32 @@ in
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
-  # `matrix build mjolnir --stop` refuses to interrupt installation.
+  # The flake adds matrix shell system-helper to every NixOS host.
+  # Inside, run system-helper hosts and system-helper journalctl -b -p err.
+  # Remote checks follow matrix.machine.access. Repairs are left to you.
+
+  # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
+  # copies here and to available clipboards on trusted machines that allow
+  # each other access through matrix.machine.access.
+  #
+  # `matrix build mjolnir --stop` stops any build, update, security update or
+  # cleanup on mjolnir. All four commands accept --stop and protect installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
   # With matrix/system/matrix, running `matrix clean` locally permanently empties
   # your home Trash on the system disk. It also asks Docker, if running, to
   # remove unused build cache, unused untagged images and old Matrix images.
   # It keeps current system and project images and any used by a container.
-  # During a build it leaves old builds and Matrix images alone and cleans the rest.
+  # Cleanup defers during builds, updates, activation and Docker imports.
+  # The timer retries each minute while the disk is full and keeps Trash.
+  # If space is low before a build, collect only unreferenced Nix files.
+  # services.matrix.minBuildFreeGiB = 15;
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
+
+  # Each security check refreshes the list of packages waiting for fixes.
+  # See No fix yet in `matrix monitor --tab security`.
+  # services.matrix.securityUpdates.enable = true;
 
   # The main user: its name and password from the vault (the item
   # host-<name>), its full name from its vault note host-<name>. A plain password
@@ -366,6 +382,7 @@ in
   #     name = …;                                         # Name of the log, as in matrix log <name>
   #     path = null;                                      # Where to write this target, as JSON records
   #     selector = …;                                     # journalctl selector, e.g. "-t matrix-sync-backup-manager"
+  # services.matrix.minBuildFreeGiB = 15;                 # Minimum free GiB on the Nix store filesystem before a Matrix build
   # services.matrix.monitor.enable = true;                # Build matrix monitor, the live screen, and the agent it starts here
   # services.matrix.securityUpdates.calendar = "*-*-* *:40:00";  # When to check for security fixes, in systemd calendar format
   # services.matrix.securityUpdates.enable = true;        # Run automatic security updates as the main user
@@ -816,13 +833,13 @@ in
   # services.openshell.address = …;                       # This machine's Tailscale address, which the gateway's certificate names
   # services.openshell.allowDriverConfig = false;         # Let a sandbox mount a Docker volume (sandbox create --driver-config-json)
   # services.openshell.claudePackage = pkgs-unstable.claude-code;  # Claude Code in the sandbox image
-  # services.openshell.codexModel = <the newest model codexPackage knows>;  # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
-  # services.openshell.codexPackage = <OpenAI's Codex build (modules/home-manager/apps/codex/package.nix)>;  # Codex in the sandbox image
+  # services.openshell.codexModel = "gpt-6.3-astra";      # The model Codex starts with in a sandbox: one CLIProxyAPI lists. codex -m…
+  # services.openshell.codexPackage = pkgs-unstable.codex;  # Codex in the sandbox image
   # services.openshell.dataPath = "/var/lib/openshell";   # Folder where the gateway keeps its state, readable by root only.…
   # services.openshell.dnsName = …;                       # This machine's MagicDNS name, which the gateway's certificate names
   # services.openshell.port = 8016;                       # Port the gateway answers on; openshell connects here
   # services.openshell.sandboxPackages = [ … ];           # Programs in the sandbox image besides Claude Code and Codex
-  # services.openshell.selfCheck = true;                  # Ask Claude Code and Codex a sum, each from a throwaway sandbox, after each…
+  # services.openshell.selfCheck = true;                  # Check Claude Code and Codex in the background after gateway setup
   # services.openshell.shells = [ ];                      # Independent sandboxes to start on this machine at boot
   #   each entry has:
   #     agentInstructions = "";                           # Additional instructions for Codex and Claude in this shell's managed homes
@@ -836,6 +853,7 @@ in
   #       paths.source = …;                               # Existing host path, absolute or starting with ~/ for the OpenShell user
   #       paths.target = …;                               # Location of this share below /sandbox
   #     providers = [ ];                                  # Additional OpenShell providers to attach by name
+  #     readOnlySkills = false;                           # Mount skills from the Nix store with read-only access
   #     skills = [ ];                                     # Skill directories to share for editing with other shells on this machine
   # services.openshell.sshClipboardClients = { };         # Wayland desktops for pasting images over SSH in Matrix and project shells
   # services.openshell.user = …;                          # The main user, who gets the gateway's client certificate
@@ -1547,7 +1565,7 @@ in
 
     # ---- modules/home-manager/apps/codex -------------------------------
     # programs.codex.cliproxyapi.apiKey = "";             # CLIProxyAPI's client key (services.cliproxyapi.apiKey on its machine);…
-    # programs.codex.cliproxyapi.model = <the newest model the packaged Codex knows>;  # The model Codex starts with: one CLIProxyAPI lists (GET <url>/models)
+    # programs.codex.cliproxyapi.model = "gpt-6.3-astra";  # The model Codex starts with: one CLIProxyAPI lists (GET <url>/models)
     # programs.codex.cliproxyapi.url = …;                 # CLIProxyAPI's OpenAI-style address, which Codex sends every request to.…
 
     # ---- modules/home-manager/apps/deemix ------------------------------

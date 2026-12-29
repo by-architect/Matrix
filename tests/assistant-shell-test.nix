@@ -8,7 +8,7 @@ let
     (import module args) // { imports = [ ]; };
   server = import ../hosts/mjolnir {
     inherit pkgs lib;
-    config = { };
+    config = cfg;
     pkgs-unstable = pkgs;
     hostName = "mjolnir";
     system = pkgs.stdenv.hostPlatform.system;
@@ -45,7 +45,7 @@ let
             agentTools = {
               address = "127.0.0.1";
               weatherLocation = server.services.agentTools.weatherLocation;
-              vision.model = server.services.agent.model;
+              vision.model = server.services.agentTools.vision.model;
             };
             assistant = { user = "owner"; password = "unused"; };
             voice = { address = "127.0.0.1"; allowedHosts = [ ]; };
@@ -93,7 +93,10 @@ let
   errors = map (c: c.message) (lib.filter (c: !c.assertion) cfg.assertions);
 in
 assert lib.assertMsg (errors == [ ]) (builtins.toJSON errors);
-assert agent.model == "claude-sonnet-5-6";
+assert agent.model == "gpt-6.3-astra(high)";
+assert agent.settings.model == agent.model;
+assert cfg.services.agentTools.assistant.model == agent.model;
+assert cfg.services.agentTools.vision.model == agent.model;
 assert agent.promptSkill == ../matrix/shell-skills/personal-assistant;
 assert shell.skills == [ agent.promptSkill ];
 assert server.services.voice.allowedHosts == [ "mjolnir" "logos" ];
@@ -114,7 +117,8 @@ assert units."matrix-assistant-device@".environment.MPD_PORT == "6600";
 assert shell.providers == [ "matrix-github" ];
 assert lib.all (share: lib.hasPrefix "/var/lib/matrix-assistant/" share.source) shell.paths;
 assert (builtins.head shell.paths).readOnly;
-assert lib.hasInfix "matrix-shell-assistant:" units.matrix-openshell-shell-assistant.preStart;
+assert lib.elem "matrix-openshell-image-assistant.service" units.matrix-openshell-shell-assistant.requires;
+assert lib.hasInfix "matrix-shell-assistant:" units.matrix-openshell-image-assistant.serviceConfig.ExecStart;
 assert lib.all (s: s.socketConfig.SocketMode == "0600" && s.socketConfig.SocketUser == "owner")
   [ sockets.matrix-assistant-tools sockets.matrix-assistant-device ];
 # NixOS reads Sockets= from the generated service when switching. The

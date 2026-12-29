@@ -29,9 +29,9 @@
 #      stand-in key, and the supervisor puts the real one in only on their
 #      own requests there. Nothing in a sandbox ever holds a subscription's
 #      token. It also gives root and the main user the client certificate.
-#      After a change of the image, a profile or the key it checks the whole
-#      chain once: a throwaway sandbox asks Claude Code a sum, another asks
-#      Codex, and a wrong answer fails the unit (the switch says so).
+#      Once setup succeeds, matrix-server-openshell-check tests Claude Code
+#      and Codex in the background. A failed check logs a warning and is
+#      retried the next time setup runs.
 #   5. Imports modules/system/apps/openshell: the `openshell` command,
 #      registered with this gateway under this machine's name. Other machines
 #      import that module alone, and it fetches the client certificate from
@@ -44,7 +44,8 @@
 #              proxyPort for a loopback relay. services.cliproxyapi.apiKey comes from the vault (CLIProxyAPI's
 #              client key; CLIProxyAPI itself holds the subscriptions' logins,
 #              made in its web panel); user, address and dnsName, this
-#              machine's, in the host file.
+#              machine's, in the host file. For local shells without a model
+#              provider, set proxyKey = null and address = "127.0.0.1".
 #
 # Claude Code or Codex in a new sandbox, kept until `openshell sandbox delete <name>`:
 #   openshell sandbox create --provider claude -- claude
@@ -150,6 +151,7 @@ let
 
   serviceName = "matrix-server-openshell";
   docker = "${config.virtualisation.docker.package}/bin/docker";
+  loadImage = import ./load-image.nix { inherit pkgs; docker = config.virtualisation.docker.package; };
 
   # The name the gateway has in every `openshell`: this machine's.
   gatewayName = config.networking.hostName;
@@ -190,6 +192,7 @@ let
   '' + networkPolicy);
 
   # Codex's settings in the image: CLIProxyAPI on the host, the provider's key (codex-config.nix).
+  tools = import ./tool-config.nix { inherit pkgs lib; home = { }; };
   codexConfig = import ./codex-config.nix {
     inherit pkgs;
     port = cfg.proxyPort;
@@ -208,13 +211,11 @@ let
         extraPasswdLines = [ "sandbox:x:1000:1000:sandbox:/sandbox:/bin/bash" ];
         extraGroupLines = [ "sandbox:x:1000:" ];
       })
-      cfg.claudePackage
-      cfg.codexPackage
-    ] ++ cfg.sandboxPackages;
+    ] ++ lib.optionals (apiKey != null) [ cfg.claudePackage cfg.codexPackage ] ++ cfg.sandboxPackages;
     extraCommands = ''
       mkdir -p etc/openshell etc/codex tmp sandbox
       cp ${sandboxPolicy} etc/openshell/policy.yaml
-      cp ${codexConfig} etc/codex/config.toml
+      ${lib.optionalString (apiKey != null) "cp ${codexConfig} etc/codex/config.toml"}
       ${networkSetup false}
       # OpenShell reads the users through Docker's file copy, which hands
       # over a link as a link: real files instead of links into /nix/store.
@@ -237,6 +238,7 @@ let
         "HOME=/sandbox"
         "USER=sandbox"
         "PATH=/bin:/usr/bin"
+        "VISUAL=${tools.codexEditor}"
         "LANG=C.UTF-8"
         "SSL_CERT_FILE=/etc/ssl/certs/ca-bundle.crt"
         # Claude Code sends nothing but its own requests: no telemetry, error
@@ -359,7 +361,7 @@ let
                    "/nix/store/*-${spec.binary}-*/bin/.${spec.binary}-wrapped" ];
     };
   };
-  providers = [
+  providers = lib.optionals (apiKey != null) [
     { name = "claude"; profile = claudeProfile; keyVariable = "ANTHROPIC_AUTH_TOKEN"; }
     { name = "codex"; profile = codexProfile; keyVariable = "CLIPROXYAPI_API_KEY"; }
   ] ++ lib.mapAttrsToList projectProvider cfg.projectCredentials;
@@ -397,16 +399,21 @@ let
     };
   };
 
+  checkModels = cfg.selfCheck && apiKey != null;
+  cliSettings = ''
+    gateway=${lib.escapeShellArg gatewayName}
+    state_dir=${lib.escapeShellArg "${cfg.dataPath}/cli"}
+  '';
+  cliEnvironment = {
+    NO_COLOR = "1";
+    OPENSHELL_TELEMETRY_ENABLED = "false";
+  };
   setupScript = pkgs.writeShellApplication {
     name = "matrix-openshell-setup";
-    # openssh: openshell attaches to a sandbox by running `ssh`.
-    runtimeInputs = [ cli pkgs.openssh pkgs.jq pkgs.coreutils pkgs.diffutils pkgs.gnugrep pkgs.util-linux ];
-    text = ''
-      gateway=${lib.escapeShellArg gatewayName}
+    runtimeInputs = [ cli pkgs.jq pkgs.coreutils pkgs.diffutils pkgs.util-linux ];
+    text = cliSettings + ''
       endpoint=${lib.escapeShellArg "https://127.0.0.1:${toString cfg.port}"}
       tls_dir=${lib.escapeShellArg tlsDir}
-      state_dir=${lib.escapeShellArg "${cfg.dataPath}/cli"}
-      image_ref=${lib.escapeShellArg sandboxImageRef}
       providers=(
       ${lib.concatMapStringsSep "\n" (provider: "  " + lib.escapeShellArg
         "${provider.name} ${provider.profile.id} ${profileFile provider} ${provider.keyVariable} ${provider.item or ""}") providers}
@@ -414,8 +421,15 @@ let
       user_name=${lib.escapeShellArg cfg.user}
       user_group=users
       user_home=${lib.escapeShellArg home}
-      self_check=${if cfg.selfCheck then "1" else "0"}
     '' + import ./setup-script.nix { };
+  };
+  checkScript = pkgs.writeShellApplication {
+    name = "matrix-openshell-check";
+    # OpenShell uses ssh to attach to a sandbox.
+    runtimeInputs = [ cli pkgs.openssh pkgs.coreutils pkgs.gnugrep ];
+    text = cliSettings + ''
+      image_ref=${lib.escapeShellArg sandboxImageRef}
+    '' + import ./check-script.nix { };
   };
 in
 {
@@ -438,14 +452,14 @@ in
       '';
     };
     proxyKey = lib.mkOption {
-      type = lib.types.str;
+      type = lib.types.nullOr lib.types.str;
       default = config.services.cliproxyapi.apiKey or "";
       defaultText = lib.literalExpression "config.services.cliproxyapi.apiKey";
-      description = "Client key for the host's CLIProxyAPI endpoint.";
+      description = "Client key for the host's CLIProxyAPI endpoint. Set null to omit both model providers.";
     };
     proxyPort = lib.mkOption {
       type = lib.types.port;
-      default = config.services.cliproxyapi.settings.server.port;
+      default = config.services.cliproxyapi.settings.server.port or 8017;
       defaultText = lib.literalExpression "config.services.cliproxyapi.settings.server.port";
       description = "Loopback port for CLIProxyAPI or a relay to it.";
     };
@@ -512,21 +526,19 @@ in
 
     codexPackage = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.callPackage ../../home-manager/apps/codex/package.nix { };
-      defaultText = lib.literalExpression "OpenAI's Codex build (modules/home-manager/apps/codex/package.nix)";
+      default = pkgs-unstable.codex;
+      defaultText = lib.literalExpression "pkgs-unstable.codex";
       description = ''
         Codex in the sandbox image.
 
         The only program the provider "codex" hands CLIProxyAPI's key to.
-        The same build as the home app's, newer than nixpkgs' (it knows
-        CLIProxyAPI's newest GPT model).
+        Defaults to the same unmodified Nixpkgs package as the desktop.
       '';
     };
 
     codexModel = lib.mkOption {
       type = lib.types.str;
-      default = cfg.codexPackage.newestModel or "gpt-6.3-astra";
-      defaultText = lib.literalExpression "the newest model codexPackage knows";
+      default = cfg.codexPackage.newestModel or (import ../../home-manager/apps/codex/default-model.nix);
       example = "gpt-6.2-sol";
       description = ''
         The model Codex starts with in a sandbox: one CLIProxyAPI lists.
@@ -567,12 +579,12 @@ in
       type = lib.types.bool;
       default = true;
       description = ''
-        Ask Claude Code and Codex a sum, each from a throwaway sandbox, after each change.
+        Check Claude Code and Codex in the background after gateway setup.
 
-        Runs once after the sandbox image, a profile or the key changes,
-        and fails matrix-server-openshell-setup (which the switch reports)
-        when an answer does not come back. Each check is one short request
-        on a subscription.
+        Each check asks a sum in a throwaway sandbox using one subscription
+        request. A success is remembered until the image, profile or key changes.
+        Failures log a warning in matrix-server-openshell-check and are retried
+        the next time setup runs. Shells can start while the checks run.
       '';
     };
   };
@@ -598,6 +610,11 @@ in
       };
     };
     assertions = [
+      {
+        assertion = apiKey != null || lib.all (shell:
+          lib.intersectLists [ "codex" "claude" ] shell.providers == [ ]) cfg.shells;
+        message = "OpenShell needs a proxyKey for shells that use Codex or Claude.";
+      }
       {
         assertion = apiKey != "";
         message = ''
@@ -645,13 +662,17 @@ in
     # The gateway runs as root and writes its database and keys here.
     systemd.tmpfiles.rules = [
       "d ${cfg.dataPath} 0700 root root -"
+      # Project package changes run as the owner. Only root can replace
+      # the lock in /run. No Docker permissions are granted here.
+      "f ${loadImage.lock} 0600 ${cfg.user} root -"
     ];
 
     virtualisation.oci-containers = {
       backend = "docker";
       containers.${serviceName} = {
         image = images.gateway.ref;
-        imageFile = images.gateway.file;   # loaded from the Nix store, never pulled
+        # imageFile would add a second, unguarded load in the OCI module.
+        pull = "never";
         # root: it creates the sandboxes through Docker's socket and writes
         # dataPath (OpenShell's own compose setup runs it the same way).
         user = "0";
@@ -659,7 +680,7 @@ in
         # The supervisors (host network) come back to 127.0.0.1:<port>; other
         # machines come over the tailnet (on a tailnet-only machine Docker's
         # published ports answer nowhere else).
-        ports = [ "${lib.optionalString (config.programs.openshell.server != gatewayName) "127.0.0.1:"}${toString cfg.port}:${toString cfg.port}" ];
+        ports = [ "${lib.optionalString (cfg.address == "127.0.0.1" || config.programs.openshell.server != gatewayName) "127.0.0.1:"}${toString cfg.port}:${toString cfg.port}" ];
         volumes = [
           "/run/docker.sock:/var/run/docker.sock"
           # At the same path inside: Docker, outside, mounts the files the
@@ -679,9 +700,26 @@ in
       };
     };
 
+    # Keep image failures out of the gateway's restart loop. A fresh start
+    # checks the local tags again, even after a Docker data restore.
+    systemd.services.matrix-openshell-images = {
+      description = "Load Docker images for the OpenShell gateway and sandboxes";
+      after = [ "docker.service" ];
+      requires = [ "docker.service" ];
+      serviceConfig = loadImage.serviceConfig;
+      script = ''
+        ${loadImage.archive images.gateway}
+        ${loadImage.archive images.supervisor}
+        ${loadImage.archive images.sandbox}
+        ${loadImage.stream sandboxImage}
+      '';
+    };
+
     # Run the check after the OCI module removes the old container. Bound
     # retries so a broken gateway cannot keep restarting setup mid-switch.
     systemd.services."docker-${serviceName}" = {
+      after = [ "matrix-openshell-images.service" ];
+      requires = [ "matrix-openshell-images.service" ];
       startLimitIntervalSec = 300;
       startLimitBurst = 3;
       serviceConfig = {
@@ -690,21 +728,10 @@ in
         RestartSec = "5s";
       };
 
-      # Before the gateway starts: every image it uses, from the Nix store (it
-      # asks for the supervisor and runtime images as it starts), and its
-      # certificates. They are made on the first start, and again (with a new
+      # Certificates are made on the first start, and again (with a new
       # authority) only when the names change; the setup service and the
       # other machines' copies then follow by themselves.
       preStart = lib.mkAfter ''
-        ${docker} image inspect ${images.gateway.ref} >/dev/null 2>&1 \
-          || ${docker} load -i ${images.gateway.file}
-        ${docker} image inspect ${images.supervisor.ref} >/dev/null 2>&1 \
-          || ${docker} load -i ${images.supervisor.file}
-        ${docker} image inspect ${images.sandbox.ref} >/dev/null 2>&1 \
-          || ${docker} load -i ${images.sandbox.file}
-        ${docker} image inspect ${sandboxImageRef} >/dev/null 2>&1 \
-          || ${sandboxImage} | ${docker} load
-
         ${docker} run --rm --user 0 \
           -e HOME=${cfg.dataPath} \
           -v ${cfg.dataPath}:${cfg.dataPath} \
@@ -730,24 +757,37 @@ in
 
     # After every start of the gateway (Requires: a restart of it reruns this).
     systemd.services."${serviceName}-setup" = {
-      description = "Ready OpenShell: Claude Code and Codex through CLIProxyAPI, the client certificates, a check";
+      description = "Prepare OpenShell client certificates and providers";
       wantedBy = [ "multi-user.target" ];
       after = [ "docker-${serviceName}.service" "cliproxyapi.service" ];
       requires = [ "docker-${serviceName}.service" ];
+      wants = lib.optional checkModels "${serviceName}-check.service";
       # The keys the providers get (providers above): CLIProxyAPI's client key, for each.
-      environment = {
+      environment = cliEnvironment // lib.optionalAttrs (apiKey != null) {
         ANTHROPIC_AUTH_TOKEN = apiKey;
         CLIPROXYAPI_API_KEY = apiKey;
-        NO_COLOR = "1";
-        OPENSHELL_TELEMETRY_ENABLED = "false";
       };
       serviceConfig = {
         Type = "oneshot";
         RemainAfterExit = true;
         SyslogIdentifier = "matrix-openshell-setup";
         ExecStart = lib.getExe setupScript;
-        # The check makes two sandboxes and waits for Claude Code and Codex; never hang a switch.
-        TimeoutStartSec = "25min";
+        TimeoutStartSec = "5min";
+      };
+    };
+
+    # Start only after setup has written both providers' hashes. Type=exec
+    # lets activation and the dependent shells proceed without waiting for
+    # either subscription. The check does not need the proxy key.
+    systemd.services."${serviceName}-check" = lib.mkIf checkModels {
+      description = "Check Claude Code and Codex through OpenShell";
+      after = [ "${serviceName}-setup.service" ];
+      requires = [ "${serviceName}-setup.service" ];
+      environment = cliEnvironment;
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = lib.getExe checkScript;
+        RuntimeMaxSec = "25min";
       };
     };
   };

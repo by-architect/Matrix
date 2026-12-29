@@ -33,7 +33,7 @@ PROJECT_EFFORT = "max"
 
 
 def editors(home):
-    # Match the desktop Codex launcher, limited to editors in the image.
+    # Only import editor names that the image provides.
     try:
         settings = json.loads((home / ".claude/settings.json").read_text())
         env = settings.get("env", {})
@@ -313,8 +313,10 @@ class Packages:
 
     def ensure_image(self, packages):
         image = self.image(packages)
-        if packages and sp.run(["docker", "image", "inspect", image],
-                               stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
+        if not packages and self.config.get("prepareImage"):
+            run("pmc", "limited", self.config["prepareImage"])
+        elif packages and sp.run(["docker", "image", "inspect", image],
+                                 stdout=sp.DEVNULL, stderr=sp.DEVNULL).returncode:
             run("pmc", "limited", self.config["packageBuilder"], image.split(":")[-1],
                 json.dumps(packages))
         return image
@@ -547,6 +549,9 @@ class Session:
             "ADB_SERVER_SOCKET": f"tcp:{ADB_HOST}:{ADB_PORT}",
             "CLAUDE_CODE_EFFORT_LEVEL": PROJECT_EFFORT,
         }
+        # Codex checks VISUAL first. Explicit project settings still win.
+        if "-codex" not in self.selection and "-neovim" not in self.selection:
+            values["VISUAL"] = "nvim"
         if self.builds:
             values["PROJECT_BUILDS"] = "1"
         return values
