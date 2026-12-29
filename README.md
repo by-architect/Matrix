@@ -156,6 +156,25 @@ Set `services.synapse.karakeepLinks.nextcloudUrl` to the local Nextcloud address
 <details>
 <summary><h3>matrix</h3></summary>
 
+#### Copy to your group’s clipboards
+
+Use `matrix-copy` to send the same input to every available clipboard in your group.
+
+```sh
+ls | matrix-copy
+matrix-copy < file.md
+```
+
+The group includes this machine and peers that allow each other access through `matrix.machine.access`. The command never connects to public hosts or machines with only one-way access. Use `wl-copy` for a local copy.
+
+You can run the command on a server without a desktop. It uses the SSH names configured by `matrix/home/ssh` and waits for each peer to find a clipboard tool before sending the input. The receiving machine does not need `matrix-copy` installed.
+
+- Wayland needs `wl-copy` in a running desktop session.
+- X11 needs `xclip` or `xsel` in a running desktop session.
+- Android can receive text when `termux-clipboard-set` works over SSH.
+
+Offline hosts and missing clipboards are skipped. The command succeeds quietly if at least one clipboard accepts the input.
+
 #### Build and clean a host
 
 Run these commands from any folder. Leave off the host name to work on the current machine.

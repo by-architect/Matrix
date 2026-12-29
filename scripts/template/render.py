@@ -430,6 +430,10 @@ EVERY_MACHINE_SETTINGS = r'''
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
+  # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
+  # copies here and to available clipboards on trusted machines that allow
+  # each other access through matrix.machine.access.
+  #
   # `matrix build mjolnir --stop` refuses to interrupt installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
