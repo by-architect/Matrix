@@ -2,6 +2,7 @@
 # removed package must not survive in a lower Docker layer or a /bin link.
 { pkgs, base, defaultPackages, docker ? null }:
 let
+  loadImage = import ../openshell/load-image.nix { inherit pkgs docker; };
   tools = pkgs.buildEnv {
     name = "project-tools";
     paths = pkgs.lib.flatten (builtins.attrValues defaultPackages);
@@ -34,17 +35,22 @@ let
         outPath = builtins.storePath path;
         meta.priority = pkg.priority;
       }) pkg.paths) spec.packages;
-    in (import ${./project-packages.nix} {
-      inherit pkgs;
-      defaultPackages = pkgs.lib.genAttrs extras package // builtins.removeAttrs defaults removed;
-      base = {
-        name = "localhost/matrix-project-tools";
-        inherit tag;
-        inherit (spec) config fakeRootCommands;
-        contents = map builtins.storePath spec.contents;
-        extraCommands = "source " + builtins.storePath spec.setup;
-      };
-    }).image
+      image = (import ${./project-packages.nix} {
+        inherit pkgs;
+        defaultPackages = pkgs.lib.genAttrs extras package // builtins.removeAttrs defaults removed;
+        base = {
+          name = "localhost/matrix-project-tools";
+          inherit tag;
+          inherit (spec) config fakeRootCommands;
+          contents = map builtins.storePath spec.contents;
+          extraCommands = "source " + builtins.storePath spec.setup;
+        };
+      }).image;
+      loader = import ${../openshell/load-image.nix} { inherit pkgs; };
+    in pkgs.linkFarm "project-image" {
+      stream = image;
+      size = loader.size image;
+    }
   '';
 in {
   image = pkgs.dockerTools.streamLayeredImage (base // { contents = base.contents ++ [ tools ]; });
@@ -56,7 +62,7 @@ in {
       work=$(mktemp -d)
       trap 'rm -rf "$work"' EXIT
       nix-build --no-build-output ${expression} --argstr tag "$1" --argstr names "$2" -o "$work/image"
-      "$work/image" | docker load
+      ${loadImage.command} "localhost/matrix-project-tools:$1" --stream "$work/image/stream" --size "$work/image/size"
     '';
   };
 }

@@ -117,7 +117,8 @@ assert units."matrix-assistant-device@".environment.MPD_PORT == "6600";
 assert shell.providers == [ "matrix-github" ];
 assert lib.all (share: lib.hasPrefix "/var/lib/matrix-assistant/" share.source) shell.paths;
 assert (builtins.head shell.paths).readOnly;
-assert lib.hasInfix "matrix-shell-assistant:" units.matrix-openshell-shell-assistant.preStart;
+assert lib.elem "matrix-openshell-image-assistant.service" units.matrix-openshell-shell-assistant.requires;
+assert lib.hasInfix "matrix-shell-assistant:" units.matrix-openshell-image-assistant.serviceConfig.ExecStart;
 assert lib.all (s: s.socketConfig.SocketMode == "0600" && s.socketConfig.SocketUser == "owner")
   [ sockets.matrix-assistant-tools sockets.matrix-assistant-device ];
 # NixOS reads Sockets= from the generated service when switching. The

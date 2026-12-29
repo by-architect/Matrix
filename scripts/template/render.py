@@ -446,7 +446,10 @@ EVERY_MACHINE_SETTINGS = r'''
   # your home Trash on the system disk. It also asks Docker, if running, to
   # remove unused build cache, unused untagged images and old Matrix images.
   # It keeps current system and project images and any used by a container.
-  # During a build it leaves old builds and Matrix images alone and cleans the rest.
+  # Cleanup defers during builds, updates, activation and Docker imports.
+  # The timer retries each minute while the disk is full and keeps Trash.
+  # If space is low before a build, collect only unreferenced Nix files.
+  # services.matrix.minBuildFreeGiB = 15;
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
