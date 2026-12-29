@@ -111,6 +111,10 @@ case "$tool" in
     exec "$@"
     ;;
   systemctl)
+    if [[ $* == "show --property=ActiveState --value nixos-rebuild-switch-to-configuration.service" ]]; then
+      echo "${SWITCH_STATE:-inactive}"
+      exit "${SHOW_RC:-0}"
+    fi
     [[ $* == "is-active --quiet docker.service" && ${DOCKER_RUNNING:-1} == 1 ]]
     ;;
   runuser)
@@ -269,7 +273,14 @@ case "$tool" in
       ln -s "$HOME/new-system" result
       exit
     fi
-    [[ $* == "switch --store-path $HOME/new-system" ]]
+    [[ $* == "switch --store-path $HOME/new-system" && ${NIXOS_REBUILD_NO_SYSTEMD_RUN:-} == 1 ]]
+    switch-to-configuration switch
+    ;;
+  switch-to-configuration)
+    # NixOS takes this lock in a child process, after changing the profile.
+    exec 5>>"$HOME/switch-to-configuration.lock"
+    flock -n 5
+    echo "activation running"
     pause hold
     echo "switch complete"
     exit "${REBUILD_RC:-0}"
@@ -319,6 +330,7 @@ class MatrixBuild(unittest.TestCase):
                             str(ROOT / "modules/server/openshell/docker_images.py"), script)
             script = script.replace(f"/home/{user}/Matrix", str(home / "Matrix"))
             script = script.replace("/run/matrix-build", str(home / "run"))
+            script = script.replace("/run/nixos/switch-to-configuration.lock", str(home / "switch-to-configuration.lock"))
             helper = home / "system-job"
             helper.write_text("#!/usr/bin/env bash\n" + script)
             helper.chmod(0o700)
@@ -329,7 +341,7 @@ class MatrixBuild(unittest.TestCase):
         # A copied file logger wrapper would find itself first on the test PATH.
         tools = os.pathsep.join(folder for folder in os.get_exec_path()
                                 if not (Path(folder) / ".fct-shims").exists())
-        for name in ("bash", "ln", "mkdir", "python3", "readlink", "rm", "sleep"):
+        for name in ("bash", "flock", "ln", "mkdir", "python3", "readlink", "rm", "sleep", "true"):
             (bin_dir / name).symlink_to(shutil.which(name, path=tools))
         for name, script in [("matrix", PREAMBLE + self.matrix), ("stub", STUB),
                              ("worker", (MODULE / "build-worker.sh").read_text())]:
@@ -337,7 +349,7 @@ class MatrixBuild(unittest.TestCase):
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
         for name in ("ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-env "
-                     "curl vulnix logger systemctl runuser findmnt df").split():
+                     "curl vulnix logger systemctl switch-to-configuration runuser findmnt df").split():
             (bin_dir / name).symlink_to("stub")
         self.mounts()
         (self.root / "tmp").mkdir()
@@ -825,6 +837,31 @@ class MatrixBuild(unittest.TestCase):
         self.assertEqual(calls.count("\nsudo "), 1)
         self.assertNotIn("nixos-rebuild", calls)
 
+    def test_existing_installation_blocks_a_build_without_stopping_it(self):
+        for state in ("activating", "active", "deactivating"):
+            with self.subTest(state=state):
+                output = self.call("build", "mjolnir", SWITCH_STATE=state, code=1)
+                self.assertIn("Another NixOS installation", output)
+                self.assertIn("systemctl list-jobs", output)
+        self.call("build", "mjolnir", SHOW_RC="1", code=1)
+        calls = (self.remote / "calls").read_text()
+        self.assertNotIn("nixos-rebuild build", calls)
+        self.assertNotIn("nixos-rebuild switch", calls)
+        self.assertNotIn("systemctl stop", calls)
+        self.assertIn("switch complete", self.call("build", "mjolnir", SWITCH_STATE="failed"))
+
+    def test_other_switch_started_during_build_blocks_profile_change(self):
+        hold = self.hold(self.local, "hold-build")
+        job = self.start(self.local, f"building {self.local.name}", "build")
+        with (self.local / "switch-to-configuration.lock").open("a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            hold.unlink()
+            output = job.communicate(timeout=5)[0]
+            self.assertEqual(job.returncode, 1, output)
+            self.assertIn("Another NixOS installation", output)
+            self.assertNotIn("nixos-rebuild switch", (self.local / "calls").read_text())
+        self.assertIn("switch complete", self.call("build"))
+
     def test_update_only_pushes_lock_then_switches_on_target(self):
         self.call("update", "mjolnir")
         calls = (self.remote / "calls").read_text()
@@ -1081,7 +1118,10 @@ class MatrixBuild(unittest.TestCase):
         for home, args in [(self.local, ["update"]), (self.remote, ["build", "mjolnir"])]:
             with self.subTest(host=home.name):
                 hold = self.hold(home, "hold")
-                job = self.start(home, "nixos-rebuild switch", args[0])
+                job = self.start(home, "activation running", args[0])
+                lock = self.enterContext((home / "switch-to-configuration.lock").open())
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 result = self.call(*args, "--stop-force")
                 self.assertIn("Warning", result)
                 self.assertIn("Stopped.", result)
@@ -1090,6 +1130,8 @@ class MatrixBuild(unittest.TestCase):
                 self.assertEqual(job.returncode, 130, output)
                 self.assertIn(f"Stopped by matrix {args[0]} --stop-force.", output)
                 self.assertNotIn("switch complete", output)
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                lock.close()
                 self.assert_unlocked(home)
                 hold.unlink()
                 self.assertIn("switch complete", self.call("build", home.name))

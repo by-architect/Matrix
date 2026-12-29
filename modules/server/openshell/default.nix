@@ -151,6 +151,40 @@ let
   serviceName = "matrix-server-openshell";
   docker = "${config.virtualisation.docker.package}/bin/docker";
 
+  # Docker can leave a bridge endpoint behind after removing the container.
+  # A forced disconnect by name also works for endpoints without a container.
+  gatewayNetwork = pkgs.writeShellApplication {
+    name = "openshell-gateway-network";
+    runtimeInputs = [ config.virtualisation.docker.package pkgs.jq ];
+    text = ''
+      unset DOCKER_CONTEXT
+      export DOCKER_HOST=unix:///run/docker.sock
+      gateway_owner() {
+        docker network inspect bridge | jq -r '
+          .[0].Containers // {} | to_entries[] | select(.value.Name == "${serviceName}") | .key'
+      }
+      owner=$(gateway_owner)
+      if [[ -z $owner ]]; then exit 0; fi
+
+      # Inspect stopped containers too. A renamed container can still own
+      # the endpoint by ID. Never treat a failed lookup as an empty list.
+      containers=$(docker container ls --all --no-trunc --format '{{.ID}} {{.Names}}')
+      while read -r id name; do
+        if [[ $id == "$owner" || $name == ${serviceName} ]]; then
+          echo "A container still owns the OpenShell gateway name or endpoint." >&2
+          exit 1
+        fi
+      done <<< "$containers"
+
+      echo "Removing the leftover ${serviceName} endpoint from Docker's bridge."
+      if ! docker network disconnect --force bridge ${serviceName}; then
+        # Docker may have finished cleanup between inspection and disconnect.
+        owner=$(gateway_owner)
+        [[ -z $owner ]]
+      fi
+    '';
+  };
+
   # The name the gateway has in every `openshell`: this machine's.
   gatewayName = config.networking.hostName;
   tlsDir = "${cfg.dataPath}/tls";
@@ -679,27 +713,39 @@ in
       };
     };
 
-    # Before the gateway starts: every image it uses, from the Nix store (it
-    # asks for the supervisor and runtime images as it starts), and its
-    # certificates. They are made on the first start, and again (with a new
-    # authority) only when the names change; the setup service and the
-    # other machines' copies then follow by themselves.
-    systemd.services."docker-${serviceName}".preStart = lib.mkAfter ''
-      ${docker} image inspect ${images.gateway.ref} >/dev/null 2>&1 \
-        || ${docker} load -i ${images.gateway.file}
-      ${docker} image inspect ${images.supervisor.ref} >/dev/null 2>&1 \
-        || ${docker} load -i ${images.supervisor.file}
-      ${docker} image inspect ${images.sandbox.ref} >/dev/null 2>&1 \
-        || ${docker} load -i ${images.sandbox.file}
-      ${docker} image inspect ${sandboxImageRef} >/dev/null 2>&1 \
-        || ${sandboxImage} | ${docker} load
+    # Run the check after the OCI module removes the old container. Bound
+    # retries so a broken gateway cannot keep restarting setup mid-switch.
+    systemd.services."docker-${serviceName}" = {
+      startLimitIntervalSec = 300;
+      startLimitBurst = 3;
+      serviceConfig = {
+        ExecStartPre = lib.mkAfter [ (lib.getExe gatewayNetwork) ];
+        TimeoutStartSec = lib.mkForce "15min";
+        RestartSec = "5s";
+      };
 
-      ${docker} run --rm --user 0 \
-        -e HOME=${cfg.dataPath} \
-        -v ${cfg.dataPath}:${cfg.dataPath} \
-        ${images.gateway.ref} generate-certs --output-dir ${tlsDir} \
-        ${lib.concatMapStringsSep " " (name: "--server-san ${lib.escapeShellArg name}") serverNames}
-    '';
+      # Before the gateway starts: every image it uses, from the Nix store (it
+      # asks for the supervisor and runtime images as it starts), and its
+      # certificates. They are made on the first start, and again (with a new
+      # authority) only when the names change; the setup service and the
+      # other machines' copies then follow by themselves.
+      preStart = lib.mkAfter ''
+        ${docker} image inspect ${images.gateway.ref} >/dev/null 2>&1 \
+          || ${docker} load -i ${images.gateway.file}
+        ${docker} image inspect ${images.supervisor.ref} >/dev/null 2>&1 \
+          || ${docker} load -i ${images.supervisor.file}
+        ${docker} image inspect ${images.sandbox.ref} >/dev/null 2>&1 \
+          || ${docker} load -i ${images.sandbox.file}
+        ${docker} image inspect ${sandboxImageRef} >/dev/null 2>&1 \
+          || ${sandboxImage} | ${docker} load
+
+        ${docker} run --rm --user 0 \
+          -e HOME=${cfg.dataPath} \
+          -v ${cfg.dataPath}:${cfg.dataPath} \
+          ${images.gateway.ref} generate-certs --output-dir ${tlsDir} \
+          ${lib.concatMapStringsSep " " (name: "--server-san ${lib.escapeShellArg name}") serverNames}
+      '';
+    };
 
     # Refresh just the project tools after the vault owner pulls rotated keys.
     systemd.paths.matrix-openshell-project-credentials = lib.mkIf (cfg.projectCredentials != { }) {

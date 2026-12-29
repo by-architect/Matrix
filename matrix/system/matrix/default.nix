@@ -135,6 +135,21 @@ let
     trap 'exit 130' INT
     # Only root can write here. The link also keeps the result from cleanup.
     built=/run/matrix-build
+    # An older worker can leave nixos-rebuild's transient service running.
+    # Direct switches hold the NixOS lock too. Probe it, then release it
+    # so switch-to-configuration can take it itself. Check again after
+    # building, before nixos-rebuild changes the default system profile.
+    if [[ $1 == build || $1 == switch ]]; then
+      unit=nixos-rebuild-switch-to-configuration.service
+      lock=/run/nixos/switch-to-configuration.lock
+      state="$(systemctl show --property=ActiveState --value "$unit")"
+      if [[ $state != inactive && $state != failed ]] ||
+         { [[ -e $lock ]] && ! flock -n "$lock" true; }; then
+        echo "Another NixOS installation is running. Wait for it to finish before rebuilding." >&2
+        echo "Check systemctl status $unit and systemctl list-jobs on this host." >&2
+        exit 1
+      fi
+    fi
     case "$1" in
       # Separate steps, so matrix build --stop can end a build and still
       # leave a system that has started changing alone.
@@ -149,6 +164,9 @@ let
           echo "No finished build to switch to." >&2
           exit 1
         fi
+        # The private worker already survives disconnects. Keep activation
+        # in its terminal so --stop-force reaches it as well as nixos-rebuild.
+        export NIXOS_REBUILD_NO_SYSTEMD_RUN=1
         exec nixos-rebuild switch --store-path "$system"
         ;;
       # clean-docker is the part that is safe while a build is running.
@@ -632,7 +650,7 @@ let
           { action = "Ctrl+C"; desc = "Stop following the log. The job continues in the background."; }
           { action = "already busy"; desc = if name == "clean"
             then "During a build, update or security update, skip old builds, unused Nix files and old Matrix images. Clean the rest and show only the cleanup log. Follow a cleanup that is already running."
-            else "Follow the running job, including automatic security updates, without starting another."; }
+            else "Follow the running Matrix job. If another NixOS installation is running outside Matrix, wait for it to finish and try again."; }
           { action = "--log"; desc = "Show the last saved ${name} log, finished or still running, without starting a job."; }
           { action = "--stop"; desc = "Safely end the running ${name} and release its locks.${
             lib.optionalString (name != "clean") " Refuse to interrupt installation."}"; }
