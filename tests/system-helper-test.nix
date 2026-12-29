@@ -4,6 +4,10 @@ let
   pkgs = import nixpkgs { config.allowUnfree = true; };
   inherit (pkgs) lib;
   helper = ../matrix/system/system-helper;
+  expectedPaths = [
+    { source = "/var/lib/matrix-system-helper"; target = "/sandbox/.system-helper"; readOnly = true; }
+    { source = "/home/owner/Matrix"; target = "/sandbox/Matrix"; readOnly = true; }
+  ];
   # Check the actual list of modules passed to nixosSystem, without loading
   # private hardware or evaluating the unrelated services on each machine.
   fleet = (import ../flake.nix).outputs {
@@ -40,14 +44,16 @@ let
               } else { })
             );
             assert file != "openshell-system-helper.json" || (
-              map (p: p.target) data.paths == [ "/sandbox/.system-helper" "/sandbox/skills/system-helper" ]
-              && lib.all (p: p.readOnly) data.paths
+              lib.init data.paths == expectedPaths
+              && (lib.last data.paths).target == "/sandbox/skills/system-helper"
+              && (lib.last data.paths).readOnly
               && lib.hasPrefix "/nix/store/" (lib.last data.paths).source
             );
             assert file != "openshell-system-helper-policy.yaml" || (
               data.network_policies == { }
               && lib.elem "/sandbox/skills/system-helper" data.filesystem_policy.read_only
               && !lib.elem "/sandbox/skills/system-helper" data.filesystem_policy.read_write
+              && !lib.elem "/sandbox/Matrix" data.filesystem_policy.read_write
             );
             prev.writeText file text;
         }) ];
@@ -69,7 +75,7 @@ let
     assert shell.providers == lib.optional withModel "codex";
     assert !shell.network && shell.tcp == { };
     assert map lib.getName shell.packages == [ "system-helper" "matrix" "gnugrep" "gnused" ] ++ lib.optional withModel "codex";
-    assert shell.paths == [ { source = "/var/lib/matrix-system-helper"; target = "/sandbox/.system-helper"; readOnly = true; } ];
+    assert shell.paths == expectedPaths;
     assert lib.hasInfix "openshell-system-helper.json" sandbox.serviceConfig.ExecStart;
     assert !(lib.hasInfix "shell_skills.py" sandbox.preStart);
     assert lib.elem "matrix-system-helper.socket" sandbox.requires;

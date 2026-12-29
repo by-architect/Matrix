@@ -35,12 +35,16 @@ in
       readOnlySkills = true;
       agentInstructions = ''
         Read /sandbox/skills/system-helper/SKILL.md before diagnosing a host.
-        Use only system-helper and the two matrix --log commands for host access.
+        You can read the local host's Matrix configuration at /sandbox/Matrix.
+        Use only system-helper and the two matrix --log commands for host checks.
         Suggest exact repair commands for the user to run outside this shell.
         Never execute repairs, builds or other changes.
       '';
       environment.LANG = "C.UTF-8";
-      paths = [ { source = root; target = "/sandbox/.system-helper"; readOnly = true; } ];
+      paths = [
+        { source = root; target = "/sandbox/.system-helper"; readOnly = true; }
+        { source = "~/Matrix"; target = "/sandbox/Matrix"; readOnly = true; }
+      ];
     } ];
   };
 

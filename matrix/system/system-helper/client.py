@@ -12,6 +12,8 @@ HELP = """Usage: system-helper hosts
        matrix update [NAME] --log
 
 Omit --host for this machine. Use only a name from 'system-helper hosts'.
+Read the local host's ~/Matrix at /sandbox/Matrix (read-only), even when checking a peer.
+
 NixOS commands
   report    Show failed units, disk use and suggested commands to run yourself.
   journalctl [--user] [-b [0|-1|...]] [-k] [-u UNIT] [-p PRIORITY] [-n 1..1000]

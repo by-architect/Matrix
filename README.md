@@ -339,6 +339,7 @@ For direct checks, open `matrix shell system-helper` and run these commands **in
 
 ```sh
 system-helper hosts
+ls /sandbox/Matrix/hosts
 system-helper report
 system-helper systemctl --failed
 system-helper journalctl -b -p err -n 80
@@ -355,7 +356,9 @@ Use the `system-helper` prefix for host tools. A bare `df` shows the sandbox. Ru
 
 The host checks each request against a fixed list. It uses the current machine's outgoing `matrix.machine.access` rules and the trusted host list. Both NixOS peers need the new configuration. For reachable Android phones, the helper supports a few fixed checks over SSH. Use `matrix build PHONE --log` on the computer that built the phone.
 
-The sandbox gets a read-only skill and a private socket. SSH keys, the host filesystem, the general network proxy and build tools stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
+The shell mounts the local host's `~/Matrix` read-only at `/sandbox/Matrix`. The folder must exist when the shell starts. Keep secrets outside it because the shell can read files Git ignores. Open `/sandbox/Matrix/hosts/<name>/default.nix` to compare settings with the logs. The files stay local even with `--host` and may differ from the running system.
+
+The sandbox also gets a read-only skill and a private socket. SSH keys, the rest of the home folder, the general network proxy and build tools stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
 
 #### Independent sandboxes at startup
 

@@ -49,7 +49,9 @@
 #   skills = [ ../../matrix/skills/matrix ];
 # To keep an attached skill read-only, set readOnlySkills = true on that
 # shell. Matrix does this for system-helper on every NixOS host.
+# The shell also mounts this host's ~/Matrix read-only at /sandbox/Matrix.
 #   matrix shell system-helper
+#   ls /sandbox/Matrix/hosts
 #   system-helper --host mjolnir journalctl -b -p err
 #   matrix update mjolnir --log
 # On a machine without a model relay, set services.openshell.proxyKey = null
