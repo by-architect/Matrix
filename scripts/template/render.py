@@ -439,7 +439,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # copies here and to available clipboards on trusted machines that allow
   # each other access through matrix.machine.access.
   #
-  # `matrix build mjolnir --stop` refuses to interrupt installation.
+  # `matrix build mjolnir --stop` stops any build, update, security update or
+  # cleanup on mjolnir. All four commands accept --stop and protect installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
   # With matrix/system/matrix, running `matrix clean` locally permanently empties

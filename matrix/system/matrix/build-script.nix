@@ -81,12 +81,14 @@
       return 0
     fi
     { read -r log; read -r running; read -r host; } < "$BUILD_CURRENT" || true
-    if [[ -z $host ]]; then
+    if [[ -z $running || -z $host ]]; then
       fail "This job started with an older matrix command that cannot stop safely. Let it finish."
       return 1
     fi
-    if [[ $running != "$action" || ( -n $target && $target != "$host" ) ]]; then
-      fail "The job running on $CURRENT_HOST is matrix $running $host. To stop it, run matrix $running $host --stop."
+    # Any action can stop the shared worker. Only a forced stop needs the
+    # original action, since it can interrupt installation.
+    if [[ ( -n $target && $target != "$host" ) || ( $option == --stop-force && $running != "$action" ) ]]; then
+      fail "The job running on $CURRENT_HOST is matrix $running $host."
       return 1
     fi
 
@@ -108,7 +110,7 @@
       fi
     fi
     echo "Stopping matrix $running $host on $CURRENT_HOST."
-    printf '%s\n' "$option" > "$log.stop"
+    printf '%s %s\n' "$action" "$option" > "$log.stop"
     for _ in {1..12}; do
       if [[ $option == --stop ]] && phone_changing "$host" "$log"; then
         refused=1
@@ -233,7 +235,7 @@
           fi
           ;;
         android)
-          if [[ $action != build || ( $# == 3 && ! $3 =~ ^adb(:[a-zA-Z0-9._:-]+)?$ ) ]]; then
+          if [[ ( $action != build && $option != --stop ) || ( $# == 3 && ! $3 =~ ^adb(:[a-zA-Z0-9._:-]+)?$ ) ]]; then
             fail "Usage: matrix build $host [adb|adb:<serial>] [--stop | --stop-force | --log]"
             return 2
           fi

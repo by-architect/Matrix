@@ -200,18 +200,11 @@ Before a build, Matrix checks for 15 GiB free on the Nix store filesystem and 2 
 
 For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running `build`, `update` or `security-update` while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
-To end a job, add `--stop` to the command that started it:
+Add `--stop` to any of the four commands to stop whichever job is running on the selected host. For example, `matrix build --stop` stops a local update, and `matrix update mjolnir --stop` stops a build on mjolnir. This works for automatic jobs and phone builds too. Naming a phone limits the stop to that phone’s build.
 
-| Command | What it stops |
-| --- | --- |
-| `matrix build --stop` | The build running on this machine, including a phone build |
-| `matrix update mjolnir --stop` | The update running on mjolnir |
-| `matrix security-update --stop` | A manual or automatic security update |
-| `matrix clean --stop` | A manual or automatic cleanup. Files already deleted stay deleted. |
+The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. Stopping cleanup cannot restore files it already deleted.
 
-The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. If another kind of job is running, the command leaves it alone and shows how to stop it.
-
-`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, `matrix build mjolnir --stop-force` interrupts the build on mjolnir even at that stage. **This can leave the system partly configured.** Use the same action and host that started the job. Both machines need the updated command for a remote stop with `--stop-force`.
+`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, use `--stop-force` with the original action and host, for example `matrix build mjolnir --stop-force`. **This can leave the system partly configured.** Both machines need the updated command for a remote stop with `--stop-force`.
 
 On NixOS, Matrix keeps the installation in its own worker so a forced stop reaches it. An older build can leave `nixos-rebuild-switch-to-configuration.service` running after its worker exits. Matrix checks for another installation before building and again before changing the default system. If it finds one, run `systemctl list-jobs` on the target host to see what is holding it up. Retry the build once that installation ends.
 
@@ -223,7 +216,7 @@ The gateway waits for `matrix-openshell-images.service`. A named shell such as `
 
 Both stop options let Git finish changing the checkout. Stopping an update restores `flake.lock` unless the change is already committed. In that case the commit stays and the next `matrix update` pushes it.
 
-After `matrix clean --stop`, automatic cleanup waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
+After you stop an automatic cleanup, it waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
 
 These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to build and switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
