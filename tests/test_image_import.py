@@ -32,6 +32,8 @@ def record(name):
         print(os.getpid(), file=f)
 def hang():
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    if case == 'early':
+        os.write(1, b'A')
     time.sleep(20)
 """
 STREAM = COMMON + """
@@ -64,6 +66,10 @@ if case in ('early', 'real', 'space', 'premature', 'lease', 'retry'):
     if case == 'premature':
         sys.exit()
     if case != 'retry' or len(Path('consumers').read_text().splitlines()) == 1:
+        # Wait until the writer has recorded its PID and, for 'early',
+        # installed its signal handler before rejecting the stream.
+        if case in ('early', 'retry'):
+            assert sys.stdin.buffer.read(1) == b'A'
         if case == 'space':
             print('no space left on device', file=sys.stderr)
         elif case in ('lease', 'retry'):

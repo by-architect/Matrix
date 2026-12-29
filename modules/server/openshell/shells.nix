@@ -9,7 +9,7 @@ let
   scripts = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.unions [
-      ./matrix_shell.py ./standalone_shell.py ./codex_preferences.py ./shell_clipboard.py
+      ./matrix_shell.py ./standalone_shell.py ./codex_preferences.py ./shell_clipboard.py ./clean_shells.py
     ];
   };
   tools = import ./tool-config.nix {
@@ -420,6 +420,11 @@ in
       name = "matrix-shell";
       runtimeInputs = [ cli pkgs.openssh pkgs.fzf pkgs.wl-clipboard pkgs.tmux ];
       text = ''
+        if [[ ''${1:-} == --clean ]]; then
+          shift
+          exec ${pkgs.python3}/bin/python3 ${scripts}/clean_shells.py \
+            ${lib.escapeShellArg config.networking.hostName} ${lib.escapeShellArg (builtins.toJSON (names ++ reserved))} "$@"
+        fi
         exec ${pkgs.python3}/bin/python3 ${scripts}/matrix_shell.py \
           ${pkgs.writeText "matrix-shells.json" (builtins.toJSON registry)} "$@"
       '';

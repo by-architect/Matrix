@@ -429,7 +429,9 @@ class Gateway:
             if key in owned:
                 raise ValueError(f"Multiple sandboxes share state: {name}, {owned[key]}")
             owned[key] = name
-        taken = set(inventory)
+        # A deleted retired name would still be ignored on the next stop.
+        # Do not assign that name to a new project environment.
+        taken = set(inventory) | retired
         for path in paths:
             name = owned.get(storage_id(self.host, path)) or readable_name(path, taken)
             taken.add(name)

@@ -16,8 +16,8 @@ toggle_fast_mode = ["alt-o"]
 [tui.keymap.chat]
 # Focus a pending question, or edit the last queued message if none remain.
 edit_queued_message = ["alt-enter", "alt-up"]
-increase_reasoning_effort = ["shift-up", "ctrl-x =", "ctrl-x ctrl-="]
-decrease_reasoning_effort = ["shift-down", "ctrl-x minus", "ctrl-x ctrl-minus", "ctrl-x ctrl-_"]
+increase_reasoning_effort = ["shift-k", "ctrl-x =", "ctrl-x ctrl-="]
+decrease_reasoning_effort = ["shift-j", "ctrl-x minus", "ctrl-x ctrl-minus", "ctrl-x ctrl-_"]
 # Shift+Tab is reserved. Use Claude's alternate permission shortcut.
 next_permission_mode = ["alt-m"]
 

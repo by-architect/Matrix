@@ -708,7 +708,7 @@ step_next() {
   say "Open a new terminal to use these commands."
   say "  matrix build       pull main in ~/Matrix and rebuild in the background"
   say "  matrix update      pull main, update the flake, commit and push flake.lock, then build"
-  say "  matrix clean       clean up Nix and Docker and permanently empty your home Trash"
+  say "  matrix clean       clean up Nix, temporary files and Docker (preview with --dry-run)"
   say "  matrix build --stop  safely stop any running build, update, security update or cleanup"
   say "  matrix build --log   show the last build log (also for update and clean)"
   say "  $script --update"
