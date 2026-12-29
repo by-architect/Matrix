@@ -561,6 +561,7 @@ let
           { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
           { action = "clean [host]"; desc = "Clean up Nix and Docker. Local runs also permanently empty your home Trash."; }
           { action = "<any of these> --stop"; desc = "Safely stop that job, like matrix build --stop or matrix update mjolnir --stop"; }
+          { action = "<any of these> --stop-force"; desc = "Interrupt even during installation. This can leave the system partly configured."; }
           { action = "<any of these> --log"; desc = "Show the last log of that job, like matrix build --log"; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
@@ -616,7 +617,7 @@ let
     # own; the rest get one made from their line (see printer-helper-lib).
     topics = map (name: {
       inherit name;
-      usage = "matrix ${name} [host] [--stop | --log]";
+      usage = "matrix ${name} [host] [--stop | --stop-force | --log]";
       description = {
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
         update = "Pull main in ~/Matrix, update the flake, commit only flake.lock, push and rebuild.";
@@ -634,7 +635,10 @@ let
             else "Follow the running job, including automatic security updates, without starting another."; }
           { action = "--log"; desc = "Show the last saved ${name} log, finished or still running, without starting a job."; }
           { action = "--stop"; desc = "Safely end the running ${name} and release its locks.${
-            lib.optionalString (name != "clean") " Once the new system is being installed, it has to finish."}"; }
+            lib.optionalString (name != "clean") " Refuse to interrupt installation."}"; }
+          { action = "--stop-force"; desc = if name == "clean"
+            then "Same as --stop for cleanup. Files already deleted stay deleted."
+            else "Interrupt even during installation, as in matrix ${name} mjolnir --stop-force. This can leave the system partly configured."; }
         ] ++ lib.optionals (name == "clean") [
           { action = "Trash"; desc = "Only your home Trash on the system disk. Remote runs and Trash on mounted drives are excluded."; }
           { action = "Docker"; desc = "If Docker is running, remove unused build cache, untagged images and old Matrix images. Keep current system and project images, other tagged images and anything used by a container."; }

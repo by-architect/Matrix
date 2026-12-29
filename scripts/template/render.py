@@ -427,6 +427,9 @@ EVERY_MACHINE_SETTINGS = r'''
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
+  # `matrix build mjolnir --stop` refuses to interrupt installation.
+  # `matrix build mjolnir --stop-force` can leave the system partly configured.
+  #
   # With matrix/system/matrix, running `matrix clean` locally permanently empties
   # your home Trash on the system disk. It also asks Docker, if running, to
   # remove unused build cache, unused untagged images and old Matrix images.
@@ -543,7 +546,7 @@ def host_template():
         "",
         "let",
         '  net = (import ../../matrix/helpers/network-helper.nix { }).forHost "<name>";',
-        '  user = vault."host-<name>".user;   # the main user: the user of this machine's vault item',
+        '  user = vault."host-<name>".user;   # the main user: the user of this machine\'s vault item',
         '  home = "/home/${user}";',
         "  vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (nx-vault list)",
         '  me = vault."host-<name>";   # this machine\'s data: its vault note (setup-vault-hosts.sh makes it)',

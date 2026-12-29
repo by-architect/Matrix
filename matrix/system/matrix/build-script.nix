@@ -72,7 +72,7 @@
   # user, that also reaches the build that sudo runs as root. The worker
   # then cleans up and its file locks end with it.
   stop_build() {
-    local action="$1" target="$2"
+    local action="$1" target="$2" option="$3"
     local log="" running="" host="" pid="" rc="" refused="" worker
     local -a workers=(main clean)
     BUILD_DIR="$HOME/.local/state/matrix/builds"
@@ -102,18 +102,28 @@
       return 1
     fi
 
-    # The worker holds this lock while it installs the new system, and
-    # for a moment while Git changes the checkout. A cleanup never takes
-    # it, so an installation next to it must not keep it from stopping.
-    exec 7>>"$BUILD_DIR/stop.lock"
-    if { [[ $running != clean ]] && ! flock -w 5 7; } || phone_changing "$host" "$log"; then
-      fail "matrix $running $host is already installing. Stopping now could leave it half done, so let it finish."
-      return 1
+    # Both stop modes let Git finish changing the checkout. A concurrent
+    # cleanup runs independently and never touches either lock.
+    if [[ $running != clean ]]; then
+      exec 6>>"$BUILD_DIR/checkout.lock"
+      if ! flock -w 5 6; then
+        fail "Git is changing the checkout on $CURRENT_HOST. Try again in a moment."
+        return 1
+      fi
+      if [[ $option == --stop-force ]]; then
+        echo "Warning! Interrupting installation can leave $host partly configured." >&2
+      else
+        exec 7>>"$BUILD_DIR/stop.lock"
+        if ! flock -w 5 7 || phone_changing "$host" "$log"; then
+          fail "matrix $running $host is already installing. Stopping now could leave it half done. To interrupt it anyway, run matrix $running $host --stop-force."
+          return 1
+        fi
+      fi
     fi
     echo "Stopping matrix $running $host on $CURRENT_HOST."
-    : > "$log.stop"
+    printf '%s\n' "$option" > "$log.stop"
     for _ in {1..12}; do
-      if phone_changing "$host" "$log"; then
+      if [[ $option == --stop ]] && phone_changing "$host" "$log"; then
         refused=1
         rm -f -- "$log.stop"
         break
@@ -122,7 +132,7 @@
       if timeout 5 tail --pid="$pid" -s 0.1 -f /dev/null; then break; fi
     done
     if [[ -n $refused ]]; then
-      fail "matrix $running $host started installing before it could stop. Let it finish."
+      fail "matrix $running $host started installing before it could stop. Interrupting it with matrix $running $host --stop-force could leave it half done."
       return 1
     fi
     if [[ -s $log.status ]]; then read -r rc < "$log.status"; fi
@@ -221,9 +231,9 @@
     shift
     for arg in "$@"; do
       case "$arg" in
-        --stop | --log)
+        --stop | --stop-force | --log)
           if [[ -n $option && $option != "$arg" ]]; then
-            fail "Use either --stop or --log."
+            fail "Use only one of --stop, --stop-force or --log."
             return 2
           fi
           option="$arg"
@@ -234,7 +244,7 @@
     set -- "''${words[@]}"
     local action="$1" host="''${2:-$CURRENT_HOST}" phone="" ip port user system adb rc=0
     if [[ $# -gt 3 || ! $host =~ ^[a-zA-Z0-9][a-zA-Z0-9_-]*$ ]]; then
-      fail "Usage: matrix $action [host] [--stop | --log]"
+      fail "Usage: matrix $action [host] [--stop | --stop-force | --log]"
       return 2
     fi
     if [[ $host != "$CURRENT_HOST" ]]; then
@@ -256,7 +266,7 @@
           ;;
         android)
           if [[ $action != build || ( $# == 3 && ! $3 =~ ^adb(:[a-zA-Z0-9._:-]+)?$ ) ]]; then
-            fail "Usage: matrix build $host [adb|adb:<serial>] [--stop | --log]"
+            fail "Usage: matrix build $host [adb|adb:<serial>] [--stop | --stop-force | --log]"
             return 2
           fi
           phone="$host"
@@ -270,13 +280,16 @@
       esac
     fi
     if [[ $# == 3 && -z $phone ]]; then
-      fail "Usage: matrix $action [host] [--stop | --log]"
+      fail "Usage: matrix $action [host] [--stop | --stop-force | --log]"
       return 2
     fi
     if [[ -n $option ]]; then
-      # Without a phone's name, use any job of that kind on this machine.
-      if [[ $host == "$CURRENT_HOST" ]]; then host=""; fi
-      if [[ $option == --log ]]; then last_log "$action" "$host"; else stop_build "$action" "$host"; fi
+      # A force stop addressed to a computer must never interrupt a phone
+      # build running there. A remote request always names the computer.
+      if [[ $host == "$CURRENT_HOST" && ( $option != --stop-force || ( $# == 1 && $origin == local ) ) ]]; then
+        host=""
+      fi
+      if [[ $option == --log ]]; then last_log "$action" "$host"; else stop_build "$action" "$host" "$option"; fi
       return
     fi
     follow_build "$action" "$host" "$phone" "$origin"
