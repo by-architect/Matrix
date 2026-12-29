@@ -665,7 +665,7 @@ let
           { action = "shells"; desc = "Same as shell. Use matrix shells list to see the sandboxes on this machine"; }
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
-          { action = "vault"; desc = "The vault the builds read: pull, list, renew, …, and create-key <name> (a new key, stored by itself)"; }
+          { action = "vault"; desc = "Manage Vaultwarden settings, refresh keys and update the local copy"; }
           { action = "miracast"; desc = "Miracast: send this screen to a TV, receive a phone's screen here, status"; }
         ];
       }

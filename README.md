@@ -1716,6 +1716,48 @@ This module backs up a manually installed debug copy of DicioAndroid. Logos now 
 
 Run `matrix vault pull` before using a server script or a manual build. The rebuild commands do this automatically. On a machine without the Matrix command, use `nx-vault pull`. Use `matrix vault status` to check the local copy without displaying passwords.
 
+#### Manage settings and keys
+
+`matrix vault` groups commands by task. Lists show names from the local copy without revealing values. Run `matrix vault pull` to see changes made elsewhere. Edits use the primary Vaultwarden and check the item's revision before saving. The commands read back the result and refresh the local copy. You can use current names even when `config list` shows an older stored name such as `matrix-system-services`.
+
+| Command | Result |
+| --- | --- |
+| `matrix vault config list` | Find configuration notes and the names of their settings. |
+| `matrix vault config add demo` | Create `config-demo` with a hidden JSON settings object. |
+| `matrix vault config edit services roomIds` | Edit just the room list used by the Karakeep collector. |
+| `matrix vault config edit wifi --field networks` | Edit a different JSON field. |
+| `matrix vault config remove demo` | Move the entire note to the trash after confirmation. |
+| `matrix vault key list` | See keys and their refresh methods. |
+| `matrix vault key add demo --generate hex:64` | Generate a key and save it as `key-demo` with its generation rule. |
+| `matrix vault key edit demo --expiry never` | Change the expiry and keep the current key. |
+| `matrix vault key edit demo` | Paste a replacement key at a hidden prompt. |
+| `matrix vault key remove demo` | Move the key to the trash after confirmation. |
+| `matrix vault item list` | See Matrix items and their field names, including host and service notes. |
+| `matrix vault item add service-demo key` | Create a note with a hidden field. Use `item edit service-demo key` to change it. |
+| `matrix vault item remove service-demo` | Move the item to the trash after confirmation. |
+
+For one property, use `config add demo enabled`, `config edit demo enabled` or `config remove demo enabled`. The last command removes just that property. The first two open a private temporary file with `VISUAL`, `EDITOR` or Vim. You can also pipe JSON into them, for example `printf 'true' | matrix vault config add demo enabled`. Keep secrets out of your command history. Each removal asks first unless you pass `--yes`.
+
+The room list on mjolnir stores the local part of each Matrix room ID, including the leading `!`. The host appends the server name. **An empty list collects from every room.** Rebuild mjolnir after changing this list.
+
+#### Refresh a key
+
+`matrix vault create-key list` shows installed makers and discovers keys by the `key-` prefix, including keys without an expiry or a generation rule. Run `matrix vault create-key demo` or `matrix vault create-key key-demo` to refresh a saved key. An installed maker takes precedence over a short name.
+
+**Deezer** — Run `matrix vault create-key deezer`. Sign in to Deezer, copy the value of the `arl` cookie from your browser and paste it at the hidden prompt. The command updates `key-deezer` or the key field of the older Deezer login. Rebuild the machines that use the cookie, then check with `sm music lists login`.
+
+The `generate` field controls the next refresh. For example, `matrix vault key edit demo --generate https://example.invalid/keys` changes the method and keeps the current key.
+
+| Method | How it works |
+| --- | --- |
+| `hex:64`, `base64:44`, `base64url:44`, `alnum:32`, `password:32` | Generate the requested number of characters and save them automatically. |
+| `uuid`, `sha1`, `sha256`, `sha512`, `wireguard`, `ed25519`, `rsa:4096` | Generate a new value or key pair. |
+| `https://example.invalid/keys` | Show the page address and wait for the replacement value. |
+| `manual` or no method | Ask for a hidden value. Deezer also shows its sign-in address. |
+| `matrix vault create-key t3` | Run a maker registered on this machine. Only installed makers can run. |
+
+An empty reply cancels the change. Saving a key updates Vaultwarden and the local copy. Rebuild machines that read the value at build time. For an external service, change the credential there as well if needed.
+
 #### Import private settings before the first rebuild
 
 Run `~/Projects/MatrixProject/scripts/setup-vault-private.sh` from the updated branch on the machine signed in to Vaultwarden. The script reads `~/Projects/MatrixProject/secrets/vault-private/settings.json` with owner-only permissions. Keep this file and the recovery archive outside the repository.

@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import select
 import subprocess
 import sys
 import tempfile
@@ -552,27 +553,274 @@ class VaultNames(unittest.TestCase):
                 self.assertEqual(set(json.loads(command.call_args.kwargs["input"])), expected)
 
     def test_shell_readers_and_generators_accept_both_names(self):
-        makers = self.cache.with_name("makers.json")
-        makers.write_text("{}")
-        dispatcher = evaluate("import ./matrix/system/nx-vault/matrix-vault-script.nix {}")
-        shim = """
-            help_wanted() { return 1; }
-            sample_vault() { printf '%s %s' "$1" "$2"; }
-            NX_VAULT=sample_vault
-        """
-        env = {**os.environ, "MATRIX_VAULT_FILE": v.COPY_FILE, "VAULT_COPY": v.COPY_FILE,
-               "KEY_MAKERS_JSON": str(makers)}
+        env = {**os.environ, "MATRIX_VAULT_FILE": v.COPY_FILE}
         for stored, requested in [("ssh-main", "matrix-ssh-main"), ("matrix-ssh-main", "ssh-main")]:
-            v.write_private(v.COPY_FILE, {"items": {stored: {"pub": "sample"}},
-                                          "expiries": [{"name": stored, "generate": "ed25519"}]})
+            self.ciphers.clear()
+            item = self.add(stored, fields=self.fields(pub="sample", generate="ed25519"))
+            self.cli("pull")
             pub = subprocess.check_output(
                 ["bash", "-ec", "source scripts/lib-host-data.sh; vault_ssh_field main pub"],
                 cwd=ROOT, env=env, text=True)
             self.assertEqual(pub.strip(), "sample")
-            command = subprocess.check_output(
-                ["bash", "-ec", shim + dispatcher, "matrix-vault", "create-key", requested],
-                cwd=ROOT, env=env, text=True)
-            self.assertEqual(command, f"renew {requested}")
+            self.cli("create-key", requested)
+            saved = json.loads(self.cache.read_text())["items"][stored]
+            self.assertEqual(saved["_id"], item)
+            self.assertTrue(saved["pub"].startswith("ssh-ed25519 "))
+
+    def saved(self, name):
+        return json.loads(self.cache.read_text())["items"][name]
+
+    def test_config_lifecycle_and_long_single_property(self):
+        self.cli("config", "add", "sample", stdin='{"other":true}')
+        self.cli("config", "add", "config-sample", "nested", stdin='["one"]')
+        payload = ["sensitive" * 1400]
+        self.cli("config", "edit", "sample", "nested", stdin=json.dumps(payload))
+        result = self.saved("config-sample")
+        self.assertEqual(json.loads(result["settings"]), {"other": True, "nested": payload})
+        self.assertEqual(result["folder"], "Matrix")
+        listed = self.cli("config", "list", "sample")
+        self.assertIn("nested", listed)
+        self.assertNotIn("sensitive", listed)
+        self.cli("config", "remove", "sample", "nested", "--yes")
+        self.assertEqual(json.loads(self.saved("config-sample")["settings"]), {"other": True})
+        with patch.object(v, "ask", return_value="n"):
+            self.cli("config", "remove", "sample", fail=True)
+        self.assertNotIn("deletedDate", self.ciphers[result["_id"]])
+        self.cli("config", "remove", "sample", "--yes")
+        self.assertIn("deletedDate", self.ciphers[result["_id"]])
+        self.assertNotIn("config-sample", json.loads(self.cache.read_text())["items"])
+
+    def test_existing_services_and_wifi_notes_keep_their_names_and_fields(self):
+        old = self.add("matrix-system-services", fields=self.fields(
+            settings='{"roomIds":["!sample"],"calendar":"private"}', notesField="preserved"))
+        wifi = self.add("wifi", fields=self.fields(networks='{"a":{}}'))
+        self.cli("config", "edit", "services", "roomIds", stdin='["!sample","!other"]')
+        self.cli("config", "edit", "config-wifi", "--field", "networks", stdin='{"a":{},"b":{}}')
+        self.assertEqual(self.writes, [old, wifi])
+        self.assertIn("stored as matrix-system-services", self.cli("config", "list"))
+        self.assertEqual(self.saved("matrix-system-services")["notesField"], "preserved")
+        shared = evaluate('builtins.toJSON (import ./matrix/helpers/private-settings.nix {}).services', self.cache)
+        self.assertEqual(json.loads(shared), {"roomIds": ["!sample", "!other"], "calendar": "private"})
+        self.assertIn("b", json.loads(self.saved("wifi")["networks"]))
+        for invalid in ('{}', '["!sample:example.invalid"]', '["Photos"]'):
+            self.cli("config", "edit", "services", "roomIds", stdin=invalid, fail=True)
+        self.cli("config", "edit", "services", "roomIds", stdin='["!sample", "!other"]')
+        self.cli("config", "remove", "wifi", "--field", "networks", "--yes", fail=True)
+        self.assertEqual(self.writes, [old, wifi])
+
+    def test_invalid_settings_conflicts_and_stale_edits_stop(self):
+        item = self.add("config-sample", fields=self.fields(settings='{"enabled":true}'))
+        for invalid in ["{secret", "null", '{"enabled":1,"enabled":2}', '{"bad": NaN}']:
+            self.cli("config", "edit", "sample", stdin=invalid, fail=True)
+            self.assertNotIn("secret", self.message)
+        self.cli("config", "add", "sample", stdin="{}", fail=True)
+        self.cli("config", "edit", "missing", stdin="{}", fail=True)
+        self.cli("config", "remove", "sample", "missing", "--yes", fail=True)
+        self.stale = item
+        self.cli("config", "edit", "sample", stdin="{}", fail=True)
+        self.ciphers[item]["revisionDate"] = "another revision"
+        self.cli("config", "remove", "sample", "--yes", fail=True)
+        self.assertFalse(self.writes)
+
+    def test_private_editor_edits_only_the_target_and_cleans_up(self):
+        self.add("config-sample", fields=self.fields(settings='{"flag":false,"token":"hidden sample"}'))
+        def editor(argv, check):
+            self.edited = Path(argv[-1])
+            self.assertEqual(self.edited.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(self.edited.read_text(), "false\n")
+            self.edited.write_text("true")
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache.parent), EDITOR="sample-editor"), \
+                patch("subprocess.run", side_effect=editor), patch.object(io, "StringIO", Terminal):
+            self.cli("config", "edit", "sample", "flag")
+        self.assertEqual(json.loads(self.saved("config-sample")["settings"]), {"flag": True, "token": "hidden sample"})
+        self.assertFalse(self.edited.exists())
+
+    def test_dynamic_keys_without_expiry_and_with_legacy_names(self):
+        self.add("matrix-key-tailscale", fields=self.fields(key="secret", generate="https://example.invalid/token"))
+        self.add("key-without-metadata", fields=self.fields(key="secret"))
+        self.add("key-test", fields=self.fields(generate="hex:28"))
+        self.add("private.example", fields=self.fields(password="secret"))
+        self.add("key-archived", archivedDate="yesterday")
+        self.cli("pull")
+        result = self.cli("create-key", "list")
+        self.assertEqual(self.cli("create-key"), result)
+        for name in ("key-tailscale", "website", "key-without-metadata", "manual", "hex:28"):
+            self.assertIn(name, result)
+        for private in ("private.example", "secret", "archived", "example.invalid"):
+            self.assertNotIn(private, result)
+        self.cli("create-key", "tailscale", stdin="new-value\n")
+        self.assertIn("https://example.invalid/token", self.message)
+        self.assertNotIn("new-value", self.message)
+        self.assertEqual(self.saved("matrix-key-tailscale")["key"], "new-value")
+        self.cli("create-key", "key-without-metadata", stdin="replacement")
+        self.assertEqual(self.saved("key-without-metadata")["key"], "replacement")
+
+    def test_key_lifecycle_and_metadata_only_edit(self):
+        self.cli("key", "add", "sample", "--generate", "hex:46", "--expiry", "2035-08-02")
+        sample = self.saved("key-sample")
+        self.assertRegex(sample["key"], "^[0-9a-f]{46}$")
+        self.assertNotIn(sample["key"], self.message)
+        self.cli("key", "edit", "sample", "--generate", "base64url:51")
+        self.assertEqual(self.saved("key-sample")["key"], sample["key"])
+        self.cli("create-key", "sample")
+        refreshed = self.saved("key-sample")
+        self.assertRegex(refreshed["key"], "^[a-zA-Z0-9_-]{51}$")
+        self.assertEqual(refreshed["expire"], "2035-08-02")
+        self.assertEqual(refreshed["_id"], sample["_id"])
+        self.cli("key", "edit", "key-sample", stdin="new-value")
+        self.assertEqual(self.saved("key-sample")["key"], "new-value")
+        self.cli("key", "remove", "sample", "--yes")
+        self.assertIn("deletedDate", self.ciphers[sample["_id"]])
+
+    def test_deezer_login_and_dedicated_key(self):
+        for legacy in (True, False):
+            self.ciphers.clear()
+            name = "deezer.android.app" if legacy else "key-deezer"
+            if legacy:
+                self.add_login(name, "test", "unchanged", folder=None, key="previous")
+            else:
+                self.add(name, fields=self.fields(key="previous"))
+            self.cli("pull")
+            self.assertIn("key-deezer", self.cli("create-key", "list"))
+            self.cli("create-key", "deezer", stdin="updated")
+            self.assertIn("arl cookie", self.message)
+            self.assertIn("https://www.deezer.com/", self.message)
+            self.assertNotIn("updated", self.message)
+            self.assertEqual(self.saved(name)["key"], "updated")
+            if legacy:
+                self.assertEqual(self.saved(name)["password"], "unchanged")
+                self.cli("key", "remove", "deezer", "--yes", fail=True)
+            self.assertEqual(evaluate('(import ./matrix/helpers/vault.nix {})."key-deezer".key', self.cache), "updated")
+
+    def test_bad_generators_empty_and_duplicate_names_leave_data_alone(self):
+        self.add("key-unknown", fields=self.fields(key="sample", generate="shell:example"))
+        self.add("key-loop", fields=self.fields(generate="matrix vault create-key loop"))
+        self.add("key-example", fields=self.fields(generate="https://example.invalid/"))
+        self.add("key-tailscale")
+        self.add("tailscale")
+        for name in ("unknown", "loop", "example", "missing", "tailscale"):
+            self.cli("create-key", name, fail=True)
+        for bad in ("hex:no", "rsa:123", "alnum:999999", "https://user:password@example.invalid"):
+            self.cli("key", "add", "demo", "--generate", bad, fail=True)
+        self.cli("key", "add", "demo", "--expiry", "bad", stdin="secret", fail=True)
+        self.assertFalse(self.writes)
+
+    def test_note_fields_and_ignored_writes(self):
+        self.cli("item", "add", "service-demo", "key", stdin="original")
+        self.cli("item", "edit", "service-demo", "host", stdin="example.invalid")
+        note = self.saved("service-demo")
+        self.assertEqual(note["key"], "original")
+        self.assertEqual(note["host"], "example.invalid")
+        self.ignore = note["_id"]
+        self.cli("item", "edit", "service-demo", "key", stdin="other", fail=True)
+        self.assertIn("verify", self.message)
+        self.ignore = None
+        self.cli("item", "remove", "service-demo", "--yes")
+        self.assertIn("deletedDate", self.ciphers[note["_id"]])
+
+    def test_renew_accepts_manual_keys_and_keeps_unrelated_login_fields(self):
+        self.add_login("key-sample", "owner", "keep", key="a" * 9500, generate="manual")
+        with patch.dict(os.environ, NX_VAULT_YES="1", NX_VAULT_NEW_VALUE="fresh", NX_VAULT_NEW_EXPIRE="never"):
+            self.cli("renew", "key-sample")
+            self.cli("key", "remove", "sample", fail=True)
+        note = self.saved("key-sample")
+        self.assertEqual((note["key"], note["password"], len(self.writes)), ("fresh", "keep", 1))
+
+    def test_stale_values_and_failed_maker_writes_are_detected(self):
+        item = self.add("key-demo", fields=self.fields(key="before", generate="hex:42"))
+        self.stale = item
+        self.cli("create-key", "demo", fail=True)
+        self.assertFalse(self.writes)
+        self.stale, self.ignore = None, item
+        maker = self.cache.with_name("maker.json")
+        maker.write_text(json.dumps({"demo": {"program": "/fake/demo", "description": "Test"}}))
+        with patch.dict(os.environ, MATRIX_VAULT_KEY_MAKERS=str(maker)), patch("subprocess.run") as run:
+            run.return_value.stdout = b'{"items":[{"name":"key-demo","fields":{"key":"ignored"}}]}'
+            self.cli("create-key", "demo", fail=True)
+            self.assertIn("Could not verify", self.message)
+            self.assertNotIn("ignored", self.message)
+
+    def test_full_key_names_custom_methods_and_legacy_explicit_renewal(self):
+        self.add("key-server-sample", fields=self.fields(generate="hex:32"))
+        self.add("key-custom", folder=None, fields=self.fields(generate="uuid"))
+        self.add_login("personal.example", "sample", "old", folder=None, generate="password:26")
+        self.cli("create-key", "server-sample")
+        self.assertRegex(self.saved("key-server-sample")["key"], "^[0-9a-f]{32}$")
+        self.cli("create-key", "key-custom")
+        self.assertEqual(len(self.saved("key-custom")["key"]), 36)
+        self.cli("create-key", "personal.example")
+        self.assertEqual(len(self.saved("personal.example")["password"]), 26)
+        self.assertNotIn("personal.example", self.cli("create-key", "list"))
+
+    def test_installed_maker_and_stored_reference(self):
+        makers = self.cache.with_name("makers.json")
+        makers.write_text(json.dumps({"example": {"program": "/fake/example", "description": "Example maker"}}))
+        self.add("key-example", fields=self.fields(key="old", generate="matrix vault create-key example"))
+        self.cli("pull")
+        with patch.dict(os.environ, MATRIX_VAULT_KEY_MAKERS=str(makers)), patch("subprocess.run") as run:
+            self.assertIn("Example maker", self.cli("create-key", "list"))
+            run.return_value.stdout = b'{"items":[{"name":"key-example","fields":{"key":"fresh"}}]}'
+            self.cli("create-key", "key-example", "--option")
+            self.assertEqual(run.call_args.args[0], ["/fake/example", "--option"])
+            self.assertEqual(self.saved("key-example")["key"], "fresh")
+            run.return_value.stdout = b'{"items":[]}'
+            self.cli("create-key", "example")
+            run.return_value.stdout = b"not JSON"
+            self.cli("create-key", "example", fail=True)
+            self.assertEqual(len(self.writes), 1)
+
+    def test_wrapper_lists_makers_and_waits_for_hidden_input(self):
+        makers = self.cache.with_name("makers.json")
+        makers.write_text('{"demo":{"program":"/fake/example","description":"Demo maker"}}')
+        dispatcher = evaluate("import ./matrix/helpers/printer-helper-lib.nix {}") + evaluate(
+            "import ./matrix/system/nx-vault/matrix-vault-script.nix {}")
+        client = self.cache.with_name("nx-vault")
+        client.write_text(f"#!{sys.executable} -I\n" + """
+import runpy
+suite = runpy.run_path("tests/nx-vault-names-test.py")
+fixture = suite["VaultNames"]()
+fixture.setUp()
+try:
+    fixture.add("key-demo-site", fields=fixture.fields(generate="https://example.invalid/replace"))
+    fixture.cli("pull")
+    status = suite["v"].main()
+    if fixture.writes:
+        assert fixture.saved("key-demo-site")["key"] == "private-input"
+finally:
+    fixture.doCleanups()
+raise SystemExit(status)
+""")
+        client.chmod(0o700)
+        env = {**os.environ, "NX_VAULT": str(client), "KEY_MAKERS_JSON": str(makers)}
+        env.pop("NX_VAULT_NEW_VALUE", None)
+        command = ["bash", "-euc", dispatcher, "matrix-vault", "create-key"]
+        listing = subprocess.check_output(command + ["list"], cwd=ROOT, env=env, text=True)
+        self.assertIn("Demo maker", listing)
+        self.assertIn("key-demo-site", listing)
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        with subprocess.Popen(command + ["demo-site"], cwd=ROOT, env=env, stdin=slave, stdout=slave, stderr=slave,
+                              start_new_session=True) as proc:
+            output = b""
+            try:
+                while b"(hidden)" not in output:
+                    self.assertTrue(select.select([master], [], [], 5)[0], "Missing key prompt")
+                    output += os.read(master, 4096)
+                self.assertIn(b"https://example.invalid/replace", output)
+                self.assertIsNone(proc.poll())
+                os.write(master, b"private-input\n")
+                self.assertEqual(proc.wait(timeout=5), 0)
+                while select.select([master], [], [], 0)[0]:
+                    output += os.read(master, 4096)
+            finally:
+                if proc.poll() is None:
+                    proc.kill()
+        self.assertNotIn(b"private-input", output)
+        self.assertIn(b"Verified key-demo-site", output)
 
 
 if __name__ == "__main__":

@@ -867,8 +867,8 @@ in
 
           It stops working after a few months, or when Deezer ends the
           session: downloads then fail and `sm music lists login` says so.
-          Copy a new one from the `arl` cookie of deezer.com (logged in, in a
-          browser) into the vault and rebuild.
+          Run `matrix vault create-key deezer`, paste the new `arl` cookie
+          value from your signed-in browser and rebuild.
 
           Private: set it in the host file from the vault.
         '';

@@ -273,8 +273,7 @@
     SM_ARL_REFUSED=1
     printf '%s\n' \
       "Deezer refused the login: the ARL has expired" \
-      "copy a new one from the arl cookie of deezer.com (logged in, in a browser)" \
-      "into the vault (deemix.deezer-arl) and rebuild" > "$log"
+      "run matrix vault create-key deezer and rebuild this machine" > "$log"
   }
 
   # Fetch one normalized row into `work`, whichever source it came from.
@@ -294,7 +293,7 @@
         # either.
         if [ ! -s "$SM_DEEMIX_DIR/.arl" ]; then
           fail "no Deezer ARL at $SM_DEEMIX_DIR/.arl"
-          note "it is written at activation — rebuild, or check deemix.deezer-arl in the vault"
+          note "Check key-deezer with matrix vault key list deezer, then rebuild this machine."
           return 1
         fi
         # Once Deezer has turned the ARL down, it turns down every other song
@@ -1847,7 +1846,7 @@ tr '\n' '\0' | xargs -0 -r -P $SM_DEEP_JOBS -I{} sh -c 'e=\$(ffmpeg -v error -i 
     local summary="$1" rc="$2" marker="$SM_STATE_DIR/music-lists.login-failed" n_new n_failed
     if [ "$rc" -eq 2 ]; then
       if [ -z "$(find "$marker" -mmin -1440 2>/dev/null)" ]; then
-        sm_music_log fail music-lists "Deezer refused the login: the ARL (deemix.deezer-arl) has expired" ""
+        sm_music_log fail music-lists "Deezer refused the login. Run matrix vault create-key deezer and rebuild." ""
         touch "$marker"
       fi
       return 0
