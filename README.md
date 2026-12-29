@@ -186,15 +186,23 @@ Run these commands from any folder. Leave off the host name to work on the curre
 | `matrix build [host]` | Pull the latest `main` in `~/Matrix`, refresh the vault and switch to the new NixOS system. |
 | `matrix update [host]` | Pull `main`, run `nix flake update`, commit changes to `flake.lock` alone and push to the configured repository. Then refresh the vault and build. |
 | `matrix security-update [host]` | Check the running system for known security problems and apply a tested Nixpkgs update when one is available. |
-| `matrix clean [host]` | Delete old system and user generations, collect unused Nix files and clean up Docker. Local runs also **permanently empty your home Trash**. This can remove Nix rollback options. |
+| `matrix clean [host]` | Collect unreachable Nix files, deduplicate the store, apply system temporary-file rules and clean up Docker. |
+| `matrix clean [host] --deep` | Also remove unused tagged images, old Nix generations and archived logs. Local runs **permanently empty your home Trash**. |
+| `matrix clean [host] --openshell` | Review obsolete OpenShell environments and remove only the ones you select and confirm. |
+| `matrix clean [host] --dry-run` | Preview cleanup candidates without deleting anything. Also works with `--deep` or `--openshell`. |
+| `matrix clean [host] --report` | Show storage use for the system disk, Nix store, temporary directories, journals, Docker and local home Trash. |
 
-`matrix clean` empties the current user's `~/.local/share/Trash` (or `$XDG_DATA_HOME/Trash`) only inside the home folder on the system disk. It skips redirected Trash folders and leaves mounted drives alone. Running `matrix clean mjolnir` from another machine leaves both machines' Trash untouched.
+Routine cleanup keeps all Nix generations, tagged images, archived journals and Trash. Deduplicating the Nix store can cause heavy disk activity. The system's temporary-file rules decide what expires. If Docker is running, Matrix removes dangling images and eligible build cache older than seven days. Later builds may take longer. Docker errors appear in the log and the rest of cleanup continues.
 
-If Docker is running on the selected host, Matrix removes unused build cache and unused untagged images. On OpenShell hosts it also removes old Matrix images from previous builds. It keeps the versions selected by the installed system and saved project package lists, including images that have no container yet.
+Run `matrix clean --deep --dry-run` before a deep cleanup to review the effects. **Deep cleanup can remove rollback options and diagnostic history.** It removes eligible system and user generations older than 30 days. It removes archived journal files older than 14 days, then trims the archives to 1G. Active logs can keep total usage above that limit. Docker removes all images unused by running or stopped containers, including locally built Matrix images. You may need to download or rebuild them. Neither routine nor deep cleanup prunes containers, volumes or networks.
 
-Cleanup leaves running and stopped containers, their images, other tagged images, volumes and networks alone. Docker errors appear in the cleanup log and the rest of the cleanup continues.
+Only a **local** `matrix clean --deep` empties the current user's `~/.local/share/Trash` (or `$XDG_DATA_HOME/Trash`) inside the home folder on the system disk. It skips redirected Trash folders and leaves mounted drives alone. Running `matrix clean mjolnir --deep` from another machine leaves both machines' Trash untouched.
 
-**Cleanup waits for a safe time.** During a build, update, security update, NixOS activation or Docker image import, `matrix clean` reports the busy operation and exits with code 75 without deleting anything. Retry a manual cleanup when the operation ends. The automatic timer checks again on its own. Matrix holds the same host lock for Docker imports, old image removal and both prune commands.
+Use `matrix clean --openshell --dry-run` to list retired project environments and shells removed from the host settings. Only stopped or completed environments qualify. Run `matrix clean --openshell` in a terminal, enter the exact names separated by spaces, then type `delete` to confirm. Press Enter at the first prompt to cancel. Removing an environment permanently discards its private files. Shared volumes stay intact. This mode runs separately from routine and deep cleanup.
+
+Previews, reports and OpenShell review run in the foreground without replacing the cleanup log. Previews show current candidates and retention rules. Docker and Nix decide what can be freed when cleanup runs.
+
+**During a build, update, security update, NixOS activation or Docker image import**, routine and deep cleanup exit with code 75 without deleting anything. Retry a manual cleanup when the operation ends. The automatic timer checks again on its own. Matrix uses the same lock for Docker imports and both prune commands.
 
 Before a build, Matrix checks for 15 GiB free on the Nix store filesystem and 2 GiB on `/tmp`. Set `services.matrix.minBuildFreeGiB` to change the store minimum. If space is low, Matrix collects unreferenced Nix files once and checks again. This step keeps generations, Docker data and Trash. If the check still fails, free space on the named filesystem and rerun the command.
 
@@ -230,7 +238,7 @@ Logos restarts every day at **03:00 local time**, even when asleep. In [the phon
 
 #### Automatic cleanup
 
-On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it requests cleanup on that host. A full backup drive cannot trigger cleanup. Automatic cleanup keeps the home Trash and can remove old Nix versions you could otherwise roll back to.
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs routine `matrix clean` on that host. It keeps home Trash, Nix generations, tagged images, archived journals and OpenShell environments. A full backup drive cannot trigger cleanup.
 
 After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. A deferred or failed cleanup leaves the timer ready to retry the next minute. After a successful or failed build, it cleans only if the disk is still too full. Each boot starts with a fresh check.
 
@@ -467,6 +475,7 @@ To configure another server, set `services.openshell.sshClipboardClients.laptop 
 Desktop Codex, OpenShell and T3 use `pkgs-unstable.codex` and the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml). The package follows the repository's Nixpkgs update without a local patch.
 
 - **Alt+Enter** focuses the next question or edits the last queued message when no questions remain. **Enter** submits your answer.
+- **Shift+J** lowers reasoning effort and **Shift+K** raises it in both Insert and Normal mode. To enter a capital `J` or `K`, paste it or use **Ctrl+G** to edit the prompt in Neovim.
 - Press **Esc** for Normal mode. Use `u` to undo, **Ctrl+R** to redo, `yy` to copy a line inside Codex and `p` to paste it. In Insert mode, **Ctrl+R** searches prompt history.
 - For Visual mode, press **Ctrl+G** to open the draft in Neovim. Use `v` for characters or **Shift+V** for lines, then `"+y` to copy to the desktop clipboard. For example, `Vj"+y` copies two lines. Type `:wq` and press **Enter** to return to Codex.
 
@@ -629,6 +638,19 @@ A single entry can omit `Files:` to include all changes in this repository. For 
 
 After each success, `pm c` removes that entry and updates the remaining edit numbers. If a commit fails, fix the problem and run `pm c` again. The draft disappears after the last success.
 
+**During a merge**, resolve the text conflicts and list those files in the first entry of `Commit.md`. This example covers a conflict in `src/login.py`.
+
+```md
+[FIX] Resolve login changes
+
+Files:
+- src/login.py
+```
+
+Run `pm c --dry-run` to review the full merge, including changes Git merged automatically. Run `pm c` to finish the merge with the first message and commit the remaining entries separately. If you split a resolved file, assign every edit and put all changes needed for the merge in the first entry.
+
+Leftover conflict markers block the merge. Resolve and stage binary, deletion and other non-text conflicts yourself. List any files you staged yourself in the first entry. If Git has no record of its automatic result, list all staged files. Finish a cherry-pick or revert separately.
+
 Use `pm c "message"` for one manual commit across the checkout and its nested repositories. This leaves drafts in place. Use `pm sent <branch>` to commit the draft, sync with the branch and push, or `pm sent "message" <branch>` for a manual message.
 
 #### OpenShell projects on nebuchadnezzar and mjolnir
@@ -719,7 +741,7 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell t3 --pick` | Start or reopen a paired T3 environment and print its web address |
 | `pm shell stop` | Stop this sandbox and its T3 connection while keeping its files and history |
 
-OpenShell allows 19 characters, so the launcher shortens long project names and adds a number if a name is taken. After a settings change, the replacement sandbox uses the same project data and T3 port. Leave the previous sandbox stopped because both use the same data. Network rules approved separately belong to the old sandbox.
+OpenShell allows 19 characters, so the launcher shortens long project names and adds a number if a name is taken or retired. After a settings change, the replacement sandbox uses the same project data and T3 port. Leave the previous sandbox stopped because both use the same data. Network rules approved separately belong to the old sandbox. Use `matrix clean --openshell` to review retired sandboxes before deleting them.
 
 **By default each agent can read and change the entire selected project**, including sibling branches, assets, builds, scripts and secrets. Changes are live. Removing the project share leaves a private project directory inside the sandbox. The private data volume still holds the project's Claude, Codex and T3 history. The launcher copies the machine's global Claude instructions, Codex's own `AGENTS.md` when present and the three project script reference files from Common.
 
@@ -1717,6 +1739,48 @@ This module backs up a manually installed debug copy of DicioAndroid. Logos now 
 <summary><h3>nx-vault</h3></summary>
 
 Run `matrix vault pull` before using a server script or a manual build. The rebuild commands do this automatically. On a machine without the Matrix command, use `nx-vault pull`. Use `matrix vault status` to check the local copy without displaying passwords.
+
+#### Manage settings and keys
+
+`matrix vault` groups commands by task. Lists show names from the local copy without revealing values. Run `matrix vault pull` to see changes made elsewhere. Edits use the primary Vaultwarden and check the item's revision before saving. The commands read back the result and refresh the local copy. You can use current names even when `config list` shows an older stored name such as `matrix-system-services`.
+
+| Command | Result |
+| --- | --- |
+| `matrix vault config list` | Find configuration notes and the names of their settings. |
+| `matrix vault config add demo` | Create `config-demo` with a hidden JSON settings object. |
+| `matrix vault config edit services roomIds` | Edit just the room list used by the Karakeep collector. |
+| `matrix vault config edit wifi --field networks` | Edit a different JSON field. |
+| `matrix vault config remove demo` | Move the entire note to the trash after confirmation. |
+| `matrix vault key list` | See keys and their refresh methods. |
+| `matrix vault key add demo --generate hex:64` | Generate a key and save it as `key-demo` with its generation rule. |
+| `matrix vault key edit demo --expiry never` | Change the expiry and keep the current key. |
+| `matrix vault key edit demo` | Paste a replacement key at a hidden prompt. |
+| `matrix vault key remove demo` | Move the key to the trash after confirmation. |
+| `matrix vault item list` | See Matrix items and their field names, including host and service notes. |
+| `matrix vault item add service-demo key` | Create a note with a hidden field. Use `item edit service-demo key` to change it. |
+| `matrix vault item remove service-demo` | Move the item to the trash after confirmation. |
+
+For one property, use `config add demo enabled`, `config edit demo enabled` or `config remove demo enabled`. The last command removes just that property. The first two open a private temporary file with `VISUAL`, `EDITOR` or Vim. You can also pipe JSON into them, for example `printf 'true' | matrix vault config add demo enabled`. Keep secrets out of your command history. Each removal asks first unless you pass `--yes`.
+
+The room list on mjolnir stores the local part of each Matrix room ID, including the leading `!`. The host appends the server name. **An empty list collects from every room.** Rebuild mjolnir after changing this list.
+
+#### Refresh a key
+
+`matrix vault create-key list` shows installed makers and discovers keys by the `key-` prefix, including keys without an expiry or a generation rule. Run `matrix vault create-key demo` or `matrix vault create-key key-demo` to refresh a saved key. An installed maker takes precedence over a short name.
+
+**Deezer** — Run `matrix vault create-key deezer`. Sign in to Deezer, copy the value of the `arl` cookie from your browser and paste it at the hidden prompt. The command updates `key-deezer` or the key field of the older Deezer login. Rebuild the machines that use the cookie, then check with `sm music lists login`.
+
+The `generate` field controls the next refresh. For example, `matrix vault key edit demo --generate https://example.invalid/keys` changes the method and keeps the current key.
+
+| Method | How it works |
+| --- | --- |
+| `hex:64`, `base64:44`, `base64url:44`, `alnum:32`, `password:32` | Generate the requested number of characters and save them automatically. |
+| `uuid`, `sha1`, `sha256`, `sha512`, `wireguard`, `ed25519`, `rsa:4096` | Generate a new value or key pair. |
+| `https://example.invalid/keys` | Show the page address and wait for the replacement value. |
+| `manual` or no method | Ask for a hidden value. Deezer also shows its sign-in address. |
+| `matrix vault create-key t3` | Run a maker registered on this machine. Only installed makers can run. |
+
+An empty reply cancels the change. Saving a key updates Vaultwarden and the local copy. Rebuild machines that read the value at build time. For an external service, change the credential there as well if needed.
 
 #### Import private settings before the first rebuild
 

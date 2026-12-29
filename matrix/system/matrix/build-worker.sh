@@ -2,7 +2,65 @@
 # shellcheck shell=bash
 set -euo pipefail
 umask 077
-action=$1 host=$2 phone=$3 log=$4 origin=$5
+
+home_trash() {
+  local data="${XDG_DATA_HOME:-$HOME/.local/share}" trash dir
+  trash="${data%/}/Trash"
+  if [[ $HOME != /* || $HOME == / || $trash != "$HOME/"* ]]; then
+    echo "Skipping Trash outside the home folder."
+    return 0
+  fi
+
+  # Read the mount table without visiting drives. /home can be a subvolume
+  # of the system disk. Reject other disks and any mount on or inside Trash,
+  # including bind mounts that find -xdev alone would cross.
+  if ! findmnt --json --list --nofsroot --output SOURCE,TARGET |
+    jq -e --arg home "$HOME" --arg trash "$trash" '
+      def under($dir): . == $dir or startswith($dir + "/");
+      .filesystems as $mounts
+      | ($mounts[] | select(.target == "/") | .source) as $system
+      | $system != null and all($mounts[];
+          .target as $path
+          | if ($home | under($path)) then .source == $system
+            else (($trash | under($path)) or ($path | under($trash))) | not end)
+    ' >/dev/null; then
+    echo "Skipping Trash because it could cross a mount."
+    return 0
+  fi
+  [[ -d $trash ]] || return 0
+  if [[ $(realpath -e -- "$trash") != "$trash" || -L $trash/files || -L $trash/info ]]; then
+    echo "Skipping Trash because its folders are linked or redirected."
+    return 0
+  fi
+
+  if [[ $1 != empty ]]; then
+    if [[ $1 == clean-preview-deep ]]; then echo "Would permanently empty the home Trash."; fi
+    du -shx -- "$trash"
+    return
+  fi
+  echo "Permanently emptying the home Trash."
+  for dir in "$trash/files" "$trash/info"; do
+    if [[ -d $dir ]]; then
+      find -P "$dir" -xdev -mindepth 1 -delete
+    fi
+  done
+}
+
+# These views run in the caller's foreground. They never create a session,
+# join a running job or rotate its log.
+case "$1" in
+  clean-report | clean-preview | clean-preview-deep)
+    sudo -n "$MATRIX_SYSTEM_JOB" "$1" </dev/null
+    if [[ $1 == clean-preview-deep ]]; then
+      echo "User Nix generations older than 30 days"
+      nix-collect-garbage --dry-run --delete-older-than 30d
+    fi
+    if [[ $2 == local && $1 != clean-preview ]]; then home_trash "$1"; fi
+    exit 0
+    ;;
+esac
+
+action=$1 host=$2 phone=$3 log=$4 origin=$5 mode=$6
 repo="$HOME/Matrix"
 tool="" trial="" updating_lock=""
 # Keep the worker's terminal open for the lifetime of the job. Closing all
@@ -76,48 +134,16 @@ without_stopping() {
   exec 7>&-
 }
 
-empty_home_trash() {
-  local data="${XDG_DATA_HOME:-$HOME/.local/share}" trash dir
-  trash="${data%/}/Trash"
-  if [[ $HOME != /* || $HOME == / || $trash != "$HOME/"* ]]; then
-    echo "Skipping Trash outside the home folder."
-    return 0
-  fi
-
-  # Read the mount table without visiting drives. /home can be a subvolume
-  # of the system disk. Reject other disks and any mount on or inside Trash,
-  # including bind mounts that find -xdev alone would cross.
-  if ! findmnt --json --list --nofsroot --output SOURCE,TARGET |
-    jq -e --arg home "$HOME" --arg trash "$trash" '
-      def under($dir): . == $dir or startswith($dir + "/");
-      .filesystems as $mounts
-      | ($mounts[] | select(.target == "/") | .source) as $system
-      | $system != null and all($mounts[];
-          .target as $path
-          | if ($home | under($path)) then .source == $system
-            else (($trash | under($path)) or ($path | under($trash))) | not end)
-    ' >/dev/null; then
-    echo "Skipping Trash because it could cross a mount."
-    return 0
-  fi
-  [[ -d $trash ]] || return 0
-  if [[ $(realpath -e -- "$trash") != "$trash" || -L $trash/files || -L $trash/info ]]; then
-    echo "Skipping Trash because its folders are linked or redirected."
-    return 0
-  fi
-
-  echo "Permanently emptying the home Trash."
-  for dir in "$trash/files" "$trash/info"; do
-    if [[ -d $dir ]]; then
-      find -P "$dir" -xdev -mindepth 1 -delete
-    fi
-  done
-}
-
 if [[ $action == clean ]]; then
-  sudo -n "$MATRIX_SYSTEM_JOB" clean
-  stop_if_asked
-  if [[ $origin == local ]]; then empty_home_trash; fi
+  case "$mode" in
+    "") sudo -n "$MATRIX_SYSTEM_JOB" clean ;;
+    --deep)
+      sudo -n "$MATRIX_SYSTEM_JOB" clean-deep
+      stop_if_asked
+      if [[ $origin == local ]]; then home_trash empty; fi
+      ;;
+    *) exit 2 ;;
+  esac
   exit 0
 fi
 

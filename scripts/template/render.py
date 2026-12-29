@@ -400,6 +400,10 @@ EVERY_MACHINE_SETTINGS = r'''
   # ── Every machine ───────────────────────────────────────────────────────
   # What all the machines have.
 
+  # Create a private key with matrix vault key add demo --generate hex:64.
+  # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
+  # For a settings note, run matrix vault config add demo and read vault.json "config-demo" "settings".
+
   # What kind of machine this is (matrix/system/machine.nix), in plain values: the flake and the
   # other machines read it straight from this file. system: "nixos", "android" (a phone) or "nix";
   # architecture: "x86_64" or "aarch64".
@@ -443,10 +447,15 @@ EVERY_MACHINE_SETTINGS = r'''
   # cleanup on mjolnir. All four commands accept --stop and protect installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
-  # With matrix/system/matrix, running `matrix clean` locally permanently empties
-  # your home Trash on the system disk. It also asks Docker, if running, to
-  # remove unused build cache, unused untagged images and old Matrix images.
-  # It keeps current system and project images and any used by a container.
+  # With matrix/system/matrix, `matrix clean --report` shows space by category.
+  # Preview routine cleanup with `matrix clean --dry-run`. It collects unused
+  # Nix files, deduplicates the store, applies temporary-file rules and removes
+  # dangling Docker images and eligible build cache older than seven days.
+  # `matrix clean --deep` also removes unused tagged images, Nix generations
+  # older than 30 days and archived logs beyond 14 days or 1G. Only a local
+  # deep cleanup permanently empties home Trash on the system disk.
+  # `matrix clean --openshell` lets you review and select obsolete environments.
+  # Both modes accept --dry-run. The timer runs routine cleanup only.
   # Cleanup defers during builds, updates, activation and Docker imports.
   # The timer retries each minute while the disk is full and keeps Trash.
   # If space is low before a build, collect only unreferenced Nix files.

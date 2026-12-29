@@ -19,17 +19,15 @@
 #      one-time code secret, passkey), and `nx-vault check-password` checks the master password: what
 #      qutebrowser's Bitwarden commands save, and how they check the person before a passkey signs in.
 #   7. `matrix vault` (matrix-vault-script.nix; `matrix-vault` where there is no `matrix`) is how a person uses
-#      it: every command above, and `matrix vault create-key <name>`, which makes a new key and puts it into
-#      the vault by itself, asking nothing more. Modules add their key makers (`keyMakers`): t3 (a T3 Code
-#      pairing link), claude (the subscription token), fingerprint, duck; a vault item whose generate
-#      field says how (hex:64, …) gets a new value too. nx-vault stays the program the builds and scripts run.
+#      it. Manage settings with config, secrets with key and other notes with item. create-key uses the
+#      installed makers and each vault item's generate field. Websites need a replacement from the user.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/nx-vault ];
 #              every NixOS host file does, so every machine has it. Set up access with install.sh
 #              or matrix vault setup before the first background build. In a module or host:
 #              vault = import …/matrix/helpers/vault.nix { };   then vault.<item>.password
 # See it:      matrix vault status, matrix vault list (names, kinds, field names, dates; never a secret),
-#              matrix vault create-key (the keys this machine makes)
+#              matrix vault create-key list (the keys this machine can refresh)
 { config, pkgs, lib, ... }:
 let
   cfg = config.programs.nx-vault;
@@ -47,26 +45,48 @@ let
     (lib.mapAttrs (_: maker: { inherit (maker) description; program = lib.getExe maker.program; }) cfg.keyMakers));
   matrixVault = printer.mkApp {
     name = "matrix-vault";
-    description = "The vault the builds read: its commands, and new keys made and put into it by themselves.";
+    displayName = "matrix vault";
+    description = "Manage private settings and keys in Vaultwarden.";
     usage = "matrix vault <command>";
     help = [
       {
-        section = "Keys";
+        section = "Settings";
         items = [
-          { action = "create-key"; desc = "The keys this machine makes, and the vault items that get new values"; }
-          { action = "create-key <name>"; desc = "Make that key and put it into the vault, asking nothing more"; }
-        ] ++ lib.mapAttrsToList (name: maker: { action = "create-key ${name}"; desc = maker.description; }) cfg.keyMakers;
+          { action = "config list [name]"; desc = "List configuration notes and setting names without values"; }
+          { action = "config add <name> [setting]"; desc = "Add a note or one setting using your editor or JSON on stdin"; }
+          { action = "config edit <name> [setting]"; desc = "Edit a note or one setting, such as services roomIds"; }
+          { action = "config remove <name> [setting]"; desc = "Remove one setting or move a whole note to the trash"; }
+        ];
       }
       {
-        section = "Commands";
+        section = "Keys";
         items = [
-          { action = "pull"; desc = "Fetch every item into the copy the builds read (sets up access the first time)"; }
-          { action = "setup [server]"; desc = "Give this machine access to a vault: address, email, master password"; }
-          { action = "status"; desc = "The vaults set up here and the copy (no secrets)"; }
-          { action = "list"; desc = "The items of the copy: names, kinds, field names, expire and generate (no secrets)"; }
+          { action = "create-key list"; desc = "Show installed makers and vault keys with their refresh methods"; }
+          { action = "create-key <name>"; desc = "Refresh and save a key, waiting for hidden input for website keys"; }
+          { action = "key list [name]"; desc = "List keys without revealing their values"; }
+          { action = "key add <name>"; desc = "Enter a key or generate one with --generate hex:64"; }
+          { action = "key edit <name>"; desc = "Replace a key or change only --generate or --expiry"; }
+          { action = "key remove <name>"; desc = "Move a key to the trash after confirmation"; }
+          { action = "renew [item…]"; desc = "Renew named items or review those expiring within 30 days"; }
+        ];
+      }
+      {
+        section = "Vault";
+        items = [
+          { action = "pull"; desc = "Refresh the local copy used by builds and lists"; }
+          { action = "setup [server]"; desc = "Sign this machine in to a vault"; }
+          { action = "status"; desc = "Check access and the local copy"; }
+          { action = "list"; desc = "List all item names, fields and expiry dates without values"; }
+          { action = "item list [name]"; desc = "List Matrix items by their current names"; }
+          { action = "item add|edit <name> <field>"; desc = "Create a Matrix note or update one custom field"; }
+          { action = "item remove <name>"; desc = "Move a Matrix item to the trash after confirmation"; }
           { action = "organize"; desc = "Preview Matrix item names on Vaultwarden and show the command to apply them"; }
-          { action = "organize --apply <code>"; desc = "Rename only the items in the matching preview and verify them"; }
-          { action = "renew [item…]"; desc = "New values for items that expire within 30 days, or the ones named"; }
+          { action = "organize --apply <code>"; desc = "Apply and verify the reviewed changes"; }
+        ];
+      }
+      {
+        section = "Scripts";
+        items = [
           { action = "set <item> <field>"; desc = "One field of an item, its value from stdin (an item not there is made)"; }
           { action = "login"; desc = "Make or change a login, from a JSON request on stdin"; }
           { action = "put"; desc = "Make or change whole items by name, from a JSON request on stdin"; }
@@ -75,11 +95,10 @@ let
         ];
       }
     ];
-    runtimeInputs = [ pkgs.gawk pkgs.gnused pkgs.gnugrep ];
+    runtimeInputs = [ pkgs.gawk pkgs.gnused pkgs.gnugrep pkgs.vim ];
     preamble = ''
       NX_VAULT=${nxVault}/bin/nx-vault
       KEY_MAKERS_JSON=${keyMakersJson}
-      VAULT_COPY="''${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}"
     '';
     text = import ./matrix-vault-script.nix { };
   };

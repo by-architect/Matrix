@@ -177,6 +177,7 @@ if namesOnly then names else
 #      to its key, puts a machine's login into its host-<name>, and gives a website login's API key an item of its
 #      own. What it takes away (that key, a machine's old login, to the trash) goes last, once its copy is verified.
 #  11. import-settings: check the three private settings notes on stdin. With --apply, create missing notes only.
+#  12. manage.py handles config, key, item and create-key using this same reader and writer.
 #
 # Commands:   nx-vault pull | setup [server] | status | list | renew [item…] | set <item> <field> (value on stdin)
 #             | login (a JSON request on stdin) | put (a JSON request on stdin)
@@ -196,6 +197,7 @@ import json
 import os
 import re
 import secrets
+import shlex
 import shutil
 import socket
 import ssl
@@ -207,6 +209,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+import warnings
 
 from cryptography.hazmat.primitives import hashes, padding, serialization
 from cryptography.hazmat.primitives.asymmetric import ed25519, rsa, x25519
@@ -1159,7 +1162,7 @@ def list_items():
         if "expire" in item:
             line += f"   expire {item['expire']}"
         if "generate" in item:
-            line += f"   generate {item['generate']}"
+            line += f"   generate {generator_label(item['generate'])}"
         print(line)
     for base, members in copy.get("blocks", {}).items():
         print(f"block {base}: {len(members)} items" + "".join(
@@ -1230,7 +1233,27 @@ def field_for(cipher, key, common):
     return None
 
 
-def edit_item(server, entry, token, user_key, item_id, name, change):
+def check_revision(cipher, key, item_id, item):
+    if (not item.get("updated") or cipher.get("id") != item_id or cipher.get("deletedDate")
+            or cipher.get("organizationId") or cipher.get("archivedDate")
+            or cipher.get("revisionDate") != item["updated"]
+            or decrypt(cipher["name"], key).decode() != item["name"]):
+        raise Failure(f"{item['name']} changed since the preview. Read the item again before retrying.")
+
+
+def trash_item(server, token, user_key, item_id, item):
+    """Use Bitwarden's recoverable trash after checking the item again."""
+    api, _ = endpoints(server)
+    status, cipher = request("GET", f"{api}/ciphers/{item_id}", token=token)
+    if status != 200 or not isinstance(cipher, dict):
+        raise Failure(f"Could not read {item['name']} again.")
+    check_revision(cipher, item_key(cipher, user_key), item_id, item)
+    status, reply = request("PUT", f"{api}/ciphers/{item_id}/delete", token=token)
+    if status not in (200, 204):
+        raise Failure(f"{label(server)} did not move {item['name']} to the trash: {error_text(status, reply)}")
+
+
+def edit_item(server, entry, token, user_key, item_id, name, change, *, expected=None):
     """Reads the item again, lets change(cipher, key, set_field) change it, and writes it back whole: everything
     else in it stays, and the vault refuses it when the item changed elsewhere since it was read.
     set_field(field name, value, hidden) sets the field that name counts as (an "API Key" field for "key"), or
@@ -1240,6 +1263,8 @@ def edit_item(server, entry, token, user_key, item_id, name, change):
     if status != 200 or not isinstance(cipher, dict):
         raise Failure(f"could not read {name} again: {error_text(status, cipher)}")
     key = item_key(cipher, user_key)
+    if expected is not None:
+        check_revision(cipher, key, item_id, expected)
     fields = cipher.get("fields") or []
 
     def set_field(field_name, value, hidden):
@@ -1286,7 +1311,7 @@ def renew_one(server, entry, device, token, user_key, item_id, item, values, exp
         else:
             login = cipher.get("login") or {}
             if "key" in values:
-                if field_for(cipher, key, "key") is None and cipher.get("type") == 1:
+                if "key" not in item and cipher.get("type") == 1:
                     if login.get("password"):
                         history = cipher.get("passwordHistory") or []
                         history.insert(0, {"password": login["password"], "lastUsedDate": now_utc().isoformat()})
@@ -1300,7 +1325,7 @@ def renew_one(server, entry, device, token, user_key, item_id, item, values, exp
                 set_field("pub", values["pub"], False)
         set_field("expiry", expire, False)   # the item's expiry field, whatever its title; a new one is "expiry"
 
-    edit_item(server, entry, token, user_key, item_id, item["name"], change)
+    edit_item(server, entry, token, user_key, item_id, item["name"], change, expected=item)
 
 
 def put_fields(server, entry, token, user_key, item_id, name, fields, username=None):
@@ -1388,7 +1413,7 @@ def primary(what):
         raise Failure("This machine has no access to the vault yet: nx-vault setup")
     server, entry = listed[0]
     configured = listed_servers()
-    strict = what in ("organize", "import-settings")
+    strict = what in ("organize", "import-settings", "config", "key", "item", "create-key")
     if strict and (not configured or server != configured[0] or is_bitwarden(server)):
         raise Failure(f"{what} needs access to the configured primary Vaultwarden. No backup will be used.")
     if is_bitwarden(server) and any(not is_bitwarden(s) for s in configured):
@@ -1624,7 +1649,6 @@ def organize(apply=None, plan_id=False):
     if apply != code:
         raise Failure("The preview has changed or the code is incorrect. Preview again. No items changed.")
 
-    api, _ = endpoints(server)
     folder = None
 
     def refresh():
@@ -1634,16 +1658,8 @@ def organize(apply=None, plan_id=False):
         write_private(COPY_FILE, copy_of(latest, server, left))
         return dict(latest)
 
-    def unchanged(cipher, key, step):
-        item = step["item"]
-        if (cipher.get("id") != step["id"] or cipher.get("deletedDate") or cipher.get("organizationId")
-                or cipher.get("archivedDate") or cipher.get("revisionDate") != item["updated"]
-                or decrypt(cipher["name"], key).decode() != item["name"]):
-            raise Failure(f"{item['name']} changed since the preview.")
-
     def write(step):
         def change(cipher, key, set_field):
-            unchanged(cipher, key, step)
             want, drops = step["want"], step["drops"]
             if want["name"] != step["item"]["name"]:
                 cipher["name"] = encrypt(want["name"], key)
@@ -1659,17 +1675,7 @@ def organize(apply=None, plan_id=False):
                 while (field := field_for(cipher, key, common)) is not None:
                     cipher["fields"].remove(field)
 
-        edit_item(server, entry, token, user_key, step["id"], step["item"]["name"], change)
-
-    def trash(step):
-        name = step["item"]["name"]
-        status, cipher = request("GET", f"{api}/ciphers/{step['id']}", token=token)
-        if status != 200 or not isinstance(cipher, dict):
-            raise Failure(f"could not read {name} again: {error_text(status, cipher)}")
-        unchanged(cipher, item_key(cipher, user_key), step)
-        status, reply = request("PUT", f"{api}/ciphers/{step['id']}/delete", token=token)
-        if status not in (200, 204):
-            raise Failure(f"{label(server)} did not move {name} to the trash: {error_text(status, reply)}")
+        edit_item(server, entry, token, user_key, step["id"], step["item"]["name"], change, expected=step["item"])
 
     def check(latest, step):
         found = latest.get(step["id"])
@@ -1705,7 +1711,10 @@ def organize(apply=None, plan_id=False):
                 raise Failure(f"Could not verify the new item {step['name']}. Check Vaultwarden.")
             say(f"  Verified {step['name']}")
         for step in removals:
-            trash(step) if step["trash"] else write(step)
+            if step["trash"]:
+                trash_item(server, token, user_key, step["id"], step["item"])
+            else:
+                write(step)
             saved += 1
         if removals:
             latest = refresh()
@@ -1889,31 +1898,25 @@ def renew(names):
             return 0
     changed = 0
     for item_id, item in chosen:
-        spec = item.get("generate")
-        say(f"\n{item['name']}: expire {item.get('expire', 'not set')}, generate {spec or 'not set'}")
-        if not spec:
+        target = matrix_names(opened).get(item["name"])
+        spec = generation_rule(target, item)
+        say(f"\n{item['name']}: expire {item.get('expire', 'not set')}, generate {generator_label(spec)}")
+        if not item.get("generate") and not target.startswith("key-"):
             say("  It has no generate field (a link to renew it at, or a kind like hex:64): renew it by hand.")
             continue
-        if spec.startswith("matrix vault create-key"):
+        kind, value = generator(spec)
+        if kind == "maker":
             # A key a command makes and stores itself (a sign-in, a pairing): that command renews it.
             say(f"  Made by its own command; renew it with: {spec}")
             continue
         if not ask_yes(f"Renew {item['name']}?"):
             continue
-        if re.match(r"^https?://", spec):
-            say(f"  Renew it there: {spec}")
-            if shutil.which("xdg-open") and (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
-                subprocess.Popen(["xdg-open", spec], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            values = {"key": ask("  The new value", "NX_VAULT_NEW_VALUE", secret=True)}
-            if not values["key"]:
-                say("  Nothing typed: left as it was.")
-                continue
-            expire = expire_value(ask("  When it expires (YYYY-MM-DD, never)", "NX_VAULT_NEW_EXPIRE",
-                                      default="unknown"))
-        else:
-            values = make_value(spec)
-            expire = expire_value(ask("  When it expires (YYYY-MM-DD, never)", "NX_VAULT_NEW_EXPIRE",
-                                      default="never"))
+        if kind == "website" and shutil.which("xdg-open") and (
+                os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
+            subprocess.Popen(["xdg-open", value], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        values = new_values(target, kind, value)
+        expire = expire_value(ask("  When it expires (YYYY-MM-DD, never)", "NX_VAULT_NEW_EXPIRE",
+                                  default="never" if kind == "automatic" else "unknown"))
         renew_one(server, entry, device, token, user_key, item_id, item, values, expire)
         changed += 1
         say(f"  {item['name']} renewed in {label(server)}.")
@@ -1924,7 +1927,7 @@ def renew(names):
     return 0
 
 
-def put_items(text):
+def put_items(text, *, maker=False):
     """Makes or changes items by name (9. above), from a JSON request:
          {"items": [{"name", "kind": "login" or "note" (a new item's; note when left out), "user", "password",
                      "urls": [addresses], "notes", "fields": {field: value}, "shown": [fields not hidden]}]}
@@ -1956,13 +1959,14 @@ def put_items(text):
     if not items:
         return pull(interactive_setup=False)
 
-    server, entry, _, opened, token, user_key = primary("put")
+    server, entry, device, opened, token, user_key = primary("create-key" if maker else "put")
     names = matrix_names(opened)
     targets = [names.get(item["name"], item["name"]) for item in items]
     if len(set(targets)) != len(targets):
         raise Failure("put: the request contains multiple changes to the same item.")
     resolved = [named_items(opened, item["name"]) for item in items]
     folder = None
+    changes = []
     for item, (name, found) in zip(items, resolved):
         shown = {"expiry", "generate"} | set(item.get("shown") or [])
         fields = [(field, value, field not in shown) for field, value in (item.get("fields") or {}).items()]
@@ -1995,22 +1999,26 @@ def put_items(text):
                     login["uris"] = [{"uri": encrypt(url, key), "match": None}
                                      for url in dict.fromkeys(item["urls"])] or None
 
-            edit_item(server, entry, token, user_key, item_id, name, change)
+            edit_item(server, entry, token, user_key, item_id, name, change, expected=current if maker else None)
             say(f"nx-vault: {name} changed in {label(server)}.")
         else:
             if folder is None:
                 folder = folder_id(server, entry, token, user_key, "Matrix")
-            create_item(server, entry, token, user_key, {
+            item_id = create_item(server, entry, token, user_key, {
                 "name": name, "kind": item.get("kind", "note"), "user": item.get("user"),
                 "password": item.get("password"), "urls": item.get("urls") or [], "notes": item.get("notes"),
                 "fields": fields}, folder)
             say(f"nx-vault: {name} made in {label(server)} (folder Matrix).")
+        if maker:
+            expected = {COMMON.get(simple(field), camel(field)): value for field, value, _ in fields}
+            changes.append((item_id, name, {"name": name, **expected}))
+    if maker:
+        return verify_changes(server, entry, device, changes)
     return pull(interactive_setup=False)
 
 
-def import_settings(text, apply=False):
-    """Import only the staged settings. Existing logins and changed notes are never edited."""
-    schema = {
+def settings_schema():
+    return {
         "config-accounts": {
             "mailboxes": dict, "cloudItems": list, "legacyNames": dict, "relay": str,
             **dict.fromkeys(("playItem", "gitItem", "gitMailItem", "primary", "secondary",
@@ -2022,6 +2030,11 @@ def import_settings(text, apply=False):
                              "calendars", "roomIds"), list)},
         "config-desktop": {"plugin_settings.json": dict, "settings.json": dict},
     }
+
+
+def import_settings(text, apply=False):
+    """Import only the staged settings. Existing logins and changed notes are never edited."""
+    schema = settings_schema()
     try:
         notes = json.loads(text)
         if isinstance(notes, dict):
@@ -2083,13 +2096,16 @@ def import_settings(text, apply=False):
     return 0
 
 
+${builtins.readFile ./manage.py}
+
 # ---------------------------------------------------------------- main
 
 def main():
     parser = argparse.ArgumentParser(
-        prog="nx-vault", description="The Bitwarden vault for the builds: fetched before each one, read by "
+        prog="matrix vault" if os.environ.get("MATRIX_VAULT_KEY_MAKERS") else "nx-vault", description="The Bitwarden vault for the builds: fetched before each one, read by "
                                      "matrix/helpers/vault.nix as vault.<item>.<field>.")
     sub = parser.add_subparsers(dest="command", required=True)
+    management_commands(sub)
     sub.add_parser("pull", help="fetch every item into /run/matrix-vault/vault.json (sets up access the first time)")
     one = sub.add_parser("setup", help="give this machine access to a vault: address, email, master password")
     one.add_argument("server", nargs="?", help="the vault: bitwarden.com, eu, or an address like "
@@ -2118,6 +2134,8 @@ def main():
                                                                   "(the item with the vault's address)")
     args = parser.parse_args()
     try:
+        if args.command in ("config", "item", "key", "create-key"):
+            return manage(args)
         if args.command == "pull":
             return pull()
         if args.command == "setup":
@@ -2149,6 +2167,9 @@ def main():
     except KeyboardInterrupt:
         say("")
         return 130
+    except EOFError:
+        say("Input cancelled. No value was supplied.")
+        return 1
 
 
 if __name__ == "__main__":

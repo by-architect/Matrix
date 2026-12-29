@@ -102,9 +102,8 @@ def login(arl_path):
     dz = Deezer()
     if not dz.login_via_arl(arl):
         return None, (
-            "Deezer refused the login: the ARL has expired. Copy a new one "
-            "from the arl cookie of deezer.com into the vault "
-            "(deemix.deezer-arl) and rebuild."
+            "Deezer refused the login. Run matrix vault create-key deezer "
+            "to replace the ARL cookie, then rebuild this machine."
         )
     return dz, ""
 

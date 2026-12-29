@@ -93,7 +93,7 @@ let
       {
         section = "Commit";
         items = [
-          { action = "c"; desc = "Commit each entry in Commit.md in order. See pm c -h for the format"; }
+          { action = "c"; desc = "Commit the entries in Commit.md. The first entry can finish a resolved merge. See pm c -h"; }
           { action = "c --hunks <file>..."; desc = "Show numbered changes to split a file between commits"; }
           { action = "c --dry-run"; desc = "Check the draft and show which changes each commit will include"; }
           { action = "c \"<message>\""; desc = "Commit all changes with your message, leaving drafts alone"; }
@@ -178,6 +178,14 @@ let
               { action = "- src/login.py"; desc = "Include a whole file by its path from the repository root"; }
               { action = "- src/shared.py @1,3"; desc = "Include changes 1 and 3 only. Another entry can take @2"; }
               { action = "#43 [FEATURE] Add logout"; desc = "Start the next entry and give it its own Files: list"; }
+            ];
+          }
+          {
+            section = "During a merge";
+            items = [
+              { action = "First entry"; desc = "List all resolved text conflicts here. Git's automatic merge changes are included. Later entries stay separate"; }
+              { action = "pm c --dry-run"; desc = "Review the full merge and check for conflict markers without staging or committing"; }
+              { action = "pm c"; desc = "Finish the merge with the first message, then commit the remaining entries. Resolve and stage binary or deletion conflicts manually"; }
             ];
           }
           {
@@ -797,6 +805,8 @@ in
     systemd.user.slices = lib.mkIf cfg.pmc.enable {
       pmc = {
         Unit.Description = "pmc's builds: ${cfg.pmc.buildMemory} of RAM together, the rest on swap";
+        # The NixOS switch runs inside this slice. Restarting it would kill the switch.
+        Unit.X-SwitchMethod = "keep-old";
         Slice = {
           MemoryHigh = cfg.pmc.buildMemory;
         };

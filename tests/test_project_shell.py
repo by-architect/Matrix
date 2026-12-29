@@ -80,6 +80,14 @@ class ProjectShellTest(unittest.TestCase):
             self.assertLessEqual(len(name), 19)
             self.assertRegex(name, "^[a-z][a-z0-9-]*[a-z0-9]$")
 
+    def test_removed_retired_name_is_not_reused_and_ignored_on_next_stop(self):
+        key = shell.storage_id("one", "Sample")
+        (shell.state_dir() / (key + ".retired")).write_text("sample\n")
+        names = dict(self.gateway.names({}, ["Sample"]))
+        self.assertEqual(names["Sample"], "sample-2")
+        inventory = {"sample-2": {"phase": "Stopped", "labels": {"matrix-project": key}}}
+        self.assertEqual(dict(self.gateway.names(inventory, ["Sample"])), names)
+
     def test_current_directory_creates_at_workspace_and_enters_nested_directory(self):
         for checkout, folder in [("Sample/branches-web/main", "src/lib"), ("Sample", "assets/icons")]:
             relative = checkout + "/" + folder
@@ -254,7 +262,8 @@ other = "local-only"
 [tui.keymap.global]
 copy = ["ctrl-shift-c"]
 [tui.keymap.chat]
-increase_reasoning_effort = ["shift-up"]
+increase_reasoning_effort = ["shift-k"]
+decrease_reasoning_effort = ["shift-j"]
 [tui.keymap.vim_normal]
 redo = ["ctrl-r"]
 """)
@@ -274,7 +283,8 @@ redo = ["ctrl-r"]
             "project_doc_fallback_filenames": ["CLAUDE.md"],
             "tui": {"vim_mode_default": True, "alternate_screen": "always", "notifications": True,
                     "keymap": {"global": {"copy": ["ctrl-shift-c"]},
-                               "chat": {"increase_reasoning_effort": ["shift-up"]},
+                               "chat": {"increase_reasoning_effort": ["shift-k"],
+                                        "decrease_reasoning_effort": ["shift-j"]},
                                "vim_normal": {"redo": ["ctrl-r"]}}},
         })
 

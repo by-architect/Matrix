@@ -11,7 +11,7 @@
 # this terminal does not stop it; running the script again while it works only follows it again.
 # Needs: SSH to mjolnir with the main key (its address and user: the vault note host-mjolnir, from the vault's
 # copy), mjolnir rebuilt with the storage-manager mirror, and for the reinstall a Deezer login that works (the vault's
-# deezer.android.app item, its key).
+# key-deezer item, its key).
 #
 # What happens there, in order (sm music repair, then sm music mirror run --first):
 #   1. every song is decoded, so the tidy below keeps the copies that play
@@ -109,7 +109,7 @@ fi
 
 if (( reinstall )); then
   step "Deezer login"
-  remote "$sm music lists login" || die "Deezer does not take the login, so nothing could be reinstalled. Copy a new arl cookie from deezer.com (logged in, in a browser) into the vault (nx-vault set deezer.android.app key), rebuild mjolnir, and run this again — or answer n to the reinstall."
+  remote "$sm music lists login" || die "Deezer refused the login. Run matrix vault create-key deezer, rebuild mjolnir and try again, or answer n to skip the reinstall."
 fi
 
 # --- The work, as one job on mjolnir: the library first, then the phone.
