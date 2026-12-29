@@ -34,3 +34,20 @@ Files:
 - A plain path selects the whole file. For shared files, use `pm c --hunks <path>` and select separate numbered edits as above. Assign each edit only once. If edits cannot be separated, flag the overlap instead of guessing.
 - First check `pm c -h` for support. Older versions treat preview flags as commit messages. Only use `--hunks` and `pm c --dry-run` when listed in help. Validate the draft with the preview when available.
 - Leave committing to the user. Never run `pm c` to commit, `pm sent`, `git add`, `git commit` or any other Git write command.
+
+## Android release notes
+
+- When asked for release notes or to get ready to publish, create or update `~/Projects/<ProjectName>/builds/release-X.Y.Z.json` before building. Use the requested version or the checked-out Git branch (for example, `v2.3.0` or `release/2.3.0`). If neither gives a version, ask for it.
+- Review the changes since the last public release. Describe actual user-visible changes in the languages the app uses. Keep each entry to 1–500 characters. Preserve the user's edits and translations. F-Droid and myrepo share `fdroid` notes. Write the Google Play notes separately in `playstore`. GitHub uses commit titles automatically.
+- Use this format, replacing the example with the app's actual changes.
+
+```json
+{
+  "version": "2.3.0",
+  "fdroid": {"en-US": "You can now export bookmarks from Settings."},
+  "playstore": {"en-US": "Save a copy of your bookmarks from Settings."}
+}
+```
+
+- Include `applicationId` or a numeric `versionCode` only when needed. Check `pmc publish --status` for existing releases and signing fingerprints. Keep credentials in the project's `secrets/` folder.
+- Preparing notes alone does not authorize a release. Publish only when asked. For a correction, keep the version name and notes and use `pmc republish <destination>`. It raises the Android version code and skips Google Play.

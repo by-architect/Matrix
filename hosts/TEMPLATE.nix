@@ -1409,8 +1409,8 @@ in
     # ---- matrix/home/project-manager -----------------------------------
     # services.project-manager.pmc.buildMemory = "25%";   # How much RAM all builds together may hold before they run on swap
     # services.project-manager.pmc.enable = false;        # Install pmc, which builds, runs, signs and publishes projects — Android…
-    # services.project-manager.pmc.fdroidRepo = <home>/Opt/fdroid-repo;  # Your own F-Droid repository: the folder with apps/<app>.conf and .yml,…
-    # services.project-manager.pmc.fdroidTestRepo = <home>/Opt/fdroid-test-repo;  # Your test repository, an F-Droid repository testers add. pmc publish…
+    # services.project-manager.pmc.fdroidRepo = <home>/Opt/fdroid-repo;  # Your F-Droid repository for pmc publish myrepo
+    # services.project-manager.pmc.fdroidTestRepo = <home>/Opt/fdroid-test-repo;  # The F-Droid repository for pmc test
     # services.project-manager.projectsRoot = config.home.projectsDirectory (<home>/Projects);  # Folder that holds all projects
 
     # ---- matrix/home/ssh -----------------------------------------------

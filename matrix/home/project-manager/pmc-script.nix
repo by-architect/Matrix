@@ -6,19 +6,17 @@
 # mach: Firefox for Android), and what the usual build systems make (CMake,
 # Meson, Make, cargo, Go, Zig, npm, Deno, Python, .NET, Maven, Gradle, Nix,
 # just, plain C and C++). Ported from the android-builder script of the
-# AgentsOfSmith project. What a command needs and was not given — debug or
-# release, which app, which files, a new version — it asks for; what stays
-# the same (the app of a build with several, the flavor) it asks once and
-# keeps in ~/.config/pmc/projects.json. Host builds share one systemd slice
+# AgentsOfSmith project. Missing inputs stop the command unless --ask was
+# given. Module and flavor choices are remembered in ~/.config/pmc/projects.json.
+# Host builds share one systemd slice
 # (see "memory: builds on swap"). A project shell runs local jobs in its
 # container and needs the host group for device and system builds.
 # A project's own scripts (scripts/build-apk-release, run-apk-debug, …) do a
 # step in place of pmc, using pmc as a library for their questions (see
 # "project scripts"). `pmc build -m` has pmc on another of your machines
 # build the branch, taken there by git (see "building on another
-# machine"). `pmc publish fdroid` hands over to the F-Droid wizard
-# (./fdroid-submit.sh). default.nix declares the help screens and supplies
-# PMC_* (PMC_MACHINES: where a build can be sent) and FDROID_SUBMIT. Returns
+# machine"). pmc-publish.sh coordinates releases. default.nix declares
+# the help screens and supplies PMC_*, FDROID_SUBMIT and PMC_PLAY. Returns
 # the script text.
 { ... }:
 
@@ -56,30 +54,38 @@
 
   # ---------------------------------------------------------------- questions
 
-  # Set only by build-publish and by scripts it runs. Never turn a missing
-  # answer into consent to make a key, replace a signature or edit a repo.
+  # A script invoked directly keeps its own questionnaire. A script run by
+  # pmc inherits the caller's policy, even when it opens /dev/tty itself.
+  ASK=0
+  if [[ ''${PMC_AS_LIB:-} == 1 ]]; then ASK="''${PMC_ASK:-1}"; fi
   BUILD_PUBLISH=""
+  BUILD_AAB="''${PMC_BUILD_AAB:-0}"
+  REQUESTED_VERSION=""
+  STATUS_ONLY=0
+  REPUBLISH=0
+  SELECTED=()
+  missing() { die "Missing input: $*. Supply it or rerun with --ask."; }
 
   # ask "Question" [default]  -> the answer, or the default when empty
   ask() {
-    [[ -z $BUILD_PUBLISH ]] || die "build-publish needs an answer in advance: $1"
+    (( ASK )) || missing "$1"
     prompt_line "$1" "''${2:-}" || die "Cancelled."
   }
 
   # ask_secret "Question"  -> what was typed, not shown while typing
   ask_secret() {
     local reply=""
-    [[ -z $BUILD_PUBLISH ]] || die "Configure $1 in the signing settings before running build-publish."
+    (( ASK )) || missing "$1 in the signing settings"
     prompt_has_tty || die "no terminal to ask on: $1"
     printf '%s?%s %s: ' "$C_ACCENT" "$C_RESET" "$1" >&2
-    IFS= read -rs reply < /dev/tty || true
+    IFS= prompt_with_input read -rs reply || die "Cancelled."
     printf '\n' >&2
     printf '%s' "$reply"
   }
 
   # confirm "Question" [y|n]  -> success for yes; y is the default
   confirm() {
-    [[ -z $BUILD_PUBLISH ]] || die "build-publish cannot answer: $1"
+    (( ASK )) || missing "$1"
     prompt_yes_no "$1" "''${2:-y}"
   }
 
@@ -92,7 +98,7 @@
       echo 1
       return 0
     fi
-    [[ -z $BUILD_PUBLISH ]] || die "Choose in advance for build-publish: $question ($*)"
+    (( ASK )) || missing "$question ($*)"
     prompt_choice "$question" "$@" || die "Cancelled."
   }
 
@@ -150,6 +156,7 @@
   # open_editor <file>  -> nvim (or $VISUAL, $EDITOR, vim, nano), until you quit.
   # An editor setting may carry arguments ("code -w"), so it is split into words.
   open_editor() {
+    (( ASK )) || missing "an editor requires --ask"
     local -a editor=()
     local e
     for e in nvim "''${VISUAL:-}" "''${EDITOR:-}" vim nano vi; do
@@ -161,7 +168,11 @@
     [ "''${#editor[@]}" -gt 0 ] || die "No text editor found. Install nvim (or set EDITOR)."
     prompt_has_tty || die "No terminal available to open ''${editor[0]}. Choose \"Use a notes file\" instead."
     info "Opening ''${editor[0]} — write the notes, then save and quit (:wq in nvim)."
-    "''${editor[@]}" "$1" </dev/tty >/dev/tty 2>&1 || die "''${editor[0]} closed with an error."
+    if [[ -t 0 && -t 2 ]]; then
+      "''${editor[@]}" "$1" >&2 || die "''${editor[0]} closed with an error."
+    else
+      "''${editor[@]}" "$1" </dev/tty >/dev/tty 2>&1 || die "''${editor[0]} closed with an error."
+    fi
   }
 
   # ---------------------------------------------------------------- picking files
@@ -253,6 +264,7 @@
       caution "None of the files given (PMC_ANSWER_FILES) is ''${patterns[*]:-a file}."
     fi
     [[ -z $BUILD_PUBLISH ]] || die "No matching files from this build for: $question"
+    (( ASK )) || missing "$question (PMC_ANSWER_FILES, one path per line)"
     if [[ -d $dir ]]; then mapfile -t list < <(build_files "$dir" "''${patterns[@]}" | sed -n 1,20p); fi
 
     if (( ''${#list[@]} )); then
@@ -424,11 +436,31 @@
   run_flutter() {
     memory_limit
     (
+      local root="''${SCRIPT_HOME:-$(projects_root)}"
+      if [[ -n $root && -x $root/tools/flutter/bin/flutter ]]; then
+        export PATH="$root/tools/flutter/bin:$PATH"
+      fi
       gradle_sdk_env
       need flutter
       memory_scope flutter "$@"
       exec flutter "$@"
     ) || memory_stopped "$?"
+  }
+
+  # F-Droid builds with the version in .fvmrc. A release made with a
+  # different Flutter SDK cannot be compared to the signed GitHub APK.
+  check_flutter_version() {
+    local pin actual
+    [[ -f .fvmrc ]] || return 0
+    pin="$(jq -er '.flutter | strings | select(length > 0)' .fvmrc)" ||
+      die "Cannot read the Flutter version from $PWD/.fvmrc."
+    # FVM also accepts moving channels such as stable.
+    [[ $pin =~ ^[0-9]+\.[0-9]+\.[0-9]+([+-].*)?$ ]] || return 0
+    actual="$(run_flutter --version --machine | jq -er '.frameworkVersion // .flutterVersion')" ||
+      die "Cannot check Flutter against .fvmrc. Install Flutter $pin in the project's tools/flutter folder."
+    [[ $actual == "$pin" ]] ||
+      die ".fvmrc requires Flutter $pin, found $actual. Install Flutter $pin in the project's tools/flutter folder."
+    ok "Flutter $actual matches .fvmrc."
   }
 
   # ---------------------------------------------------------------- memory: builds on swap
@@ -614,9 +646,8 @@
     local -a pids=()
     mapfile -t pids < <(outside_daemons)
     if (( ''${#pids[@]} == 0 )); then return 0; fi
-    if systemd_user StartTransientUnit 'ssa(sv)a(sa(sv))' "pmc-daemons-$BASHPID-$RANDOM.scope" fail 4 \
-         PIDs au "''${#pids[@]}" "''${pids[@]}" Slice s "$PMC_SLICE" \
-         MemorySwapMax t 18446744073709551615 CollectMode s inactive-or-failed 0; then
+    if systemd_user StartTransientUnit 'ssa(sv)a(sa(sv))' "pmc-daemons-$BASHPID-$RANDOM.scope" fail 3 \
+         PIDs au "''${#pids[@]}" "''${pids[@]}" Slice s "$PMC_SLICE" CollectMode s inactive-or-failed 0; then
       info "''${C_DIM}Moved Gradle and Kotlin daemons started outside pmc in among the builds (''${#pids[@]} processes)''${C_RESET}"
     fi
     return 0
@@ -731,9 +762,8 @@
       return 0
     fi
     if ! in_builds; then
-      if systemd_user StartTransientUnit 'ssa(sv)a(sa(sv))' "pmc-build-$BASHPID.scope" fail 4 \
-           PIDs au 1 "$BASHPID" Slice s "$PMC_SLICE" MemorySwapMax t 18446744073709551615 \
-           CollectMode s inactive-or-failed 0; then
+      if systemd_user StartTransientUnit 'ssa(sv)a(sa(sv))' "pmc-build-$BASHPID.scope" fail 3 \
+           PIDs au 1 "$BASHPID" Slice s "$PMC_SLICE" CollectMode s inactive-or-failed 0; then
         # The move is a job systemd runs: done once this shell's cgroup says so.
         for i in {1..50}; do
           if in_builds; then break; fi
@@ -851,7 +881,7 @@
       return 0
     fi
     caution "No Flutter or Android project found in $1"
-    dir="$(ask "The app's project folder")"
+    dir="$(ask "The app's project folder")" || exit 1
     [[ -n $dir ]] || die "No project to work on."
     dir="$(full_path "$dir")"
     [[ -d $dir ]] || die "Not a folder: $dir"
@@ -1138,7 +1168,7 @@
       note="as last time; --module picks another"
     else
       info "This build has ''${#mods[@]} apps:"
-      [[ -z $BUILD_PUBLISH ]] || die "Select an app with --module: ''${paths[*]}"
+      (( ASK )) || missing "Select an app with --module: ''${paths[*]}"
       n="$(choose_n "Which app?" "''${labels[@]}")"
       state_set module "''${paths[n - 1]}"
       note="kept for next time; --module picks another"
@@ -1201,7 +1231,7 @@
         options=("''${flavors[@]}")
         if [[ $PROJECT_TYPE != flutter ]]; then options+=(all); fi
         info "The app comes in flavors: ''${flavors[*]}"
-        [[ -z $BUILD_PUBLISH ]] || die "Select a flavor with --flavor: ''${options[*]}"
+        (( ASK )) || missing "Select a flavor with --flavor: ''${options[*]}"
         FLAVOR="$(choose "Which flavor?" "''${options[@]}")"
         state_set flavor "$FLAVOR"
         note="kept for next time; --flavor picks another"
@@ -1280,7 +1310,7 @@
     else
       caution "Gecko is not built in this tree yet ($OBJDIR)."
     fi
-    [[ -n $BUILD_PUBLISH ]] || confirm "Run ./mach build first? (an artifact build takes a few minutes)" y \
+    (( ! ASK )) || confirm "Run ./mach build first? (an artifact build takes a few minutes)" y \
       || die "Cancelled. The app needs Gecko built first: ./mach build"
     step "Building Gecko (./mach build)"
     limited ./mach build || die "./mach build failed."
@@ -1297,13 +1327,13 @@
     fi
     if [[ ! -d ../node_modules ]]; then
       caution "The JavaScript packages are not installed (no node_modules)."
-      if [[ -n $BUILD_PUBLISH ]] || confirm "Run $pm install in $(dirname "$PWD")?" y; then
+      if (( ! ASK )) || confirm "Run $pm install in $(dirname "$PWD")?" y; then
         need "$pm"
         (cd .. && "$pm" install) || die "$pm install failed."
       fi
     fi
     if any_file ../capacitor.config.*; then
-      if [[ -n $BUILD_PUBLISH ]] || confirm "Build the web app and copy it into android/ first ($pm run build, npx cap sync android)?" y; then
+      if (( ! ASK )) || confirm "Build the web app and copy it into android/ first ($pm run build, npx cap sync android)?" y; then
         need npx
         if jq -e '.scripts.build' ../package.json >/dev/null 2>&1; then
           (cd .. && "$pm" run build) || die "Building the web app failed."
@@ -1402,7 +1432,7 @@
           if [[ -z $FLAVOR || ''${apk,,} == *"''${FLAVOR,,}"* ]]; then
             printf '%s\t%s\n' "$(stat -c %Y "$apk")" "$apk"
           fi
-        done | sort -rn | cut -f2- | sed -n 1p \
+        done | sort -rn | cut -f2- \
       | while IFS= read -r apk; do
           printf '%s%s%s%s%s\n' "$apk" "$SEP" "$(abi_in_name "$apk")" "$SEP" "$type"
         done
@@ -1419,14 +1449,13 @@
     done < <(apk_outputs "$1")
   }
 
-  # test_apks  -> the APKs a test build keeps, testers needing no more: one
-  # for each variant, the arm64 one, else the one for every ABI, else the
-  # first
+  # Keep the arm64 split, or a single APK from an unsplit build. Native
+  # libraries in an unsplit APK are checked before publication.
   test_apks() {
     local line abi variant want
     local -a lines=() kept=()
-    mapfile -t lines < <(app_apks release)
-    for want in arm64-v8a universal any; do
+    mapfile -t lines < <(app_apks "''${1:-release}")
+    for want in arm64-v8a universal; do
       for line in "''${lines[@]}"; do
         IFS="$SEP" read -r _ abi variant <<< "$line"
         if in_list "$variant" "''${kept[@]}"; then continue; fi
@@ -1574,11 +1603,12 @@
       "$(sed -n "s/.*versionCode='\([^']*\)'.*/\1/p" <<< "$badge")"
   }
 
-  # newest_release_apk <folder>  -> the newest APK there that is not a debug build
+  # Test numbers belong to a separate app and must never seed a release.
   newest_release_apk() {
-    local f
+    local f name
     while IFS= read -r f; do
-      if [[ ''${f,,} == *.apk && $(basename "''${f,,}") != *debug* ]]; then
+      name="$(basename "''${f,,}")"
+      if [[ $name == *.apk && $name != *debug* && ! $name =~ -test\.[0-9]+[.-] ]]; then
         printf '%s\n' "$f"
         return 0
       fi
@@ -1800,6 +1830,13 @@
     VERSION_RAISED=0
     step "Version"
     find_version_source
+    if [[ $BUILD_PUBLISH == release && -n ''${PMC_ANSWER_VERSION:-} && -n ''${PMC_ANSWER_CODE:-} ]]; then
+      SET_NAME="$PMC_ANSWER_VERSION"
+      SET_CODE="$PMC_ANSWER_CODE"
+      use_version "$SET_NAME" "$SET_CODE"
+      ok "Version $SET_NAME (code $SET_CODE)"
+      return 0
+    fi
     if [[ $VER_SOURCE == none ]]; then
       caution "pmc can't tell where this app's version is set, so it is built as it is."
       return 0
@@ -1822,10 +1859,10 @@
       ok "Version $name''${code:+  (code $code)}"
       return 0
     fi
-    if [[ -n $BUILD_PUBLISH ]]; then
-      [[ -n $CUR_NAME ]] || die "Set PMC_ANSWER_VERSION before running build-publish."
+    if (( ! ASK )); then
+      [[ -n $CUR_NAME ]] || missing "PMC_ANSWER_VERSION"
       if [[ -z $CUR_CODE ]] && (( ! by_build )); then
-        die "Set PMC_ANSWER_VERSION and PMC_ANSWER_CODE before running build-publish."
+        missing "PMC_ANSWER_VERSION and PMC_ANSWER_CODE"
       fi
       use_version "$CUR_NAME" "$CUR_CODE"
       ok "Version $CUR_NAME''${CUR_CODE:+  (code $CUR_CODE)}"
@@ -1918,31 +1955,6 @@
     echo "$((1000000000 + 10#''${p[0]} * 1000000 + 10#''${p[1]} * 10000 + 10#''${p[2]} * 100 + 10#$2))"
   }
 
-  # highest_test_code [coming]  -> the highest test version code there is:
-  # pmc's last test build, and every test app in your test repository; with
-  # an app per coming version there, only the coming version's own tests
-  highest_test_code() {
-    local f code high coming="''${1:-}" last
-    local -a apks=("$PMC_FDROID_TEST_REPO"/repo/*.test_*.apk)
-    high="$(state_get testCode)"
-    high="''${high:-0}"
-    # A test repository with an app per coming version (<id>.test.v4_1_0):
-    # a test only has to come after the tests of its own version, the other
-    # versions being other apps.
-    if [[ -n $coming ]] && compgen -G "$PMC_FDROID_TEST_REPO/repo/*.test.v*_*_*_*.apk" >/dev/null; then
-      last="$(state_get testName)"
-      if [[ ''${last%-test.*} != "$coming" ]]; then high=0; fi
-      apks=("$PMC_FDROID_TEST_REPO"/repo/*.test.v"''${coming//./_}"_*.apk)
-    fi
-    for f in "''${apks[@]}"; do
-      if [[ ! -f $f ]]; then continue; fi
-      code="''${f##*_}"
-      code="''${code%.apk}"
-      if [[ $code =~ ^[0-9]+$ ]] && (( code > high )); then high="$code"; fi
-    done
-    echo "$high"
-  }
-
   # test_init_script [id]  -> a Gradle init script for this run that makes the
   # release build the test app: its versions (unless they go in as -P), and
   # with "id" .test after the app's id.
@@ -1965,7 +1977,7 @@
       if [[ ''${1:-} == id ]]; then
         echo "        variant.applicationId.set(variant.applicationId.get() + '.test')"
       fi
-      if [[ $VER_SOURCE != property ]]; then
+      if [[ $VER_SOURCE != property || ''${1:-} == version ]]; then
         echo "        variant.outputs.each { output ->"
         echo "          output.versionName.set('$SET_NAME')"
         echo "          output.versionCode.set($SET_CODE)"
@@ -2003,7 +2015,7 @@
         else
           info "Test app: the build's own switch -P$choice  ''${C_DIM}(as last time; pmc forget asks again)''${C_RESET}"
         fi
-      elif [[ -z $BUILD_PUBLISH ]]; then
+      elif (( ASK )); then
         info "The app's build reads switches that may make its test app: ''${props[*]}"
         for p in "''${props[@]}"; do options+=("-P$p  the build's own switch"); done
         options+=("none of these: pmc puts .test after the app's id itself (name and icon stay)")
@@ -2035,27 +2047,37 @@
     local last coming n highest re='^([0-9]+)\.([0-9]+)(\.([0-9]+))?$'
     step "Test version"
     find_version_source
-    if [[ ''${PMC_ANSWER_VERSION:-} =~ ^([0-9]+\.[0-9]+\.[0-9]+)-test\.([0-9]{1,2})$ ]]; then
+    if [[ ''${PMC_ANSWER_VERSION:-} =~ ^([0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2})-test\.([1-9][0-9]?)$ ]]; then
       SET_NAME="$PMC_ANSWER_VERSION"
       SET_CODE="$(test_code "''${BASH_REMATCH[1]}" "''${BASH_REMATCH[2]}")"
+      (( SET_CODE <= 2100000000 )) || die "The test version code is too high."
+      if [[ $BUILD_PUBLISH == test ]] && (( SET_CODE <= $(highest_test_code "''${SET_NAME%-test.*}") )); then
+        die "Test version $SET_NAME is already used or outdated."
+      fi
       ok "Test version $SET_NAME  ''${C_DIM}(code $SET_CODE)''${C_RESET}"
       test_switch
       return 0
     fi
-    if [[ -n $BUILD_PUBLISH && -n ''${PMC_ANSWER_VERSION:-} ]]; then
+    if [[ -n ''${PMC_ANSWER_VERSION:-} ]]; then
       die "Set PMC_ANSWER_VERSION to a test version such as 2.4.0-test.1."
     fi
     last="$(state_get testName)"
     if [[ -n $CUR_NAME ]]; then info "Released:  $CUR_NAME  ''${C_DIM}from $VER_FROM''${C_RESET}"; fi
     if [[ -n $last ]]; then info "Last test: $last"; fi
-    coming="''${last%-test.*}"
-    if [[ -z $last ]]; then coming="$(bump_version "''${CUR_NAME:-0.0.0}" 2)"; fi
+    coming="''${PMC_ANSWER_COMING:-$(branch_version)}"
+    if [[ -z $coming ]]; then
+      coming="$(printf '%s\n' "''${last%-test.*}" "$(published_test_version)" | sort -V | tail -1)"
+      if [[ -z $coming || ( -n $CUR_NAME && $(printf '%s\n' "$CUR_NAME" "$coming" | sort -V | tail -1) == "$CUR_NAME" ) ]]; then
+        coming="$(bump_version "$CUR_NAME" 2)"
+      fi
+    fi
     # Three parts, as the test's version will have: 2.5 -> 2.5.0
     if [[ $coming =~ ^[0-9]+\.[0-9]+$ ]]; then coming+=".0"; fi
     while true; do
-      if [[ -z $BUILD_PUBLISH ]]; then coming="$(ask "The coming version it tests" "$coming")"; fi
-      if [[ $coming =~ $re ]] && (( 10#''${BASH_REMATCH[2]} <= 99 && 10#''${BASH_REMATCH[4]:-0} <= 99 )); then break; fi
-      [[ -z $BUILD_PUBLISH ]] || die "Cannot infer a test version. Set PMC_ANSWER_VERSION, for example 2.4.0-test.1."
+      if (( ASK )) && [[ -z ''${PMC_ANSWER_COMING:-} ]]; then coming="$(ask "The coming version it tests" "$coming")"; fi
+      if [[ $coming =~ $re ]] && (( 10#''${BASH_REMATCH[1]} <= 1099 && 10#''${BASH_REMATCH[2]} <= 99 && 10#''${BASH_REMATCH[4]:-0} <= 99 )); then break; fi
+      [[ -z ''${PMC_ANSWER_COMING:-} ]] || die "Invalid PMC_ANSWER_COMING."
+      (( ASK )) || missing "Cannot infer a test version. Set PMC_ANSWER_VERSION, for example 2.4.0-test.1."
       caution "A version like 2.4.0, its minor and patch below 100."
     done
     coming="$((10#''${BASH_REMATCH[1]})).$((10#''${BASH_REMATCH[2]})).$((10#''${BASH_REMATCH[4]:-0}))"
@@ -2066,16 +2088,21 @@
     if [[ ''${last%-test.*} == "$coming" ]]; then n=$((''${last##*-test.} + 1)); fi
     highest="$(highest_test_code "$coming")"
     while (( n < 99 )) && (( $(test_code "$coming" "$n") <= highest )); do n=$((n + 1)); done
-    if [[ -n $BUILD_PUBLISH ]] && (( n > 99 || $(test_code "$coming" "$n") <= highest )); then
+    if (( n > 99 || $(test_code "$coming" "$n") <= highest )); then
       die "No free test number for $coming. Set PMC_ANSWER_VERSION for a newer version."
     fi
     while true; do
-      if [[ -z $BUILD_PUBLISH ]]; then n="$(ask "Test number" "$n")"; fi
+      if [[ -n ''${PMC_ANSWER_TEST_NUMBER:-} ]]; then
+        n="$PMC_ANSWER_TEST_NUMBER"
+        if [[ ! $n =~ ^[1-9][0-9]?$ ]] || (( $(test_code "$coming" "$n") <= highest )); then
+          die "Invalid or used PMC_ANSWER_TEST_NUMBER."
+        fi
+      elif (( ASK )); then n="$(ask "Test number" "$n")"; fi
       if [[ $n =~ ^[0-9]{1,2}$ ]] && (( 10#$n >= 1 )); then
         n=$((10#$n))
         if (( $(test_code "$coming" "$n") > highest )); then break; fi
         caution "$coming-test.$n would get code $(test_code "$coming" "$n"), and $highest is out already: testers would not get it."
-        if confirm "Use it anyway?" n; then break; fi
+        if [[ -z $BUILD_PUBLISH ]] && confirm "Use it anyway?" n; then break; fi
       else
         caution "A number from 1 to 99."
       fi
@@ -2086,40 +2113,17 @@
     test_switch
   }
 
-  # commit_release_files [note]  -> what pmc wrote for this release (the
-  # version, the F-Droid changelog) committed, so a tag carries it (asks)
-  COMMITTED=0
-  commit_release_files() {
-    local f msg
-    local -a changed=()
-    for f in "''${RELEASE_FILES[@]}"; do
-      if [[ -n $(git status --porcelain -- "$f" 2>/dev/null) ]]; then changed+=("$f"); fi
-    done
-    if (( ''${#changed[@]} == 0 )); then return 0; fi
-    caution "Not committed yet: ''${changed[*]}''${1:+ — $1}"
-    if confirm "Commit them now (only those files)?" y; then
-      msg="Release notes for $APP_LABEL $VERSION_NAME"
-      if [[ -n $SET_NAME ]]; then msg="Version $SET_NAME''${SET_CODE:+ ($SET_CODE)}"; fi
-      msg="$(ask "Commit message" "$msg")"
-      # A new file (a changelog) is not known to git until it is added.
-      git add -- "''${changed[@]}"
-      git commit -q -m "$msg" -- "''${changed[@]}" || die "git commit failed."
-      COMMITTED=1
-      ok "Committed: $(git log -1 --format='%h %s')"
-    fi
-  }
-
   # ---------------------------------------------------------------- release notes
 
-  # last_release_tag <this tag or version>  -> the release before this one:
+  # previous_tag <this tag or version>  -> the preceding release from tags on stdin:
   # the highest version tag (v2.1.0, 2.1.0; no -rc) below this one's version,
   # among all the tags — not only those in this branch's history, since a
   # rebased branch (pm sent) leaves its release tags on the commits it had
   # before. Without a version, the highest there is.
-  last_release_tag() {
+  previous_tag() {
     local self="$1" mine
     mine="$(grep -oE '[0-9]+(\.[0-9]+)+' <<< "$self" | sed -n 1p || true)"
-    git tag --list 2>/dev/null | grep -E '^v?[0-9]+(\.[0-9]+)+$' | grep -vxF "$self" \
+    grep -E '^v?[0-9]+(\.[0-9]+)+$' | grep -vxF "$self" \
       | while IFS= read -r t; do printf '%s\t%s\n' "''${t#v}" "$t"; done \
       | { cat; if [[ -n $mine ]]; then printf '%s\t\n' "$mine"; fi; } \
       | sort -t $'\t' -k1,1V \
@@ -2128,6 +2132,10 @@
           $2 == "" { print last; done = 1; exit }
           $1 != mine { last = $2 }
           END { if (mine == "" || !done) print last }' || true
+  }
+
+  last_release_tag() {
+    git tag --list 2>/dev/null | previous_tag "$1" || true
   }
 
   # commit_notes <since> <ref>  -> "- title" for each commit <ref> has that
@@ -2142,7 +2150,7 @@
     local -a limit=() pick=()
     if [[ -n $1 ]]; then
       # refs/tags/: a branch may have a tag's name (Kaizen's v2.0.0 has both).
-      range="refs/tags/$1...$2"
+      if [[ $1 =~ ^[a-f0-9]{40}$ ]]; then range="$1...$2"; else range="refs/tags/$1...$2"; fi
       pick=(--cherry-pick --right-only)
     else
       limit=(-n 30)
@@ -2152,26 +2160,14 @@
       titles="$(git log --no-merges "''${pick[@]}" --format=%s "''${limit[@]}" "$range" 2>/dev/null || true)"
     fi
     if [[ -z $titles ]]; then return 0; fi
-    # git log gives the newest first; notes read oldest first.
-    tac <<< "$titles" \
-      | sed -E 's/^(#(\{id\}|[0-9]+)[[:space:]]+)+//' \
-      | grep -Eiv '^[[:space:]]*$|^[./]*[a-z0-9_./-]+\.[a-z0-9]+$|^.{0,3}$|^(wip|update|updates|fix|fixes)$' \
-      | sed 's/^/- /' || true
+    # git log gives the newest first. Notes read oldest first.
+    tac <<< "$titles" | format_titles
   }
 
-  # fastlane_dir  -> the en-US folder of the app's F-Droid (fastlane) store
-  # listing: the one there is, else where one goes
-  fastlane_dir() {
-    local d top
-    top="$(git rev-parse --show-toplevel 2>/dev/null || echo .)"
-    for d in fastlane/metadata/android/en-US android/fastlane/metadata/android/en-US \
-             "$top/fastlane/metadata/android/en-US" metadata/en-US; do
-      if [[ -d $d ]]; then
-        realpath -m --relative-to=. "$d"
-        return 0
-      fi
-    done
-    echo fastlane/metadata/android/en-US
+  format_titles() {
+    sed -E 's/^(#(\{id\}|[0-9]+)[[:space:]]+)+//' \
+      | grep -Eiv '^[[:space:]]*$|^[./]*[a-z0-9_./-]+\.[a-z0-9]+$|^.{0,3}$|^(wip|update|updates|fix|fixes)$' \
+      | sed 's/^/- /' || true
   }
 
   # plain_notes  -> stdin's release notes as F-Droid shows "What's new": plain
@@ -2180,65 +2176,6 @@
     awk '/^#+[[:space:]]/ { next }
          /^[[:space:]]*$/ { if (seen) blank = 1; next }
          { if (blank) print ""; blank = 0; seen = 1; print }'
-  }
-
-  # changelog_codes <file>...  -> the versionCodes F-Droid may look this
-  # version's "What's new" up under: the release's APKs' own, and the ones
-  # F-Droid's recipe makes of it (VercodeOperation: 10 * %c + 1, …)
-  changelog_codes() {
-    local f v op expr re='^[0-9 +*/()-]+$'
-    local -a ops=()
-    mapfile -t ops < <(awk '/^VercodeOperation:/ { on = 1; next }
-                            on && /^[[:space:]]*-/ { sub(/^[[:space:]]*-[[:space:]]*/, ""); gsub(/[\042\047]/, ""); print; next }
-                            on { exit }' <<< "$FD_RECIPE")
-    {
-      printf '%s\n' "$VERSION_CODE"
-      for f in "$@"; do
-        if [[ ''${f,,} == *.apk ]]; then
-          v="$(apk_version "$f")"
-          printf '%s\n' "''${v#*"$SEP"}"
-        fi
-      done
-      for op in "''${ops[@]}"; do
-        expr="''${op//%c/$VERSION_CODE}"
-        if [[ $expr =~ $re ]]; then echo "$((expr))"; fi
-      done
-    } | grep -E '^[0-9]+$' | awk '!seen[$0]++' || true
-  }
-
-  # fdroid_changelog <notes file> <file>...  -> the release notes saved as the
-  # app's F-Droid "What's new" (fastlane …/changelogs/<versionCode>.txt), when
-  # this version has none yet (asks). They join RELEASE_FILES, so they are
-  # committed before the tag is made.
-  fdroid_changelog() {
-    local notes="$1" dir text code
-    local -a codes=() written=()
-    shift
-    if [[ -z $VERSION_CODE || -z $notes || ! -s $notes ]]; then return 0; fi
-    dir="$(fastlane_dir)"
-    if [[ -f $dir/changelogs/$VERSION_CODE.txt ]]; then return 0; fi
-    text="$(plain_notes < "$notes")"
-    if [[ -z $text ]]; then return 0; fi
-    info "F-Droid has no \"What's new\" for this version yet ($dir/changelogs/$VERSION_CODE.txt)."
-    confirm "Save these release notes there too?" y || return 0
-    if (( ''${#text} > 500 )); then
-      caution "F-Droid shows up to 500 characters of it, and this is ''${#text}."
-      if confirm "Shorten it in nvim first?" y; then
-        printf '%s\n' "$text" > "$WORK/changelog.txt"
-        open_editor "$WORK/changelog.txt"
-        text="$(plain_notes < "$WORK/changelog.txt")"
-      fi
-    fi
-    fdroid_lookup
-    mapfile -t codes < <(changelog_codes "$@")
-    mkdir -p "$dir/changelogs"
-    for code in "''${codes[@]}"; do
-      if [[ -f $dir/changelogs/$code.txt ]]; then continue; fi
-      printf '%s\n' "$text" > "$dir/changelogs/$code.txt"
-      written+=("$dir/changelogs/$code.txt")
-      RELEASE_FILES+=("$dir/changelogs/$code.txt")
-    done
-    if (( ''${#written[@]} )); then ok "F-Droid changelog: ''${written[*]}"; fi
   }
 
   # ---------------------------------------------------------------- the app's id, version and name
@@ -2253,13 +2190,14 @@
     local apk="$1" aapt2="" badge=""
     aapt2="$(build_tool aapt2 2>/dev/null)" || true
     if [[ -n $aapt2 ]]; then badge="$("$aapt2" dump badging "$apk" 2>/dev/null)" || badge=""; fi
+    APK_ABIS="$(sed -n 's/^native-code:[[:space:]]*//p' <<< "$badge" | sed -n 1p)"
     APP_ID="$(sed -n "s/^package: name='\([^']*\)'.*/\1/p" <<< "$badge" | sed -n 1p)"
     VERSION_CODE="$(sed -n "s/^package:.*versionCode='\([^']*\)'.*/\1/p" <<< "$badge" | sed -n 1p)"
     VERSION_NAME="$(sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p" <<< "$badge" | sed -n 1p)"
     APP_LABEL="$(sed -n "s/^application-label:'\(.*\)'$/\1/p" <<< "$badge" | sed -n 1p)"
 
     # Fallback: the project's own files.
-    if [[ -z $VERSION_NAME ]]; then
+    if [[ -z $VERSION_NAME && -z $BUILD_PUBLISH ]]; then
       find_version_source
       VERSION_NAME="$CUR_NAME"
       VERSION_CODE="$CUR_CODE"
@@ -2374,8 +2312,8 @@
       caution "No GitHub remote found — can't compare with earlier releases."
       return 0
     fi
-    if ! command -v gh >/dev/null 2>&1 || ! gh auth status >/dev/null 2>&1; then
-      caution "GitHub CLI (gh) is missing or not logged in — can't compare with earlier releases."
+    if ! command -v gh >/dev/null 2>&1; then
+      caution "GitHub CLI (gh) is missing. Cannot compare with earlier releases."
       return 0
     fi
 
@@ -2477,10 +2415,8 @@
     fi
 
     mkdir -p "$dir"
-    # Passwords through the environment, never the command line, where any
-    # user can read them from the process list.
-    export PMC_KS_PASS="$pass" PMC_KEY_PASS="$pass"
-    keytool -genkeypair -keystore "$file" -storetype PKCS12 \
+    # Only the signing tools receive the passwords in their environments.
+    PMC_KS_PASS="$pass" PMC_KEY_PASS="$pass" keytool -genkeypair -keystore "$file" -storetype PKCS12 \
             -storepass:env PMC_KS_PASS -keypass:env PMC_KEY_PASS \
             -alias "$alias" -keyalg RSA -keysize 4096 -sigalg SHA256withRSA -validity 10000 \
             -dname "CN=''${cn//,/\\,}" >/dev/null 2>&1 \
@@ -2500,19 +2436,6 @@
     caution "Back up both files somewhere safe — if you lose them you can't update the app anymore."
   }
 
-  # conf_path <path>  -> the path for an app's .conf in your F-Droid
-  # repository: under the projects folder written as $PROJECTS/..., which the
-  # publish script sets to this machine's projects folder, so the file works
-  # on every machine
-  # shellcheck disable=SC2016 # $PROJECTS is written as it is, for the publish script
-  conf_path() {
-    if [[ $1 == "$PMC_PROJECTS_ROOT"/* ]]; then
-      printf '$PROJECTS/%q\n' "''${1#"$PMC_PROJECTS_ROOT"/}"
-    else
-      printf '%q\n' "$1"
-    fi
-  }
-
   # prop <file> <name>  -> a value from a .properties file
   prop() { sed -n "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*//p" "$1" | tr -d '\r' | sed -n 1p; }
 
@@ -2521,7 +2444,8 @@
   load_key() {
     local key_file candidate
     key_file="$(find_key_file "$1")"
-    export PMC_KS_PASS="" PMC_KEY_PASS=""
+    PMC_KS_PASS="" PMC_KEY_PASS=""
+    export -n PMC_KS_PASS PMC_KEY_PASS
 
     if [[ $key_file == *.properties ]]; then
       local store dir
@@ -2549,21 +2473,27 @@
 
     need keytool
     local aliases
-    aliases="$(keytool -list -keystore "$KS_FILE" -storepass:env PMC_KS_PASS 2>/dev/null \
+    aliases="$(PMC_KS_PASS="$PMC_KS_PASS" keytool -list -keystore "$KS_FILE" -storepass:env PMC_KS_PASS 2>/dev/null \
                | grep -i 'PrivateKeyEntry' | cut -d, -f1)" \
       || die "Could not open the keystore (wrong password?): $KS_FILE"
 
     if [[ -z $KS_ALIAS ]]; then
-      local -a alias_list=()
+      local -a alias_list=() matching=()
       mapfile -t alias_list <<< "$aliases"
-      if (( ''${#alias_list[@]} > 1 )); then info "Keys in this keystore:"; fi
-      KS_ALIAS="$(choose "Key alias" "''${alias_list[@]}")"
+      if (( ''${#alias_list[@]} > 1 )) && [[ $PUB_STATE == found && -n $PUB_SHA ]]; then
+        for candidate in "''${alias_list[@]}"; do
+          if [[ $(KS_ALIAS="$candidate" key_cert_sha) == "$PUB_SHA" ]]; then matching+=("$candidate"); fi
+        done
+        (( ''${#matching[@]} )) || die "None of the keys in $KS_FILE matches $PUB_TAG. Supply the original signing key."
+        alias_list=("''${matching[@]}")
+      fi
+      KS_ALIAS="$(choose "Key alias (ANDROID_KEY_ALIAS or keyAlias)" "''${alias_list[@]}")"
     fi
     grep -qxF "$KS_ALIAS" <<< "$aliases" || die "Alias '$KS_ALIAS' is not in $KS_FILE."
 
     if [[ -z $PMC_KEY_PASS ]]; then
       # A keystore password from the environment: the key uses the same one.
-      [[ -n $BUILD_PUBLISH || -n ''${ANDROID_KEYSTORE_PASSWORD:-} ]] \
+      [[ $ASK == 0 || -n ''${ANDROID_KEYSTORE_PASSWORD:-} ]] \
         || PMC_KEY_PASS="$(ask_secret "Key password (empty = same as keystore)")"
       [[ -n $PMC_KEY_PASS ]] || PMC_KEY_PASS="$PMC_KS_PASS"
     fi
@@ -2575,7 +2505,7 @@
   # SHA-256 of the loaded key's certificate
   key_cert_sha() {
     local out
-    out="$(keytool -list -v -keystore "$KS_FILE" -alias "$KS_ALIAS" -storepass:env PMC_KS_PASS 2>/dev/null \
+    out="$(PMC_KS_PASS="$PMC_KS_PASS" keytool -list -v -keystore "$KS_FILE" -alias "$KS_ALIAS" -storepass:env PMC_KS_PASS 2>/dev/null \
            | sed -n 's/^[[:space:]]*SHA256: //p' | sed -n 1p)" || true
     normalize_sha "$out"
   }
@@ -2588,12 +2518,13 @@
     ok "Key SHA-256: $(pretty_sha "$mine")"
     [[ $PUB_STATE == found ]] || return 0
     if [[ $mine == "$PUB_SHA" ]]; then
-      ok "Same key as $PUB_TAG on GitHub — updates will work."
+      ok "Signing key matches $PUB_TAG."
     else
-      caution "''${C_ERROR}This key is NOT the key used for $PUB_TAG on GitHub!''${C_RESET}"
-      caution "  GitHub:   $(pretty_sha "$PUB_SHA")"
+      caution "''${C_ERROR}This key differs from the one used for $PUB_TAG!''${C_RESET}"
+      caution "  Published: $(pretty_sha "$PUB_SHA")"
       caution "  This key: $(pretty_sha "$mine")"
       caution "Phones with the old version will refuse to install this update."
+      [[ -z $BUILD_PUBLISH ]] || die "Use the signing key that matches $PUB_TAG."
       confirm "Use this key anyway?" n || die "Cancelled. Use the key that signed $PUB_TAG."
     fi
   }
@@ -2609,16 +2540,20 @@
     app="$(project_app_name)"
 
     step "Signing key"
-    check_published_key
+    if (( IS_TEST )); then
+      test_key_info
+    else
+      check_published_key
+    fi
 
     if [[ -z $key && -n $secrets && -d $secrets ]]; then
       key="$(key_in_secrets "$secrets" "$app")"
     fi
 
     if [[ -z $key ]]; then
-      [[ -z $BUILD_PUBLISH ]] || die "Set --key or put the signing key in secrets/ before running build-publish."
+      (( ASK )) || missing "signing key (--key or a key in secrets/)"
       if [[ $PUB_STATE == found ]]; then
-        caution "No key in secrets/, but $PUB_TAG on GitHub was signed with a key."
+        caution "No key in secrets/ matches the certificate from $PUB_TAG."
         caution "You need that same key — put it in secrets/ (key.properties or $app.key)."
         key="$(ask "Path to that key (keystore or key.properties)")"
       elif [[ -n $secrets ]]; then
@@ -2649,7 +2584,7 @@
   sign_apk() {
     local in="$1" out="$2" aligned="$WORK/aligned.apk"
     "$(build_tool zipalign)" -p -f 4 "$in" "$aligned"
-    "$(build_tool apksigner)" sign \
+    PMC_KS_PASS="$PMC_KS_PASS" PMC_KEY_PASS="$PMC_KEY_PASS" "$(build_tool apksigner)" sign \
         --ks "$KS_FILE" --ks-key-alias "$KS_ALIAS" \
         --ks-pass env:PMC_KS_PASS --key-pass env:PMC_KEY_PASS \
         --v4-signing-enabled false \
@@ -2679,7 +2614,8 @@
     need python3
     [[ $(readlink -f "$in") == $(readlink -f "$out") ]] || cp -f "$in" "$out"
     strip_jar_signature "$out"
-    jarsigner -keystore "$KS_FILE" -storepass:env PMC_KS_PASS -keypass:env PMC_KEY_PASS \
+    PMC_KS_PASS="$PMC_KS_PASS" PMC_KEY_PASS="$PMC_KEY_PASS" \
+      jarsigner -keystore "$KS_FILE" -storepass:env PMC_KS_PASS -keypass:env PMC_KEY_PASS \
               "$out" "$KS_ALIAS" >/dev/null
     ok "Signed AAB: $out"
   }
@@ -2720,6 +2656,7 @@
 
   # no_device  -> waits for a phone, or connects one over Wi-Fi
   no_device() {
+    (( ASK )) || missing "a connected, authorized phone or emulator (PMC_ANSWER_DEVICE)"
     local waiting choice tries=0
     waiting="$(adb devices 2>/dev/null | awk 'NR > 1 && $2 == "unauthorized" { print $1 }' || true)"
     if [[ -n $waiting ]]; then
@@ -2765,6 +2702,7 @@
       items+=("$d  ($(adb -s "$d" shell getprop ro.product.model </dev/null 2>/dev/null | tr -d '\r'))")
     done <<< "$devices"
     if (( ''${#items[@]} > 1 )); then
+      (( ASK )) || missing "device serial (pmc run <serial> or PMC_ANSWER_DEVICE): $devices"
       prompt_has_tty || die "No terminal to ask on: which of the connected devices (give it as PMC_ANSWER_DEVICE=<serial>)"
       info "Connected devices:"
     fi
@@ -2778,7 +2716,7 @@
   apk_for_device() {
     local device="$1" abi line path a v
     local -a lines=() abis=()
-    mapfile -t lines < <(app_apks debug)
+    mapfile -t lines < <(test_apks debug)
     if (( ''${#lines[@]} == 0 )); then return 0; fi
     IFS=, read -r -a abis <<< "$(adb -s "$device" shell getprop ro.product.cpu.abilist </dev/null 2>/dev/null | tr -d '\r')"
     for abi in "''${abis[@]}" ""; do
@@ -2817,115 +2755,7 @@
     ok "Installed $(basename "$apk")"
   }
 
-  # ---------------------------------------------------------------- F-Droid, after a release
-  #
-  # Once a version is out on GitHub, two more places can take it:
-  #
-  #   your repository  your own F-Droid repository: the folder
-  #                    pmc.fdroidRepo names (~/Opt/fdroid-repo), published by
-  #                    the scripts/publish-apk-release of one of your projects
-  #                    (the one naming PMC_FDROID_REPO), with one
-  #                    apps/<app>.conf and .yml per app. The version goes in,
-  #                    or the app itself first when it is not there.
-  #   F-Droid          f-droid.org, through a merge request on fdroiddata, sent
-  #                    by the F-Droid wizard with its own settings (its
-  #                    fdroiddata clone, your fork). Your merge request for the
-  #                    app, when one is still open, is found by itself, and the
-  #                    new version goes into it.
-
-  WIZARD_DIR="''${XDG_CONFIG_HOME:-$HOME/.config}/storepublisher"
-
-  # wizard_setting <NAME> [app]  -> one of the F-Droid wizard's saved answers:
-  # this app's own (its task: GLUSER, LICENSE, FDROIDDATA, …), else — unless
-  # only the app's will do — the ones kept for every app (last.conf:
-  # SAVED_GLUSER, SAVED_FDROIDDATA, …)
-  wizard_setting() {
-    local v="" task="$WIZARD_DIR/tasks/fdroid-$APP_ID.conf"
-    if [[ -n $APP_ID && -f $task ]]; then v="$(sed -n "s/^REM\[$1\]=//p" "$task" | sed -n 1p)"; fi
-    if [[ -z $v && ''${2:-} != app && -f $WIZARD_DIR/last.conf ]]; then
-      v="$(sed -n "s/^SAVED_$1=//p" "$WIZARD_DIR/last.conf" | sed -n 1p)"
-    fi
-    # Written with printf %q: quotes around an empty one, a backslash before a space.
-    v="''${v#\'}"
-    v="''${v%\'}"
-    printf '%s\n' "''${v//\\/}"
-  }
-
-  # norm_url <git or web url>  -> host/owner/repo: the same for a repository's
-  # ssh and https addresses
-  norm_url() {
-    local u="''${1,,}"
-    u="''${u#*://}"
-    u="''${u#*@}"
-    u="''${u/://}"
-    u="''${u%/}"
-    printf '%s\n' "''${u%.git}"
-  }
-
-  # recipe_field <recipe> <Field>  -> a top-level field of an F-Droid recipe
-  recipe_field() { sed -n "s/^$2:[[:space:]]*//p" <<< "$1" | sed -n 1p; }
-
-  # recipe_categories <recipe>  -> its categories, comma separated
-  recipe_categories() {
-    awk '/^Categories:/ { on = 1; next }
-         on && /^[[:space:]]*-/ { sub(/^[[:space:]]*-[[:space:]]*/, ""); out = out (out ? ", " : "") $0; next }
-         on { exit }
-         END { print out }' <<< "$1"
-  }
-
-  # recipe_versions <recipe>  -> the versionNames of its build entries
-  recipe_versions() {
-    sed -nE "s/^[[:space:]]*-?[[:space:]]*versionName:[[:space:]]*['\"]?([^'\"]+)['\"]?[[:space:]]*\$/\\1/p" <<< "$1"
-  }
-
-  FD_LOOKED=0
-  FD_OUT=""          # the newest version f-droid.org has out
-  FD_RECIPE=""       # the app's recipe: fdroiddata's master, or your merge request's branch
-  FD_RECIPE_FROM=""
-  FD_MR_IID=""       # your merge request for the app that is still open
-  FD_MR_URL=""
-  FD_MR_TITLE=""
-  FD_MR_DRAFT=""
-  FD_MR_BRANCH=""
-
-  # fdroid_lookup  -> where this app stands with F-Droid (FD_*), once a run.
-  # Your merge request is found among the open ones of your GitLab user (the
-  # F-Droid wizard's, or glab's): the one whose branch is the app id, or
-  # starts with it (the wizard names its branches so).
-  fdroid_lookup() {
-    local user line spid ref
-    if (( FD_LOOKED )) || [[ -z $APP_ID ]]; then return 0; fi
-    FD_LOOKED=1
-    FD_OUT="$(curl -fsS --max-time 20 "https://f-droid.org/api/v1/packages/$APP_ID" 2>/dev/null \
-              | jq -r '.packages[0].versionName // empty' 2>/dev/null || true)"
-    FD_RECIPE="$(curl -fsS --max-time 20 "https://gitlab.com/fdroid/fdroiddata/-/raw/master/metadata/$APP_ID.yml" 2>/dev/null || true)"
-    if [[ -n $FD_RECIPE ]]; then FD_RECIPE_FROM="fdroiddata's master"; fi
-
-    user="$(wizard_setting GLUSER)"
-    if [[ -z $user ]] && command -v glab >/dev/null 2>&1; then
-      user="$(glab api user 2>/dev/null | jq -r '.username // empty' 2>/dev/null || true)"
-    fi
-    local query="author_username=$user"
-    if [[ -z $user ]]; then query="source_branch=$APP_ID"; fi
-    # shellcheck disable=SC2016 # $id and $sep are jq's
-    line="$(curl -fsS --max-time 20 \
-              "https://gitlab.com/api/v4/projects/fdroid%2Ffdroiddata/merge_requests?state=opened&per_page=100&$query" 2>/dev/null \
-            | jq -r --arg id "$APP_ID" --arg sep "$SEP" '
-                [.[] | select(.source_branch == $id or (.source_branch | startswith($id + "-")))][0] // empty
-                | [(.iid | tostring), .web_url, .title, (.draft | tostring), .source_branch, (.source_project_id | tostring)]
-                | join($sep)' 2>/dev/null || true)"
-    if [[ -z $line ]]; then return 0; fi
-    IFS="$SEP" read -r FD_MR_IID FD_MR_URL FD_MR_TITLE FD_MR_DRAFT FD_MR_BRANCH spid <<< "$line"
-    # A new app is in no recipe on master yet: its merge request's branch has it.
-    if [[ -z $FD_RECIPE ]]; then
-      # shellcheck disable=SC2016 # $b is jq's
-      ref="$(jq -rn --arg b "$FD_MR_BRANCH" '$b | @uri')"
-      FD_RECIPE="$(curl -fsS --max-time 20 \
-                     "https://gitlab.com/api/v4/projects/$spid/repository/files/metadata%2F$APP_ID.yml/raw?ref=$ref" 2>/dev/null || true)"
-      if [[ -n $FD_RECIPE ]]; then FD_RECIPE_FROM="your merge request's branch"; fi
-    fi
-    return 0
-  }
+  # ---------------------------------------------------------------- project repositories
 
   OWN_REPO=""     # your F-Droid repository: the folder with apps/ and config.yml
   OWN_SCRIPT=""   # the script that publishes it
@@ -2956,254 +2786,6 @@
   # own_value <apps/app.conf> <NAME>  -> one of an app's settings
   own_value() {
     sed -n "s/^$2=//p" "$1" | sed -n 1p | sed -E "s/^'(.*)'\$/\\1/; s/^\"(.*)\"\$/\\1/"
-  }
-
-  # assets_for <version> <old ASSETS> <apk>...  -> an ASSETS line for these
-  # APKs, the version written {v}: the ones per ABI (those the old line had,
-  # when it named any), else the one there is. A universal APK never goes in
-  # beside ones per ABI: they share a versionCode, and the repository keeps one
-  # file per versionCode.
-  assets_for() {
-    local version="$1" old="$2" f name abi out="" mark='{v}'
-    local -a split=() single=() olds=() want=() pick=()
-    shift 2
-    for f in "$@"; do
-      name="$(basename "$f")"
-      if [[ -n $(abi_in_name "$name") ]]; then split+=("$name"); else single+=("$name"); fi
-    done
-    if (( ''${#split[@]} )); then
-      pick=("''${split[@]}")
-      read -r -a olds <<< "$old"
-      for f in "''${olds[@]}"; do
-        abi="$(abi_in_name "$f")"
-        if [[ -n $abi ]]; then want+=("$abi"); fi
-      done
-      if (( ''${#want[@]} )); then
-        pick=()
-        for name in "''${split[@]}"; do
-          if in_list "$(abi_in_name "$name")" "''${want[@]}"; then pick+=("$name"); fi
-        done
-        if (( ''${#pick[@]} == 0 )); then pick=("''${split[@]}"); fi
-      fi
-    else
-      pick=("''${single[0]}")
-    fi
-    for name in "''${pick[@]}"; do out+="''${out:+ }''${name/"$version"/$mark}"; done
-    printf '%s\n' "$out"
-  }
-
-  # own_assets_check <conf> <version> <tag> <apk>...  -> OWN_OK=1 when the
-  # publish script will find this release's APKs: its TAG names this tag, and
-  # every name in its ASSETS is a file of the release — or ASSETS is changed to
-  # name them, when you say so
-  OWN_OK=0
-  own_assets_check() {
-    local conf="$1" version="$2" tag="$3" pattern assets a new mark='{v}'
-    local -a names=() olds=() missing=()
-    shift 3
-    OWN_OK=0
-    for a in "$@"; do names+=("$(basename "$a")"); done
-    pattern="$(own_value "$conf" TAG)"
-    if [[ ''${pattern//"$mark"/$version} != "$tag" ]]; then
-      caution "$(basename "$conf") takes the release tagged ''${pattern//"$mark"/$version}, not $tag: not published there."
-      return 0
-    fi
-    assets="$(own_value "$conf" ASSETS)"
-    read -r -a olds <<< "$assets"
-    for a in "''${olds[@]}"; do
-      if ! in_list "''${a//"$mark"/$version}" "''${names[@]}"; then missing+=("''${a//"$mark"/$version}"); fi
-    done
-    if (( ''${#missing[@]} == 0 )); then
-      OWN_OK=1
-      return 0
-    fi
-    caution "$(basename "$conf") takes ''${missing[*]} from the release, which has ''${names[*]}."
-    new="$(assets_for "$version" "$assets" "$@")"
-    if confirm "Change its ASSETS to '$new'?" y; then
-      sed -i -E "s|^ASSETS=.*|ASSETS='$new'|" "$conf"
-      ok "$(basename "$conf"): ASSETS='$new'"
-      OWN_OK=1
-    fi
-  }
-
-  # spdx_license  -> the SPDX id of the project's licence file, for the common ones
-  spdx_license() {
-    local f text
-    for f in LICEN[CS]E* COPYING* Lisence*; do
-      if [[ ! -f $f ]]; then continue; fi
-      text="$(head -n 40 "$f" | tr -s '[:space:]' ' ')"
-      case "''${text,,}" in
-        *"gnu affero general public license"*) echo AGPL-3.0-only ;;
-        *"gnu lesser general public license"*"version 2.1"*) echo LGPL-2.1-only ;;
-        *"gnu lesser general public license"*) echo LGPL-3.0-only ;;
-        *"gnu general public license"*"version 2,"*) echo GPL-2.0-only ;;
-        *"gnu general public license"*) echo GPL-3.0-only ;;
-        *"mozilla public license"*) echo MPL-2.0 ;;
-        *"apache license"*) echo Apache-2.0 ;;
-        *"mit license"* | *"permission is hereby granted, free of charge"*) echo MIT ;;
-        *"neither the name"*) echo BSD-3-Clause ;;
-        *"redistribution and use in source and binary forms"*) echo BSD-2-Clause ;;
-        *"unlicense"* | *"free and unencumbered software"*) echo Unlicense ;;
-        *"eclipse public license"*) echo EPL-2.0 ;;
-        *) continue ;;
-      esac
-      return 0
-    done
-    return 0
-  }
-
-  # own_repo_add <version> <tag> <apk>...  -> apps/<name>.conf and .yml for
-  # this app in your repository (OWN_NAME), as the ones there are written:
-  # from F-Droid's recipe when it has one, the F-Droid wizard's answers, the
-  # release and the project. OWN_NAME stays empty when it can't be added.
-  OWN_NAME=""
-  own_repo_add() {
-    local version="$1" tag="$2" top listing cert assets name cats license author email web c mark='{v}'
-    local -a list=()
-    shift 2
-    OWN_NAME=""
-    top="$(git rev-parse --show-toplevel)"
-    # The repository shows the app with the store listing at the release tag.
-    listing="$(git -C "$top" ls-tree -r --name-only "$tag" 2>/dev/null \
-               | sed -nE 's#^(.*)/en-US/(title|short_description|full_description)\.txt$#\1#p' | sort -u | sed -n 1p || true)"
-    if [[ -z $listing ]]; then
-      caution "$tag has no store listing (fastlane/metadata/android/en-US: title.txt, short_description.txt, full_description.txt)."
-      info "The repository shows the app with it: add one, and publish the next version there."
-      return 0
-    fi
-    cert="$(cert_sha "$1")"
-    if [[ -z $cert ]]; then
-      caution "$(basename "$1") is not signed: the repository takes only signed APKs."
-      return 0
-    fi
-    assets="$(assets_for "$version" "" "$@")"
-    while true; do
-      name="$(ask "Its name in the repository (apps/<name>.conf)" "$(slugify "$APP_LABEL")")"
-      if [[ ! $name =~ ^[a-z0-9][a-z0-9._-]*$ ]]; then
-        caution "Lower-case letters, numbers and . _ - only."
-      elif [[ -e $OWN_REPO/apps/$name.conf ]]; then
-        caution "apps/$name.conf is another app's."
-      else
-        break
-      fi
-    done
-
-    # The store details: F-Droid's recipe when it has the app, else the
-    # wizard's answers and the project, and what is left is asked.
-    cats="$(recipe_categories "$FD_RECIPE")"
-    while [[ -z $cats ]]; do
-      info "Categories, as F-Droid names them: Internet, Browser, Reading, Bookmark, Multimedia, System, App Manager, Security, Connectivity, …"
-      cats="$(ask "Categories (comma separated)")"
-    done
-    license="$(recipe_field "$FD_RECIPE" License)"
-    if [[ -z $license ]]; then license="$(wizard_setting LICENSE app)"; fi
-    if [[ -z $license ]]; then license="$(spdx_license)"; fi
-    license="$(ask "License (an SPDX id)" "$license")"
-    while [[ -z $license ]]; do license="$(ask "License (an SPDX id, like GPL-3.0-only)")"; done
-    author="$(recipe_field "$FD_RECIPE" AuthorName)"
-    if [[ -z $author ]]; then author="$(wizard_setting AUTHORNAME)"; fi
-    if [[ -z $author ]]; then author="$(git config user.name 2>/dev/null || true)"; fi
-    author="$(ask "Author name" "$author")"
-    email="$(recipe_field "$FD_RECIPE" AuthorEmail)"
-    if [[ -z $email ]]; then email="$(wizard_setting AUTHOREMAIL)"; fi
-    web="$(recipe_field "$FD_RECIPE" WebSite)"
-
-    {
-      printf '# %s. Read by scripts/%s; {v} stands for the version being published.\n' "$APP_LABEL" "$(basename "$OWN_SCRIPT")"
-      printf '# Added by pmc on %s.\n' "$(date +%F)"
-      printf 'APP_ID=%s\n' "$APP_ID"
-      printf 'GITHUB=%s\n' "$GH_REPO"
-      printf "TAG='%s'\n" "''${tag/"$version"/$mark}"
-      printf '# The checkout releases are made from, and where the store listing is in it.\n'
-      printf 'SOURCE=%s\n' "$(conf_path "$top")"
-      printf "LISTINGS='%s'\n" "$listing"
-      printf "# The release's APKs: taken from LOCAL_DIR when they are there, otherwise downloaded from the GitHub release.\n"
-      printf "ASSETS='%s'\n" "$assets"
-      printf 'LOCAL_DIR=%s\n' "$(conf_path "''${OUTPUT:-$(default_output_dir)}")"
-      printf '# SHA-256 of the certificate every APK of the app must be signed with.\n'
-      printf 'RELEASE_CERT=%s\n' "$cert"
-    } > "$OWN_REPO/apps/$name.conf"
-    IFS=, read -r -a list <<< "$cats"
-    {
-      printf 'Categories:\n'
-      for c in "''${list[@]}"; do
-        c="$(sed 's/^[[:space:]]*//; s/[[:space:]]*$//' <<< "$c")"
-        if [[ -n $c ]]; then printf '  - %s\n' "$c"; fi
-      done
-      printf 'License: %s\n' "$license"
-      printf 'AuthorName: %s\n' "$author"
-      if [[ -n $email ]]; then printf 'AuthorEmail: %s\n' "$email"; fi
-      if [[ -n $web ]]; then printf 'WebSite: %s\n' "$web"; fi
-      printf 'SourceCode: https://github.com/%s\n' "$GH_REPO"
-      printf 'IssueTracker: https://github.com/%s/issues\n' "$GH_REPO"
-      printf 'Changelog: https://github.com/%s/releases\n' "$GH_REPO"
-      printf '\nAutoName: %s\n' "$APP_LABEL"
-    } > "$OWN_REPO/apps/$name.yml"
-    ok "Added apps/$name.conf and apps/$name.yml:"
-    sed 's/^/      │ /' "$OWN_REPO/apps/$name.conf" "$OWN_REPO/apps/$name.yml" >&2
-    OWN_NAME="$name"
-  }
-
-  # own_repo_step <version> <tag> <file>...  -> the release in your own
-  # F-Droid repository: its version published there, or the app added first
-  # when it is not in it yet
-  own_repo_step() {
-    local version="$1" tag="$2" conf name f
-    local -a apks=()
-    shift 2
-    find_own_repo
-    if [[ -z $OWN_REPO ]]; then return 0; fi
-    for f in "$@"; do
-      if [[ ''${f,,} == *.apk ]]; then apks+=("$f"); fi
-    done
-    step "Your F-Droid repository"
-    info "Repository: $OWN_REPO"
-    if (( ''${#apks[@]} == 0 )) || [[ -z $APP_ID ]]; then
-      info "This release has no APK, which is what the repository serves: nothing to add."
-      return 0
-    fi
-    # The script takes the release from its GitHub tag (the APKs, the store
-    # listing at that commit).
-    # build-publish has just uploaded this exact set of files to GitHub.
-    if [[ -z $BUILD_PUBLISH ]] && [[ -z $(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null) ]]; then
-      caution "There is no tag $tag on GitHub, which the repository takes the release from: publish to GitHub too."
-      return 0
-    fi
-    conf="$(own_app_conf)"
-    if [[ -n $conf ]]; then
-      name="$(basename "$conf" .conf)"
-      ok "$APP_LABEL is in it: apps/$name.conf"
-      own_assets_check "$conf" "$version" "$tag" "''${apks[@]}"
-      if (( ! OWN_OK )); then
-        [[ -z $BUILD_PUBLISH ]] || die "The repository settings do not match this build."
-        return 0
-      fi
-    else
-      [[ -z $BUILD_PUBLISH ]] || die "Configure the app first with pmc publish repo."
-      info "$APP_LABEL ($APP_ID) is not in it yet: it is added."
-      own_repo_add "$version" "$tag" "''${apks[@]}"
-      if [[ -z $OWN_NAME ]]; then return 0; fi
-      name="$OWN_NAME"
-    fi
-
-    step "Publishing $version to your F-Droid repository"
-    info "''${C_DIM}$OWN_SCRIPT, for $name $version''${C_RESET}"
-    if run_script -q "$OWN_SCRIPT" PMC_ANSWER_APP="$name" PMC_ANSWER_VERSION="$version" PMC_ANSWER_UPLOAD=y \
-        PMC_ANSWER_TAG="$tag" PMC_ANSWER_FILES="$(printf '%s\n' "''${apks[@]}")"; then
-      ok "$APP_LABEL $version is in your F-Droid repository"
-    else
-      [[ -z $BUILD_PUBLISH ]] || die "Publishing to your F-Droid repository failed."
-      caution "The publish script stopped (see above). To run it again: pmc publish repo (or $OWN_SCRIPT)"
-    fi
-  }
-
-  # fdroid_built_elsewhere  -> success when F-Droid's recipe for the app
-  # builds another repository than this one (Dejavu's: dejavubuild)
-  fdroid_built_elsewhere() {
-    local recipe_repo here
-    recipe_repo="$(recipe_field "$FD_RECIPE" Repo)"
-    here="$(git remote get-url origin 2>/dev/null || true)"
-    [[ -n $recipe_repo && -n $here && $(norm_url "$recipe_repo") != "$(norm_url "$here")" ]]
   }
 
   TEST_REPO=""     # your test repository: an F-Droid repository testers add
@@ -3242,12 +2824,15 @@
       return 0
     fi
     note_file="$TEST_REPO/notes/$VERSION_NAME.txt"
+    if grep -qxF '# PMC_TEST_APPS=all' "$TEST_SCRIPT" && ! grep -qxF "APP_ID=''${APP_ID%%.v[0-9]*}" "$TEST_SCRIPT"; then
+      note_file="$TEST_REPO/notes/$APP_ID/$VERSION_NAME.txt"
+    fi
     if [[ -f $note_file ]]; then
       ok "What's new: $note_file"
     elif [[ -n $NOTES && -s $NOTES ]]; then
       text="$(plain_notes < "$NOTES")"
       if [[ -n $text ]]; then
-        mkdir -p "$TEST_REPO/notes"
+        mkdir -p "$(dirname "$note_file")"
         printf '%s\n' "$text" > "$note_file"
         ok "What's new, from the release notes: $note_file"
       fi
@@ -3255,57 +2840,13 @@
     step "Publishing $VERSION_NAME to the test repository"
     info "''${C_DIM}$TEST_SCRIPT, for ''${apks[*]}''${C_RESET}"
     if run_script -q "$TEST_SCRIPT" PMC_ANSWER_FILES="$(printf '%s\n' "''${apks[@]}")" PMC_ANSWER_UPLOAD=y \
-        PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_TAG="$RELEASE_TAG"; then
+        PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_TAG="$RELEASE_TAG" PMC_ANSWER_TEST_ID="$APP_ID" \
+        PMC_ANSWER_CHECK=n PMC_ANSWER_REMOVE_OLD=n PMC_ANSWER_REMOVE_OTHERS=n; then
       ok "$APP_LABEL $VERSION_NAME is in the test repository"
     else
       [[ -z $BUILD_PUBLISH ]] || die "Publishing to the test repository failed."
-      caution "The publish script stopped (see above). To run it again: pmc publish testrepo (or $TEST_SCRIPT)"
+      caution "The publisher stopped. To retry the same signed file, run $TEST_SCRIPT with PMC_ANSWER_FILES."
     fi
-  }
-
-  # fdroid_step <version>  -> where the app stands on F-Droid, then the version
-  # offered to it with the F-Droid wizard: into your open merge request, a new
-  # update, or the app's first submission
-  fdroid_step() {
-    local version="$1" recipe_repo how known=0 draft=""
-    local -a args=() versions=()
-    if [[ -z $FDROID_SUBMIT || ! -x $FDROID_SUBMIT || -z $APP_ID ]]; then return 0; fi
-    step "F-Droid"
-    fdroid_lookup
-    if [[ -n $FD_OUT ]]; then ok "On F-Droid: $FD_OUT"; else info "Not out on F-Droid."; fi
-    if [[ -n $FD_MR_IID ]]; then
-      if [[ $FD_MR_DRAFT == true ]]; then draft=" (a draft)"; fi
-      ok "Your merge request !$FD_MR_IID is open: $FD_MR_TITLE$draft"
-      info "  $FD_MR_URL"
-    elif [[ -n $FD_RECIPE ]]; then
-      info "In fdroiddata, with no merge request of yours open: an update opens one."
-    fi
-    if [[ -n $FD_OUT || -n $FD_RECIPE || -n $FD_MR_IID ]]; then known=1; fi
-
-    mapfile -t versions < <(recipe_versions "$FD_RECIPE")
-    recipe_repo="$(recipe_field "$FD_RECIPE" Repo)"
-    if fdroid_built_elsewhere; then
-      # The wizard writes recipes that build the app's own repository.
-      caution "F-Droid builds $APP_LABEL from $recipe_repo, not from this repository:"
-      info "its recipe ($FD_RECIPE_FROM) is updated where that is built."
-      confirm "Run the F-Droid wizard on this repository anyway?" n || return 0
-    elif in_list "$version" "''${versions[@]}"; then
-      ok "$version is in its recipe already ($FD_RECIPE_FROM)."
-      return 0
-    elif (( ! known )); then
-      info "$APP_LABEL is not on F-Droid, nor in a merge request of yours: the wizard submits it."
-    fi
-
-    args=(--repo "$(git rev-parse --show-toplevel)" --app "$APP_ID")
-    if (( known )); then
-      how="$(choose "How should the F-Droid wizard go?" \
-               "step by step: it shows each part and asks" \
-               "by itself (--yes): it takes what it finds, and stops only on a problem")"
-      if [[ $how == by* ]]; then args+=(--yes); fi
-    fi
-    step "The F-Droid wizard"
-    info "''${C_DIM}its own settings: fdroiddata in $(wizard_setting FDROIDDATA), your fork $(wizard_setting FORKURL)''${C_RESET}"
-    "$FDROID_SUBMIT" "''${args[@]}" || caution "The F-Droid wizard stopped. To run it again: pmc fdroid ''${args[*]}"
   }
 
   # ---------------------------------------------------------------- project scripts
@@ -3430,7 +2971,7 @@
       desc="$(script_description "$script")"
       if [[ -n $desc ]]; then info "$desc"; fi
     fi
-    settings=(PMC_PROJECT_SHOWN="$PWD")
+    settings=(PMC_PROJECT_SHOWN="$PWD" PMC_ASK="$ASK" PMC_BUILD_AAB="$BUILD_AAB" PMC_APK_ABI=arm64-v8a)
     if [[ -n $OUTPUT ]]; then settings+=(PMC_OUTPUT="$OUTPUT"); fi
     if [[ -n $KEY ]]; then
       # A path typed where pmc started means the same to the script.
@@ -3448,9 +2989,10 @@
       *) if [[ ! -x $script ]]; then invoke=(bash); fi ;;
     esac
     if [[ -n $BUILD_PUBLISH ]]; then
-      # A project script may open /dev/tty itself, even with stdin closed.
-      settings+=(PMC_BUILD_PUBLISH="$BUILD_PUBLISH")
+      settings+=(PMC_BUILD_PUBLISH="$BUILD_PUBLISH" PMC_PUB_STATE="$PUB_STATE" PMC_PUB_SHA="$PUB_SHA" PMC_PUB_TAG="$PUB_TAG")
       if [[ $(basename "$script") == publish-* ]]; then settings+=(PMC_ANSWER_UPLOAD=y); fi
+    fi
+    if (( ! ASK )); then
       setsid --wait env "''${settings[@]}" "$@" "''${invoke[@]}" "$script" </dev/null || rc=$?
     else
       env "''${settings[@]}" "$@" "''${invoke[@]}" "$script" || rc=$?
@@ -3471,6 +3013,9 @@
   SCRIPT_HOME=""
   pmc_script() {
     BUILD_PUBLISH="''${PMC_BUILD_PUBLISH:-}"
+    PUB_STATE="''${PMC_PUB_STATE:-}"
+    PUB_SHA="''${PMC_PUB_SHA:-}"
+    PUB_TAG="''${PMC_PUB_TAG:-}"
     OUTPUT="''${PMC_OUTPUT:-}"
     if [[ -n $OUTPUT ]]; then OUTPUT="$(full_path "$OUTPUT")"; fi
     KEY="''${PMC_KEY:-}"
@@ -3499,7 +3044,8 @@
       printf '%s\n' "''${!var}"
       return 0
     fi
-    if [[ -n $BUILD_PUBLISH && $# -ge 3 ]]; then printf '%s\n' "$3"; return 0; fi
+    if [[ $ASK == 0 && $# -ge 3 ]]; then printf '%s\n' "$3"; return 0; fi
+    (( ASK )) || missing "$2 ($var)"
     prompt_has_tty || die "No terminal to ask on: $2 (give the answer as $var=…)"
     ask "$2" "''${3:-}"
   }
@@ -3512,7 +3058,8 @@
       [yY]*) info "$2 yes"; return 0 ;;
       [nN]*) info "$2 no"; return 1 ;;
     esac
-    if [[ -n $BUILD_PUBLISH && $# -ge 3 ]]; then [[ $3 == y ]]; return; fi
+    if [[ $ASK == 0 && $# -ge 3 ]]; then [[ $3 == y ]]; return; fi
+    (( ASK )) || missing "$2 ($var)"
     prompt_has_tty || die "No terminal to ask on: $2 (give the answer as $var=y or n)"
     confirm "$2" "''${3:-y}"
   }
@@ -3533,6 +3080,7 @@
       done
       die "$var=''${!var} is not one of the answers to: $1"
     fi
+    (( ASK )) || missing "$1 ($var): $*"
     prompt_has_tty || die "No terminal to ask on: $1 (give the answer as $var=<its first word>)"
     choose "$@"
   }
@@ -3623,15 +3171,19 @@
   # repo_script <release|test>  -> the one that publishes your F-Droid
   # repository, or the test repository, in one of your projects' scripts/
   repo_script() {
-    local f base="$APP_ID"
+    local f base="$APP_ID" fallback=""
     # Version-specific test apps also use the publisher of their base id.
     if [[ $APP_ID =~ ^(.+)\.v[0-9]+_[0-9]+_[0-9]+$ ]]; then base="''${BASH_REMATCH[1]}"; fi
     for f in "$PMC_PROJECTS_ROOT"/*/scripts/publish-apk-"$1" "$PMC_PROJECTS_ROOT"/*/scripts/publish-apk-"$1".sh; do
       if [[ ! -f $f ]] || ! is_repo_script "$f"; then continue; fi
-      if [[ $1 == test ]] && ! grep -qxF -e "APP_ID=$APP_ID" -e "APP_ID=$base" "$f"; then continue; fi
+      if [[ $1 == test ]] && ! grep -qxF -e "APP_ID=$APP_ID" -e "APP_ID=$base" "$f"; then
+        if [[ $base == *.test ]] && grep -qxF '# PMC_TEST_APPS=all' "$f"; then fallback="$f"; fi
+        continue
+      fi
       printf '%s\n' "$f"
       return 0
     done
+    if [[ -n $fallback ]]; then printf '%s\n' "$fallback"; fi
     return 0
   }
 
@@ -3642,6 +3194,10 @@
     local -a files=() labels=() found=()
     mapfile -t files < <(project_scripts)
     (( ''${#files[@]} )) || die "This project has no scripts (in <project>/scripts, or the repository's scripts/)."
+    if (( ! ASK && $# == 0 )); then
+      for f in "''${files[@]}"; do printf '%-34s %s\n' "$(basename "$f")" "$(script_description "$f")"; done
+      return 0
+    fi
     if [[ -n ''${1:-} ]]; then
       for f in "''${files[@]}"; do
         n="$(basename "$f")"
@@ -3861,6 +3417,7 @@
     fi
     for d in "$@"; do labels+=("''${d#"$root"/}"); done
     if (( $# > 1 )); then
+      (( ASK )) || missing "branch folder (PMC_ANSWER_BRANCH): ''${labels[*]}"
       prompt_has_tty || die "No terminal to ask on: which branch folder of $(basename "$root") (give it as PMC_ANSWER_BRANCH=<its name>)"
       info "Branch folders of $(basename "$root"):"
     fi
@@ -3896,6 +3453,7 @@
       return 0
     fi
     for k in "''${kinds[@]}"; do labels+=("$(printf '%-8s %s' "$k" "$C_DIM$(kind_label "$k")$C_RESET")"); done
+    (( ASK )) || missing "project kind (pmc <kind> $action): ''${kinds[*]}"
     prompt_has_tty || die "No terminal to ask which kind this is (''${kinds[*]}): name it, like pmc ''${kinds[0]} $action"
     info "This project can be built more than one way:"
     k="$(choose "Which is it?" "''${labels[@]}")"
@@ -3975,7 +3533,7 @@
   node_install() {
     if [[ -d node_modules ]]; then return 0; fi
     caution "The JavaScript packages are not installed (no node_modules)."
-    [[ -n $BUILD_PUBLISH ]] || confirm "Run $1 install?" y || return 0
+    (( ! ASK )) || confirm "Run $1 install?" y || return 0
     limited run_tool "$1" install || die "$1 install failed."
   }
 
@@ -4347,7 +3905,7 @@
       kind_enter "$KIND"
     fi
     if (( ''${#files[@]} == 0 )); then
-      if confirm "Build a new release first?" y; then
+      if (( ! ASK )) || confirm "Build a new release first?" y; then
         kind_build "$KIND" release
         files=("''${BUILT_FILES[@]}")
       fi
@@ -4363,7 +3921,7 @@
     if [[ -n $BUILD_PUBLISH ]]; then version="''${PMC_ANSWER_VERSION:-$version}"; fi
     if [[ -z $version ]]; then version="$(kind_version "$KIND")"; fi
     if [[ -z $BUILD_PUBLISH ]]; then
-      version="$(ask "Version to release" "$version")"
+      if (( ASK )); then version="$(ask "Version to release" "$version")"; fi
       [[ -n $version ]] || die "A release needs a version."
     fi
     VERSION_NAME="$version"
@@ -4414,15 +3972,17 @@
 
   # ---------------------------------------------------------------- commands
 
-  # pmc run [debug|release|test] [<device>]  -> the project's run- script for
+  # pmc run [debug] [<device>]  -> the project's run- script for
   # it, else pmc's own run of the kind
   cmd_run() {
     local variant=debug script
     local -a settings=()
     case "''${1:-}" in
-      debug | release | test) variant="$1"; shift ;;
+      debug) shift ;;
+      release | test) die "pmc run only runs debug builds. Use pmc test or pmc publish <destination>." ;;
     esac
     project_kind run
+    if [[ $KIND == apk ]] && (( $# > 1 || ''${#PASS_ARGS[@]} )); then die "Usage: pmc run [debug] [<device>]"; fi
     script="$(find_script run "$KIND" "$variant")"
     if [[ -n $script ]]; then
       if [[ -n ''${1:-} ]]; then settings+=(PMC_ANSWER_DEVICE="$1"); fi
@@ -4461,12 +4021,13 @@
 
     prepare_tools
     step "Building debug APK"
-    run_gradle "$(gradle_task assemble debug)" || die "The build failed (see Gradle's output above)."
+    run_gradle "$(gradle_task assemble debug)" --init-script "$(arm64_init_script)" || die "The build failed (see Gradle's output above)."
     local apk
     apk="$(apk_for_device "$device")"
     [[ -n $apk ]] || die "Debug APK not found after the build."
     read_apk_info "$apk"
     [[ -n $APP_ID ]] || die "Could not read the app id from $apk (is aapt2 installed?)."
+    require_arm64
 
     step "Installing $APP_ID on $device"
     install_apk "$device" "$apk"
@@ -4504,6 +4065,7 @@
     fi
     pick_app
     if [[ $type == release ]]; then
+      if [[ $PROJECT_TYPE == flutter ]]; then check_flutter_version; fi
       if (( ! VERSION_SETTLED )); then version_step "Raise the version?"; fi
       # The key is chosen BEFORE building, so a wrong key or password fails fast.
       select_key
@@ -4523,23 +4085,35 @@
       # init script, so its Gradle project is built directly, for arm64 only:
       # its app compiled once, not once for each ABI.
       if [[ $PROJECT_TYPE == flutter ]]; then
-        ( cd android && gradle_sdk_env && memory_scope \
-            && exec ./gradlew "$(gradle_task assemble release)" -Ptarget-platform=android-arm64 \
-                 "''${TEST_ARGS[@]}" "''${GRADLE_VERSION_ARGS[@]}" ) \
-          || { memory_stopped "$?" || true; die "The build failed (see Gradle's output above)."; }
+        run_flutter build apk --config-only --release --target-platform=android-arm64 "''${FLUTTER_ARGS[@]}" ||
+          die "Flutter could not prepare the Android test build."
+        ( cd android && run_gradle "$(gradle_task assemble release)" -Ptarget-platform=android-arm64 \
+            --init-script "$(arm64_init_script)" "''${TEST_ARGS[@]}" "''${GRADLE_VERSION_ARGS[@]}" ) ||
+          die "The build failed (see Gradle's output above)."
       else
-        run_gradle "$(gradle_task assemble release)" "''${TEST_ARGS[@]}" "''${GRADLE_VERSION_ARGS[@]}" \
+        run_gradle "$(gradle_task assemble release)" --init-script "$(arm64_init_script)" "''${TEST_ARGS[@]}" "''${GRADLE_VERSION_ARGS[@]}" \
           || die "The build failed (see Gradle's output above)."
       fi
     elif [[ $PROJECT_TYPE == flutter ]]; then
-      run_flutter build apk "--$type" "''${FLUTTER_ARGS[@]}" || die "The build failed (see flutter's output above)."
-      if [[ $type == release ]]; then
+      if [[ $type == release && -n $BUILD_PUBLISH ]]; then
+        FLUTTER_ARGS+=("--build-name=$SET_NAME" "--build-number=$SET_CODE")
+      fi
+      # --target-platform alone limits Flutter, but the Android plugin still
+      # packages other architectures from native dependencies. Request just
+      # one split and disable Flutter's per-architecture version code offset.
+      run_flutter build apk "--$type" --target-platform=android-arm64 --split-per-abi \
+        --android-project-arg=force-version-code-ignoring-abi=true "''${FLUTTER_ARGS[@]}" ||
+        die "The build failed (see flutter's output above)."
+      if [[ $type == release && $BUILD_AAB == 1 ]]; then
         run_flutter build appbundle --release "''${FLUTTER_ARGS[@]}" || die "Building the app bundle failed."
       fi
     else
-      run_gradle "$(gradle_task assemble "$type")" "''${GRADLE_VERSION_ARGS[@]}" \
+      if [[ $type == release && -n $BUILD_PUBLISH ]]; then
+        GRADLE_VERSION_ARGS+=(--init-script "$(test_init_script version)")
+      fi
+      run_gradle "$(gradle_task assemble "$type")" --init-script "$(arm64_init_script)" "''${GRADLE_VERSION_ARGS[@]}" \
         || die "The build failed (see Gradle's output above)."
-      if [[ $type == release ]]; then
+      if [[ $type == release && $BUILD_AAB == 1 ]]; then
         # A run of its own: some builds turn their APKs per ABI off when a
         # bundle is built in the same run (Fenix does).
         run_gradle "$(gradle_task bundle release)" "''${GRADLE_VERSION_ARGS[@]}" \
@@ -4550,10 +4124,10 @@
     if [[ $type == test ]]; then
       mapfile -t apks < <(test_apks)
     else
-      mapfile -t apks < <(app_apks "$type")
+      mapfile -t apks < <(test_apks "$type")
     fi
     (( ''${#apks[@]} )) || die "No APK found after the build."
-    if [[ $type == release ]]; then
+    if [[ $type == release && $BUILD_AAB == 1 ]]; then
       mapfile -t aabs < <(aab_outputs release)
       (( ''${#aabs[@]} )) || die "No app bundle (AAB) found after the build."
     fi
@@ -4565,7 +4139,7 @@
     fi
     # A test that kept the app's own id would replace the app on testers'
     # phones: not saved.
-    if [[ $type == test && ''${APP_ID,,} != *test* ]]; then
+    if [[ $type == test && ! $APP_ID =~ \.test(\.v[0-9]+_[0-9]+_[0-9]+)?$ ]]; then
       die "The test build kept the app's own id ($APP_ID): its build sets the id in code, past pmc's .test. Give it a switch of its own (like Dejavu's -PdejavuTest), then: pmc forget, pmc build test."
     fi
 
@@ -4573,6 +4147,8 @@
     BUILT_FILES=()
     for line in "''${apks[@]}"; do
       IFS="$SEP" read -r path abi variant <<< "$line"
+      read_apk_info "$path"
+      require_arm64
       if [[ $type == test ]]; then
         name="$(output_name "$variant" "$abi" release)"
       else
@@ -4604,11 +4180,11 @@
     for f in "''${BUILT_FILES[@]}"; do
       if [[ ''${f,,} == *.apk ]]; then read_apk_info "$f"; break; fi
     done
-    if [[ $type == release && $VER_SOURCE == property && -n $VERSION_NAME ]]; then
+    if [[ -z $BUILD_PUBLISH && $type == release && $VER_SOURCE == property && -n $VERSION_NAME ]]; then
       state_set versionName "$VERSION_NAME"
       state_set versionCode "$VERSION_CODE"
     fi
-    if [[ $type == test && -n $VERSION_NAME ]]; then
+    if [[ -z $BUILD_PUBLISH && $type == test && -n $VERSION_NAME ]]; then
       state_set testName "$VERSION_NAME"
       state_set testCode "$VERSION_CODE"
     fi
@@ -4620,16 +4196,16 @@
     fi
     if [[ -n $BRANCH_NAME ]]; then info "Branch:   $BRANCH_NAME"; fi
     for f in "''${BUILT_FILES[@]}"; do info "File:     $f"; done
-    if [[ $type == release && -n $APP_ID ]]; then
+    if [[ $type == release && -n $APP_ID && -z $BUILD_PUBLISH ]]; then
       info "Git tag:  v$VERSION_NAME   ''${C_DIM}(use this tag for GitHub & F-Droid)''${C_RESET}"
       for path in "''${RELEASE_FILES[@]}"; do
         if [[ -n $(git status --porcelain -- "$path" 2>/dev/null) ]]; then pending+=("$path"); fi
       done
       if (( ''${#pending[@]} )); then
-        caution "The new version is in ''${pending[*]}, not committed yet (pmc publish offers to commit and tag it)."
+        caution "The new version is in ''${pending[*]}, commit them before publishing."
       fi
     elif [[ $type == test && -n $APP_ID && -z $BUILD_PUBLISH ]]; then
-      info "Testers:  pmc publish takes it to your test repository  ''${C_DIM}(a test app beside $APP_LABEL's real one)''${C_RESET}"
+      info "Use pmc test to build and publish the next test automatically."
     fi
   }
 
@@ -4666,7 +4242,7 @@
         *) labels+=("release  optimized, its files into builds/ to publish") ;;
       esac
     done
-    choice="$(choose "Build which?" "''${labels[@]}")"
+    choice="$(choose "Build which?" "''${labels[@]}")" || exit 1
     printf '%s\n' "''${choice%% *}"
   }
 
@@ -4704,14 +4280,19 @@
     BUILD_PUBLISH="$1"
     export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1
     unset PMC_ANSWER_FILES
+    project_kind build
+    if [[ $KIND == apk ]]; then
+      LEGACY_PUBLISHERS=1
+      if [[ $BUILD_PUBLISH == test ]]; then cmd_test; else publish_release github; fi
+      return
+    fi
     cmd_build "$BUILD_PUBLISH" </dev/null
     (( ''${#BUILT_FILES[@]} )) || die "No files saved by this build. Project scripts must use output_dir or PMC_OUTPUT."
     local f
     for f in "''${BUILT_FILES[@]}"; do
       [[ $f != *$'\n'* ]] || die "A path with a newline cannot be passed to a publisher."
     done
-    if [[ $KIND == apk ]]; then apk_publish "" "''${BUILT_FILES[@]}"
-    else kind_publish "" "''${BUILT_FILES[@]}"; fi
+    kind_publish "" "''${BUILT_FILES[@]}"
   }
 
   cmd_sign() {
@@ -4741,182 +4322,32 @@
     done
   }
 
-  # release_notes <tag> <title> <exists>  -> NOTES: the release notes, picked
-  # from what there is: written in nvim, the F-Droid changelog of this
-  # version, the titles of the commits since the last release, a file, or (a
-  # release that exists) its own. Empty when its own are kept.
-  NOTES=""
-  release_notes() {
-    local tag="$1" title="$2" exists="$3" suggestion="" choice fl since upto log_notes="" count=0 commits_label=""
-    local -a options=()
-    NOTES=""
-    step "Release notes"
-    fl="$(fastlane_dir)"
-    if (( ! IS_TEST )) && [[ -n $VERSION_CODE && -f $fl/changelogs/$VERSION_CODE.txt ]]; then
-      # The F-Droid (fastlane) changelog of this version, when there is one.
-      suggestion="$fl/changelogs/$VERSION_CODE.txt"
-      info "Found F-Droid changelog: $suggestion"
-    fi
-    # The commits since the release before this one: up to the tag, or to
-    # HEAD, where the tag is going to be made.
-    upto=HEAD
-    if [[ -n $tag ]] && tag_exists "$tag"; then upto="refs/tags/$tag"; fi
-    since="$(last_release_tag "''${tag:-v$VERSION_NAME}")"
-    log_notes="$(commit_notes "$since" "$upto")"
-    if [[ -n $BUILD_PUBLISH ]]; then
-      NOTES="$suggestion"
-      if [[ -z $NOTES ]]; then
-        NOTES="$WORK/release-notes.md"
-        printf '%s\n' "''${log_notes:-$title}" > "$NOTES"
-      fi
-      return 0
-    fi
-    if [[ -n $log_notes ]]; then
-      count="$(grep -c "" <<< "$log_notes")"
-      commits_label="The titles of the $count commit$([[ $count == 1 ]] || echo s)"
-      if [[ -n $since ]]; then commits_label+=" since $since"; else commits_label+=" before it (no earlier release)"; fi
-    fi
-    options=("Write them in nvim")
-    if [[ -n $suggestion ]]; then options+=("Use the F-Droid changelog"); fi
-    if [[ -n $commits_label ]]; then options+=("$commits_label"); fi
-    options+=("Use a notes file")
-    if (( exists )); then options+=("Keep the current release notes"); fi
-    choice="$(choose "How do you want to add release notes?" "''${options[@]}")"
-
-    case "$choice" in
-      "Write them in nvim")
-        NOTES="$WORK/release-notes.md"
-        if (( exists )); then
-          # Start from the current notes.
-          gh release view "$tag" --json body -q .body > "$NOTES" 2>/dev/null || true
-        elif [[ -n $suggestion ]]; then
-          # Start from the F-Droid changelog.
-          cp "$suggestion" "$NOTES"
-        else
-          printf '## %s\n\n- \n' "$title" > "$NOTES"
-        fi
-        open_editor "$NOTES"
-        [[ -n $(tr -d '[:space:]-' < "$NOTES") ]] || die "Release notes are empty — cancelled." ;;
-      "Use the F-Droid changelog")
-        NOTES="$suggestion" ;;
-      "The titles of"*)
-        NOTES="$WORK/release-notes.md"
-        printf '%s\n' "$log_notes" > "$NOTES" ;;
-      "Use a notes file")
-        NOTES="$(full_path "$(ask "Notes file path")")"
-        [[ -f $NOTES ]] || die "Notes file not found: $NOTES" ;;
-      *)
-        NOTES="" ;;
-    esac
-    if [[ -n $NOTES ]]; then
-      info "Release notes:"
-      sed 's/^/      │ /' "$NOTES" >&2
-      if [[ $choice == "The titles of"* ]] && confirm "Edit them first (nvim)?" n; then
-        open_editor "$NOTES"
-        [[ -n $(tr -d '[:space:]-' < "$NOTES") ]] || die "Release notes are empty — cancelled."
-      fi
-    fi
-  }
-
-  # github_step <version> <file>...  -> the files in a GitHub release
-  # (RELEASE_TAG): its tag and title, its notes, F-Droid's changelog when this
-  # version has none, the tag made and pushed, then the upload. A test build
-  # goes out as a pre-release.
+  # Non-Android projects can still publish their own files and use the
+  # project's publish scripts. GitHub creates the tag on the pushed commit.
   RELEASE_TAG=""
+  NOTES=""
   github_step() {
-    local version="$1" tag exists=0 title changelog_notes f
-    local -a pre=()
+    local version="$1" tag="v$1" title="$APP_LABEL v$1" commit
     shift
     need gh
-    gh auth status >/dev/null 2>&1 || die "GitHub CLI is not logged in. Run: gh auth login"
-
-    # The tag's name and the title. The tag itself is made once the notes are
-    # written, so a changelog written for this version is in it.
-    step "GitHub release"
-    if [[ -n $BUILD_PUBLISH ]]; then
-      # Let GitHub tag the pushed commit. Never make a local commit, edit
-      # the working tree or replace existing release assets unattended.
-      tag="v$version"
-      title="$APP_LABEL $tag"
-      RELEASE_TAG="$tag"
-      if gh release view "$tag" -R "$GH_REPO" >/dev/null 2>&1; then
-        gh release upload "$tag" "$@" -R "$GH_REPO"
-      else
-        local commit
-        commit="$(git rev-parse HEAD)"
-        release_notes "$tag" "$title" 0
-        gh release create "$tag" "$@" --target "$commit" --title "$title" --notes-file "$NOTES" -R "$GH_REPO"
-      fi
-      ok "Published $tag on GitHub"
-      return 0
+    if (( ASK )); then
+      tag="$(ask "Tag name" "$tag")"
+      title="$(ask "Release title" "$title")"
     fi
-    tag="$(ask "Tag name" "''${version:+v$version}")"
-    [[ -n $tag ]] || die "A tag name is needed."
+    [[ -n $tag && -n $title ]] || missing "a GitHub tag and release title"
     RELEASE_TAG="$tag"
-    if gh release view "$tag" >/dev/null 2>&1; then exists=1; fi
-    if (( exists )); then ok "Release $tag already exists — files will be added to it"
-    else info "Release $tag does not exist yet — it will be created"; fi
-    title="$(ask "Release title" "$APP_LABEL $tag")"
-
-    release_notes "$tag" "$title" "$exists"
-    # F-Droid's "What's new" for this version: these notes, when it has none.
-    # Not for a test build, whose version codes are not the app's, nor for
-    # what is not an Android app.
-    if (( ! IS_TEST )) && [[ $KIND == apk ]]; then
-      changelog_notes="$NOTES"
-      if [[ -z $NOTES ]] && (( exists )); then
-        changelog_notes="$WORK/current-notes.md"
-        gh release view "$tag" --json body -q .body > "$changelog_notes" 2>/dev/null || true
-      fi
-      fdroid_changelog "$changelog_notes" "$@"
-    fi
-
-    # The tag, with what pmc wrote for this release committed first.
-    step "Tag"
-    if tag_exists "$tag"; then
-      ok "Tag $tag exists locally"
-      commit_release_files "they come after tag $tag, which exists already"
+    step "GitHub release"
+    if gh release view "$tag" -R "$GH_REPO" >/dev/null 2>&1; then
+      gh release upload "$tag" "$@" -R "$GH_REPO"
     else
-      commit_release_files
-      caution "Tag $tag does not exist yet"
-      info "It will point to: $(git log -1 --format='%h %s')"
-      [[ -z $(git status --porcelain --untracked-files=no) ]] || caution "You have uncommitted changes — they are NOT part of this tag."
-      confirm "Create tag $tag?" y || die "Cancelled."
-      git tag -a "$tag" -m "$tag"
-      ok "Created tag $tag"
+      commit="$(git rev-parse HEAD)"
+      NOTES="$WORK/github.md"
+      commit_notes "$(last_release_tag "$version")" "$commit" > "$NOTES"
+      if [[ ! -s $NOTES ]]; then printf '%s\n' "$title" > "$NOTES"; fi
+      if (( ASK )) && confirm "Edit the commit titles first?" n; then open_editor "$NOTES"; fi
+      gh release create "$tag" "$@" --target "$commit" --title "$title" --notes-file "$NOTES" -R "$GH_REPO"
     fi
-    if [[ -z $(git ls-remote --tags origin "refs/tags/$tag" 2>/dev/null) ]]; then
-      confirm "Push tag $tag to GitHub?" y || die "Cancelled (the release needs the tag on GitHub)."
-      git push origin "refs/tags/$tag"
-      ok "Pushed tag $tag"
-    else
-      ok "Tag $tag is on GitHub"
-    fi
-    # The commit pmc just made, on GitHub's branch too.
-    if (( COMMITTED )) && git rev-parse --abbrev-ref '@{u}' >/dev/null 2>&1; then
-      if confirm "Push $(git branch --show-current) to GitHub as well (it has the commit pmc made)?" y; then
-        git push || caution "Pushing the branch failed; the tag and the release do not need it."
-      fi
-    fi
-
-    # The upload.
-    step "Publishing to GitHub"
-    info "Tag:   $tag"
-    info "Title: $title"
-    if (( IS_TEST )); then
-      pre=(--prerelease)
-      info "Kind:  a pre-release (a test build)"
-    fi
-    for f in "$@"; do info "File:  $f"; done
-    confirm "Publish now?" y || die "Cancelled."
-    if (( exists )); then
-      gh release upload "$tag" "$@" --clobber
-      if [[ -n $NOTES ]]; then gh release edit "$tag" --title "$title" --notes-file "$NOTES" "''${pre[@]}"
-      else gh release edit "$tag" --title "$title" "''${pre[@]}"; fi
-    else
-      gh release create "$tag" "$@" --verify-tag --title "$title" --notes-file "$NOTES" "''${pre[@]}"
-    fi
-    ok "Published: $(gh release view "$tag" --json url -q .url 2>/dev/null || echo "$tag")"
+    ok "Published $tag on GitHub"
   }
 
   # choose_many "Question" <suggested numbers> item...  -> CHOSEN: the numbers
@@ -4961,258 +4392,11 @@
     done
   }
 
-  # publish_targets [github|repo|testrepo]  -> TARGETS: where these files go,
-  # picked from the places there are here — GitHub, your F-Droid repository,
-  # the test repository, F-Droid, the project's own publish-apk- scripts —
-  # with the likely ones suggested; or the one named. A test build goes to
-  # the test repository (or GitHub, as a pre-release) and the project's
-  # publish-apk-test scripts, never to the others.
-  TARGETS=()
-  publish_targets() {
-    local dest="''${1:-}" n conf what s v
-    local -a ids=() labels=() suggest=()
-    step "Where to publish"
-    find_github_repo
-    if [[ -n $GH_REPO && $BUILD_PUBLISH != test ]]; then
-      ids+=(github)
-      what="a release on $GH_REPO"
-      if (( IS_TEST )); then what="a pre-release on $GH_REPO"; fi
-      labels+=("GitHub                   $C_DIM$what$C_RESET")
-      if (( ! IS_TEST )); then suggest+=("''${#ids[@]}"); fi
-    fi
-    if (( ! IS_TEST )) && [[ -n $APP_ID ]]; then
-      find_own_repo
-      if [[ -n $OWN_REPO ]]; then
-        conf="$(own_app_conf)"
-        if [[ -n $conf ]]; then
-          if [[ -n $BUILD_PUBLISH && -z $GH_REPO ]]; then die "Your F-Droid repository needs a GitHub release of this build."; fi
-          ids+=(own)
-          labels+=("Your F-Droid repository  $C_DIM$OWN_REPO, as $(basename "$conf" .conf)$C_RESET")
-          suggest+=("''${#ids[@]}")
-        elif [[ -z $BUILD_PUBLISH ]]; then
-          ids+=(own)
-          labels+=("Your F-Droid repository  $C_DIM$OWN_REPO — $APP_LABEL is not in it yet$C_RESET")
-        fi
-      fi
-    fi
-    if [[ -n $APP_ID && $BUILD_PUBLISH != release ]]; then
-      find_test_repo
-      if [[ -n $TEST_REPO ]]; then
-        ids+=(test)
-        labels+=("Test repository          $C_DIM$TEST_REPO, for testers$C_RESET")
-        if (( IS_TEST )); then suggest+=("''${#ids[@]}"); fi
-      fi
-    fi
-    if (( ! IS_TEST )) && [[ -z $BUILD_PUBLISH && -n $APP_ID && -n $FDROID_SUBMIT && -x $FDROID_SUBMIT ]]; then
-      fdroid_lookup
-      ids+=(fdroid)
-      if fdroid_built_elsewhere; then
-        what="built from $(recipe_field "$FD_RECIPE" Repo): updated there"
-      elif [[ -n $FD_MR_IID ]]; then
-        what="into your merge request !$FD_MR_IID"
-        suggest+=("''${#ids[@]}")
-      elif [[ -n $FD_OUT || -n $FD_RECIPE ]]; then
-        what="an update, in a new merge request"
-        suggest+=("''${#ids[@]}")
-      else
-        what="not on F-Droid yet: a first submission"
-      fi
-      labels+=("F-Droid                  $C_DIM$what$C_RESET")
-    fi
-    # The project's own publish-apk- scripts: for a test build its test ones
-    # (publish-apk-test…), for a release the others.
-    while IFS= read -r s; do
-      if [[ -z $s ]] || is_repo_script "$s"; then continue; fi
-      v="$(basename "''${s%.*}")"
-      v="''${v#publish-apk-}"
-      if (( IS_TEST )) && [[ $v != test* ]]; then continue; fi
-      if (( ! IS_TEST )) && [[ $v == test* ]]; then continue; fi
-      ids+=("script:$s")
-      labels+=("$(printf '%-24s %s' "$(basename "$s")" "$C_DIM$(script_description "$s")$C_RESET")")
-    done < <(publish_scripts apk)
-    if [[ -n $BUILD_PUBLISH ]]; then
-      (( ''${#ids[@]} )) || die "No configured destination for this $BUILD_PUBLISH build of $APP_LABEL."
-      TARGETS=("''${ids[@]}")
-      for n in "''${labels[@]}"; do info "To: $n"; done
-      return 0
-    fi
-    (( ''${#ids[@]} )) || die "Nowhere to publish from here: no GitHub remote, F-Droid repository or F-Droid wizard."
-    TARGETS=()
-    if [[ -n $dest ]]; then
-      case "$dest" in
-        repo) n=own ;;
-        testrepo) n="test" ;;
-        *) n="$dest" ;;
-      esac
-      if [[ $n == own && ! -d $PMC_FDROID_REPO/apps ]]; then
-        die "Your F-Droid repository is not at $PMC_FDROID_REPO (no apps/ there; pmc.fdroidRepo, or PMC_FDROID_REPO, names another)."
-      fi
-      in_list "$n" "''${ids[@]}" || die "$(publish_place "$dest") is not a place this can be published to here."
-      TARGETS=("$n")
-      info "To: $(publish_place "$dest")"
-      return 0
-    fi
-    choose_many "Publish to" "''${suggest[*]}" "''${labels[@]}"
-    for n in "''${CHOSEN[@]}"; do TARGETS+=("''${ids[n - 1]}"); done
-  }
-
-  # publish_place <github|repo|testrepo>  -> how that place is called
-  publish_place() {
-    case "$1" in
-      github) echo "GitHub" ;;
-      repo) echo "Your F-Droid repository" ;;
-      testrepo) echo "The test repository" ;;
-      *) echo "$1" ;;
-    esac
-  }
-
-  # pmc publish [github|repo|testrepo] [<file>...]  -> a release, published
-  # where you pick (or to the place named): an Android app's by pmc
-  # (apk_publish), any other kind's by kind_publish
   cmd_publish() {
     local dest=""
-    case "''${1:-}" in
-      github | repo | testrepo) dest="$1"; shift ;;
-      test-repo) dest=testrepo; shift ;;
-    esac
+    if [[ ''${1:-} == github ]]; then dest=github; shift; fi
     project_kind publish
-    if [[ $KIND == apk ]]; then
-      apk_publish "$dest" "$@"
-    else
-      [[ $dest == "" || $dest == github ]] || die "$(publish_place "$dest") takes Android apps; this is $(kind_label "$KIND")."
-      kind_publish "$dest" "$@"
-    fi
-  }
-
-  # apk_publish <github|repo|testrepo|""> [<file>...]  -> an Android app's
-  # release: signatures checked, then published where you pick
-  apk_publish() {
-    local dest="$1"
-    shift
-    need git
-
-    # Paths are taken as typed where pmc started (full_path).
-    local -a files=()
-    local f
-    for f in "$@"; do
-      f="$(full_path "$f")"
-      [[ -f $f ]] || die "File not found: $f"
-      files+=("$f")
-    done
-
-    if [[ -z $BUILD_PUBLISH ]]; then
-      step "Project"
-      open_project
-      git rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "$PWD is not a git repository."
-    fi
-
-    # --- No files given: a new version built now, or files from builds/
-    if (( ''${#files[@]} == 0 )); then
-      pick_app
-      version_step "Raise the version and build a new release?"
-      if (( VERSION_RAISED )) || { [[ $VER_SOURCE == none ]] && confirm "Build a new release first?" n; }; then
-        build_app release
-        files=("''${BUILT_FILES[@]}")
-      else
-        step "Files to publish"
-        pick_files "Files to publish" "''${OUTPUT:-$(default_output_dir)}" set
-        files=("''${PICKED[@]}")
-      fi
-    fi
-
-    # --- The signatures, and that the key matches the last release
-    step "Checking signatures"
-    check_published_key
-    local i status sha problem out
-    for i in "''${!files[@]}"; do
-      f="''${files[$i]}"
-      case "''${f,,}" in
-        *.apk | *.aab) ;;
-        *)
-          info "$(basename "$f") — not an APK or AAB, attached as it is"
-          continue ;;
-      esac
-      problem=0
-      status="$(signature_status "$f")"
-      case "$status" in
-        release)
-          sha="$(cert_sha "$f")"
-          if [[ $PUB_STATE == found && $sha != "$PUB_SHA" ]]; then
-            caution "$(basename "$f") — signed with a DIFFERENT key than $PUB_TAG"
-            problem=1
-          else
-            ok "$(basename "$f") — signed"
-          fi ;;
-        debug)
-          caution "$(basename "$f") — signed with a DEBUG key (not for release)"
-          problem=1 ;;
-        unsigned)
-          caution "$(basename "$f") — NOT signed"
-          problem=1 ;;
-      esac
-      if (( problem )) && [[ -n $BUILD_PUBLISH ]]; then die "Check the signing key before publishing $f."; fi
-      if (( problem )) && confirm "Sign $(basename "$f") with your release key now?" y; then
-        select_key
-        out="$(signed_path "$f" "")"
-        sign_file "$f" "$out"
-        files[i]="$out"
-      fi
-    done
-
-    # --- What the files are: read from an APK, a release one rather than a
-    # debug build. A test build (its id or version says so) goes to testers.
-    local version="" first_apk=""
-    for f in "''${files[@]}"; do
-      if [[ ''${f,,} == *.apk && -z $first_apk ]]; then first_apk="$f"; fi
-      if [[ ''${f,,} == *.apk && $(basename "''${f,,}") != *debug* ]]; then first_apk="$f"; break; fi
-    done
-    if [[ -n $first_apk ]]; then
-      read_apk_info "$first_apk"
-      version="$VERSION_NAME"
-      if [[ -n $BUILD_PUBLISH ]]; then
-        [[ -n $APP_ID ]] || die "Cannot read the app id from $first_apk. Check aapt2."
-        # One batch has one destination, so every APK must belong there.
-        local app="$APP_ID"
-        for f in "''${files[@]}"; do
-          if [[ ''${f,,} != *.apk || $f == "$first_apk" ]]; then continue; fi
-          read_apk_info "$f"
-          if [[ $APP_ID != "$app" || $VERSION_NAME != "$version" ]]; then
-            die "The APKs contain different apps or versions. Select a single app and flavor."
-          fi
-        done
-      fi
-    else
-      [[ -z $BUILD_PUBLISH ]] || die "No APK saved by this build."
-      # An AAB only: the version comes from its name (…-v1.2.3.aab).
-      version="$(basename "''${files[0]}" | sed -n 's/.*[-_]v\{0,1\}\([0-9][0-9A-Za-z.]*[0-9A-Za-z]\).*/\1/p')"
-      APP_LABEL="$(basename "''${files[0]}" | sed 's/[-_]v\{0,1\}[0-9].*//; s/\.[^.]*$//')"
-    fi
-    IS_TEST=0
-    if [[ $APP_ID == *.test || $APP_ID =~ \.test\.v[0-9]+_[0-9]+_[0-9]+$ || $version == *-test.* ]]; then
-      IS_TEST=1
-      info "A test build: $APP_LABEL $version''${APP_ID:+ ($APP_ID)}"
-    fi
-    if [[ $BUILD_PUBLISH == test && $IS_TEST == 0 || $BUILD_PUBLISH == release && $IS_TEST == 1 ]]; then
-      die "The APK ($APP_ID $version) does not match the requested $BUILD_PUBLISH build."
-    fi
-
-    # --- Where to, then each place: GitHub first, the others take its tag
-    publish_targets "$dest"
-    RELEASE_TAG="v$version"
-    if in_list github "''${TARGETS[@]}"; then
-      github_step "$version" "''${files[@]}"
-    elif in_list test "''${TARGETS[@]}"; then
-      # No GitHub release: the notes are what's new in the test repository.
-      release_notes "" "$APP_LABEL $version" 0
-    fi
-    if in_list own "''${TARGETS[@]}"; then own_repo_step "$version" "$RELEASE_TAG" "''${files[@]}"; fi
-    if in_list test "''${TARGETS[@]}"; then test_repo_step "''${files[@]}"; fi
-    if in_list fdroid "''${TARGETS[@]}"; then fdroid_step "$version"; fi
-    for f in "''${TARGETS[@]}"; do
-      if [[ $f != script:* ]]; then continue; fi
-      publish_script "''${f#script:}" PMC_ANSWER_VERSION="$version" PMC_ANSWER_TAG="$RELEASE_TAG" \
-        PMC_ANSWER_FILES="$(printf '%s\n' "''${files[@]}")"
-    done
+    kind_publish "$dest" "$@"
   }
 
   # pmc limited [--memory <size>] <command> [argument]...  -> the command run
@@ -5261,6 +4445,7 @@
   # else after `pmc fdroid` goes to the wizard unchanged.
 
   cmd_fdroid() {
+    (( ASK )) || die "Use pmc publish fdroid, pmc publish --status, or pmc fdroid --ask for the manual wizard."
     [[ -n $FDROID_SUBMIT && -x $FDROID_SUBMIT ]] || die "the F-Droid wizard is not built into this pmc"
     # It can build the app (fdroid build): among the builds, like pmc's own.
     memory_scope
@@ -5386,12 +4571,14 @@
       n="$(list_index "$MACHINE" "''${names[@]}")"
       (( n > 0 )) || die "Not a machine to build on: $MACHINE (they are: ''${names[*]})"
     else
+      (( ASK )) || missing "--machine <name>: ''${names[*]}"
       prompt_has_tty || die "No terminal to ask which machine to build on: name it, like pmc build -m ''${names[0]}"
       n="$(prompt_choice "Build on which machine?" "''${labels[@]}")" || die "Cancelled."
     fi
     IFS=$'\t' read -r MACHINE_NAME user ip port MACHINE_DESC <<< "''${lines[n - 1]}"
     MACHINE_HOST="$user@$ip"
     MACHINE_SSH=(-p "$port" -o ConnectTimeout=10 -o LogLevel=ERROR)
+    if (( ! ASK )); then MACHINE_SSH+=(-o BatchMode=yes); fi
     MACHINE_WATCH="ssh -t -p $port $MACHINE_HOST pmc remote-attach"
   }
 
@@ -5461,8 +4648,8 @@
   # machine_tty <command> [argument]...  -> the command run there on this
   # terminal, for its questions (without one when there is none here)
   machine_tty() {
-    if prompt_has_tty; then
-      ssh -t "''${MACHINE_SSH[@]}" "$MACHINE_HOST" "$(printf '%q ' "$@")" < /dev/tty >&2
+    if (( ASK )) && prompt_has_tty; then
+      prompt_with_input ssh -t "''${MACHINE_SSH[@]}" "$MACHINE_HOST" "$(printf '%q ' "$@")" >&2
     else
       ssh -T "''${MACHINE_SSH[@]}" "$MACHINE_HOST" "$(printf '%q ' "$@")" < /dev/null >&2
     fi
@@ -5502,7 +4689,7 @@
         info "''${C_DIM}Enter watches it again (to answer what it asks); Ctrl+C stops the waiting, not the build.''${C_RESET}"
         said=1
       fi
-      if read -r -t 10 < /dev/tty; then
+      if prompt_with_input read -r -t 10; then
         machine_tty pmc remote-attach "$session" || true
         said=0
       fi
@@ -5560,7 +4747,7 @@
       die "A build of $name ($what) is still going on $MACHINE_NAME, with no tmux session to watch: build again once it is done."
     elif [[ -n $busy ]]; then
       caution "A build of $name ($what) is still going on $MACHINE_NAME, in its tmux session $busy."
-      if prompt_has_tty && confirm "Watch it?" y; then machine_tty pmc remote-attach "$busy" || true; fi
+      if (( ASK )) && prompt_has_tty && confirm "Watch it?" y; then machine_tty pmc remote-attach "$busy" || true; fi
       die "Nothing was started: build again once it is done ($MACHINE_WATCH $busy watches it)."
     fi
     [[ -n $home ]] || die "$MACHINE_NAME did not say where it has $name."
@@ -5590,6 +4777,7 @@
     # options given (a key in secrets/ by its name there). The app and
     # flavor it keeps are its own: asked there once, if at all.
     args=("$KIND" build "$variant")
+    if (( ASK )); then args+=(--ask); fi
     if [[ -n $KEY ]]; then
       key="$(machine_key)" || exit 1
       args+=(--key "$key")
@@ -5606,7 +4794,7 @@
     # this has a terminal, so it goes on without it; else over SSH alone.
     run=("$name" "$group" "$branch" "$url" "$commit" "$sub" "$report" "''${args[@]}")
     touch "$WORK/build-sent"
-    if prompt_has_tty; then
+    if (( ASK )) && prompt_has_tty; then
       session="pmc-''${name//[.:]/-}-$(date +%Y-%m-%d-%H-%M-%S)"
       step "Building on $MACHINE_NAME, in its tmux session $session"
       info "''${C_DIM}Its questions are asked here. Ctrl+C stops it; closing this or detaching leaves it going.''${C_RESET}"
@@ -5790,7 +4978,7 @@
     if [[ $session != - && -n ''${TMUX_PANE:-} ]] && (( rc != 0 && rc != 130 )); then
       tmux set-option -p -t "$TMUX_PANE" remain-on-exit on >/dev/null 2>&1 || true
       caution "This tmux session stays, showing why it stopped (tmux kill-session -t $session closes it)."
-      prompt_line "Enter to go back" >/dev/null || true
+      if (( ASK )); then prompt_line "Enter to go back" >/dev/null || true; fi
       tmux detach-client -s "$session" 2>/dev/null || true
     fi
     return "$rc"
@@ -5913,6 +5101,8 @@
     return "$rc"
   }
 
+  ${builtins.readFile ./pmc-publish.sh}
+
   # ---------------------------------------------------------------- dispatch
 
   # What one run is given: the options, the kind named, and the arguments
@@ -5967,18 +5157,13 @@
     remote-build)   shift; cmd_remote_build "$@"; exit 0 ;;
   esac
 
-  # Everything after `publish fdroid` (or `fdroid`, its older name) belongs
-  # to the F-Droid wizard, which has options of its own; none of them are
-  # read here.
-  if [[ $(kind_name "$1") == apk ]]; then words=("''${@:2}"); else words=("$@"); fi
-  case "''${words[0]:-}" in
-    fdroid) cmd_fdroid "''${words[@]:1}" ;;
-    publish) if [[ ''${words[1]:-} == fdroid ]]; then cmd_fdroid "''${words[@]:2}"; fi ;;
-  esac
-
   ARGS=()
   while (( $# > 0 )); do
     case "$1" in
+      --ask)         ASK=1; shift ;;
+      --status)      STATUS_ONLY=1; shift ;;
+      --version)     [[ -n ''${2:-} ]] || die "--version needs x.y.z"; REQUESTED_VERSION="$2"; shift 2 ;;
+      --version=*)   REQUESTED_VERSION="''${1#*=}"; [[ -n $REQUESTED_VERSION ]] || die "--version needs x.y.z"; shift ;;
       -o | --output) [[ -n ''${2:-} ]] || die "--output needs a folder"; OUTPUT="$(full_path "$2")"; shift 2 ;;
       -k | --key)    [[ -n ''${2:-} ]] || die "--key needs a value"; KEY="$2"; shift 2 ;;
       # The machine to build on, named or not: `pmc build -m release` asks.
@@ -5998,6 +5183,7 @@
       --memory=*)    MEMORY_OPT="''${1#*=}"; shift ;;
       # What follows goes to the program a run starts: pmc cargo run -- --help
       --)            shift; PASS_ARGS=("$@"); break ;;
+      -*)            die "Unknown option: $1" ;;
       *)             ARGS+=("$1"); shift ;;
     esac
   done
@@ -6013,7 +5199,9 @@
   # (apk, cmake, rust, …) or one of the project's scripts' (xpi, web, …);
   # named alone, what to do with it is asked.
   mapfile -t OWN_KINDS < <(script_kinds)
-  if [[ -n $(kind_name "$1") ]] || in_list "$1" "''${OWN_KINDS[@]}"; then
+  # A publish-fdroid-* script must not hide the manual fdroid command.
+  if [[ -n $(kind_name "$1") ]] || { in_list "$1" "''${OWN_KINDS[@]}" &&
+      { [[ $1 != fdroid ]] || in_list "''${2:-}" build run publish; }; }; then
     KIND="$(kind_name "$1")"
     KIND="''${KIND:-$1}"
     shift
@@ -6026,10 +5214,10 @@
 
   command="$1"
   shift
-  # debug, release and test are what pmc build makes: `pmc release` is
+  # Debug and release are build shortcuts: `pmc release` is
   # `pmc build release`.
   case "$command" in
-    debug | release | test)
+    debug | release)
       set -- "$command" "$@"
       command=build
       ;;
@@ -6039,7 +5227,7 @@
   # before them (`pmc -k key fdroid`); those options are pmc's and do not
   # apply to them.
   case "$command" in
-    run | build | build-publish | sign | publish | forget | scripts) : ;;
+    run | build | build-publish | sign | test | publish | republish | forget | scripts) : ;;
     fdroid) cmd_fdroid "$@" ;;
     limited) die "pmc limited takes its options after it: pmc limited --memory 12G <command>" ;;
     version) printf 'pmc %s\n' "$PMC_VERSION"; exit 0 ;;
@@ -6051,6 +5239,13 @@
       exit 1
       ;;
   esac
+  if [[ $command != publish && $command != republish && ( -n $REQUESTED_VERSION || $STATUS_ONLY == 1 ) ]]; then
+    die "--version and --status are for publishing."
+  fi
+  if (( ! ASK )); then
+    export GIT_TERMINAL_PROMPT=0 GH_PROMPT_DISABLED=1 GLAB_PROMPT_DISABLED=1
+    export GIT_SSH_COMMAND="''${GIT_SSH_COMMAND:-ssh} -o BatchMode=yes"
+  fi
   if [[ $command == sign && -n $KIND && $KIND != apk ]]; then
     die "pmc sign signs Android apps (APKs and AABs); this is $(kind_label "$KIND")."
   fi
@@ -6071,18 +5266,20 @@
 
   # Build and run check the selected kind in project_kind. For scripts,
   # run_script checks the full name after interactive or prefix selection.
-  if [[ $command == publish || -n $MACHINE ]]; then
+  if [[ -n $MACHINE ]]; then
     memory_scope
-  elif [[ $command != forget && $command != scripts ]]; then
+  elif [[ $command != forget && $command != scripts && $STATUS_ONLY == 0 ]]; then
     memory_scope "$command"
   fi
 
   case "$command" in
     run) cmd_run "$@" ;;
-    build) if [[ -n $MACHINE ]]; then remote_build "''${1:-}"; else cmd_build "''${1:-}"; fi ;;
+    build) (( $# <= 1 )) || die "Usage: pmc build <variant>"; if [[ -n $MACHINE ]]; then remote_build "''${1:-}"; else cmd_build "''${1:-}"; fi ;;
     build-publish) cmd_build_publish "$@" ;;
     sign) cmd_sign "$@" ;;
-    publish) cmd_publish "$@" ;;
+    test) cmd_test "$@" ;;
+    publish) publish_release "$@" ;;
+    republish) REPUBLISH=1; publish_release "$@" ;;
     forget) cmd_forget ;;
     scripts) cmd_scripts "$@" ;;
   esac

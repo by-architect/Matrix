@@ -320,6 +320,21 @@ increase_reasoning_effort = ["shift-up"]
         self.assertEqual(upload.call_args.args[-2:], (str(self.home / ".codex/AGENTS.md"),
                                                      "/sandbox/data/codex/AGENTS.md"))
 
+    def test_release_template_is_available_without_copying_real_releases(self):
+        (self.home / ".claude").mkdir()
+        (self.home / ".claude/CLAUDE.md").write_text("Instructions")
+        folder = self.root / "Common/templates"
+        folder.mkdir(parents=True)
+        example = folder / "release-X.Y.Z.json"
+        example.write_text('{"version":"2.3.0"}')
+        (folder / "release-2.3.1.json").write_text("private")
+        s = shell.Session(self.gateway, "Sample")
+        s.name = "sample"
+        with patch.object(shell, "run") as upload:
+            s.instructions()
+        common = [c.args[-2:] for c in upload.call_args_list if "/Common/" in c.args[-1]]
+        self.assertEqual(common, [(str(example), "/sandbox/Projects/Common/templates/release-X.Y.Z.json")])
+
     def test_network_relay_preserves_base_policy_and_only_updates_once(self):
         relay = {"binaries": [{"path": "/**"}], "endpoints": [
             {"host": "host.openshell.internal", "port": 3129, "protocol": "tcp", "tls": "skip"}]}

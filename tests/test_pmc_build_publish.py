@@ -35,7 +35,7 @@ pmc_script "Example"
 """
 
 
-class BuildPublishTest(unittest.TestCase):
+class PmcCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.command = subprocess.check_output([
@@ -65,6 +65,9 @@ class BuildPublishTest(unittest.TestCase):
 case "$*" in
     *'remote get-url origin') echo https://github.com/example/sample.git ;;
     'rev-parse HEAD') echo sample-commit ;;
+    'rev-parse --show-toplevel') pwd ;;
+    'branch --show-current') echo "${BRANCH:-main}" ;;
+    'status --porcelain'*) exit 0 ;;
     'ls-remote --tags origin '*) echo sample-tag ;;
     log*) echo 'Improve the display' ;;
     *) exit 1 ;;
@@ -72,6 +75,8 @@ esac
 """)
         self.tool("gh", """
 case "$*" in
+    'api repos/example/sample/commits/'*) echo sample-commit ;;
+    'api --paginate '*|*'matching-refs/'*) echo '[]' ;;
     'auth status'|api*) exit 0 ;;
     'release view '*) exit 1 ;;
     *) echo "gh $*" >> "$LOG" ;;
@@ -79,13 +84,13 @@ esac
 """)
         self.tool("aapt2", """
 if [[ $3 == */other.apk ]]; then ID=other.test; fi
-echo "package: name='${ID:-org.example.test.v1_2_4}' versionCode='1001020401' versionName='${VERSION:-1.2.4-test.1}'"
+echo "package: name='${ID:-org.example.test.v1_2_4}' versionCode='${CODE:-1001020401}' versionName='${VERSION:-1.2.4-test.1}'"
 echo "application-label:'Example'"
 """)
         self.tool("apksigner", """
 if [[ $1 == sign ]]; then cp "${@: -1}" "${@: -2:1}"
 elif [[ -n ${UNSIGNED:-} ]]; then exit 1
-else echo 'certificate SHA-256 digest: 0011'; fi
+else printf 'certificate SHA-256 digest: %064d\n' 11; fi
 """)
 
     def tool(self, name, body):
@@ -100,6 +105,8 @@ else echo 'certificate SHA-256 digest: 0011'; fi
         self.assertNotIn("Cancelled.", result.stderr)
         return result
 
+
+class BuildPublishTest(PmcCase):
     def test_help_and_invalid_arguments(self):
         result = self.pmc("apk", "build-publish", "test", "-h")
         self.assertIn("pmc apk build-publish test", result.stdout)
@@ -207,7 +214,7 @@ fi
         (self.scripts / "publish-apk-test.sh").write_text('echo "$PMC_ANSWER_FILES" >> "$LOG"')
         for number in [1, 2]:
             version = f"1.2.4-test.{number}"
-            result = self.pmc("apk", "build-publish", "test", VERSION=version,
+            result = self.pmc("apk", "build-publish", "test", VERSION=version, CODE=str(1001020400 + number),
                               ANDROID_KEYSTORE_PASSWORD="fake")
             self.assertIn("Test version " + version, result.stderr)
         self.pmc("apk", "build-publish", "test", STALE="1", success=False,
@@ -226,7 +233,12 @@ fi
 echo "repo $PMC_ANSWER_APP $PMC_ANSWER_VERSION $PMC_ANSWER_UPLOAD" >> "$LOG"
 """)
         (self.scripts / "publish-apk-release-copy.sh").write_text('echo "copy $PMC_ANSWER_FILES" >> "$LOG"')
-        self.pmc("apk", "build-publish", "release", ID="org.example", VERSION="1.2.3")
+        result = self.pmc("apk", "build-publish", "release", BRANCH="v1.2.3", success=False)
+        self.assertIn("release-1.2.3.json", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+        (self.builds / "release-1.2.3.json").write_text(
+            '{"version":"1.2.3","versionCode":1001020401,"applicationId":"org.example","fdroid":{"en-US":"Changes"}}')
+        self.pmc("apk", "build-publish", "release", BRANCH="v1.2.3", ID="org.example", VERSION="1.2.3")
         calls = self.log.read_text().splitlines()
         path = self.builds / "sample-1.2.3.apk"
         self.assertIn(f"gh release create v1.2.3 {path} --target sample-commit", calls[0])

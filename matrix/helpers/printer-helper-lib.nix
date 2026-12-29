@@ -119,12 +119,15 @@
   # --- asking -----------------------------------------------------------------
   #
   # For commands that would otherwise need a name the person has to look up
-  # first — which backup, which device. Questions and menus go to stderr and
-  # answers are read from /dev/tty, so `x="$(prompt_choice ...)"` works and a
-  # pipe on stdin does not answer for them. With no terminal at all they fail,
-  # and the caller should say which argument to pass instead.
+  # first — which backup, which device. Questions and menus go to stderr.
+  # Read from the terminal already attached to stdin when available. Some
+  # project shells cannot open /dev/tty. A pipe must never answer a prompt.
 
-  prompt_has_tty() { { : < /dev/tty; } 2>/dev/null; }
+  prompt_with_input() {
+    if [ -t 0 ]; then "$@"; else "$@" < /dev/tty; fi
+  }
+
+  prompt_has_tty() { prompt_with_input : 2>/dev/null; }
 
   # prompt_line "Question" [default]  -> the answer, or the default when empty
   prompt_line() {
@@ -135,7 +138,7 @@
     else
       printf '%s?%s %s: ' "$C_ACCENT" "$C_RESET" "$question" >&2
     fi
-    IFS= read -r reply < /dev/tty || return 1
+    IFS= prompt_with_input read -r reply || return 1
     printf '%s\n' "''${reply:-$default}"
   }
 
@@ -146,7 +149,7 @@
     prompt_has_tty || { fail "no terminal to ask on: $question"; return 1; }
     if [ "$default" = y ]; then hint="Y/n"; else hint="y/N"; fi
     printf '%s?%s %s %s[%s]%s: ' "$C_ACCENT" "$C_RESET" "$question" "$C_DIM" "$hint" "$C_RESET" >&2
-    IFS= read -r reply < /dev/tty || return 1
+    IFS= prompt_with_input read -r reply || return 1
     reply="''${reply:-$default}"
     case "$reply" in y* | Y*) return 0 ;; *) return 1 ;; esac
   }
@@ -167,7 +170,7 @@
     done
     while true; do
       printf '%s?%s %s %s[1-%d, q to cancel]%s: ' "$C_ACCENT" "$C_RESET" "$question" "$C_DIM" "$count" "$C_RESET" >&2
-      IFS= read -r reply < /dev/tty || return 1
+      IFS= prompt_with_input read -r reply || return 1
       case "$reply" in
         q | Q) return 1 ;;
         "" | *[!0-9]*) : ;;
