@@ -143,6 +143,7 @@ in
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
   # For a settings note, run matrix vault config add demo and read vault.json "config-demo" "settings".
+  # Run matrix vault config edit demo to open the settings in Vim, or append a setting name to edit just that value.
 
   # What kind of machine this is (matrix/system/machine.nix), in plain values: the flake and the
   # other machines read it straight from this file. system: "nixos", "android" (a phone) or "nix";

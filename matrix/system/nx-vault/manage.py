@@ -13,7 +13,11 @@ def management_commands(sub):
         actions = parser.add_subparsers(dest="action", required=True)
         for action, description in (("list", "show names without values"), ("add", "create a new entry"),
                                     ("edit", "change an existing entry"), ("remove", "remove after confirmation")):
-            cmd = actions.add_parser(action, help=description)
+            details = None
+            if group == "config" and action in ("add", "edit"):
+                description += " in Vim or from piped JSON"
+                details = "Open the selected JSON in Vim. You can also pipe in JSON."
+            cmd = actions.add_parser(action, help=description, description=details)
             if action == "list":
                 cmd.add_argument("name", nargs="?", help="limit the list to this name")
                 continue
@@ -113,20 +117,18 @@ def config_value(original):
     else:
         directory = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
         try:
-            editor = shlex.split(os.environ.get("VISUAL") or os.environ.get("EDITOR") or "vim")
             with tempfile.TemporaryDirectory(prefix="matrix-vault-", dir=directory) as work:
                 path = os.path.join(work, "settings.json")
                 with open(path, "x", encoding="utf-8") as out:
                     os.chmod(path, 0o600)
                     json.dump(original, out, ensure_ascii=False, indent=2)
                     out.write("\n")
-                if os.path.basename(editor[0]) in ("vim", "nvim", "vi"):
-                    editor += ["-n", "-i", "NONE", "-c", "set nobackup nowritebackup noundofile"]
-                subprocess.run([*editor, path], check=True)
+                subprocess.run(["vim", "-n", "-i", "NONE", "-c", "set nobackup nowritebackup noundofile", path],
+                               check=True)
                 with open(path, encoding="utf-8") as source:
                     text = source.read()
-        except (OSError, subprocess.CalledProcessError, IndexError, ValueError):
-            raise Failure("Could not edit the settings. Check EDITOR or supply JSON on stdin.") from None
+        except (OSError, subprocess.CalledProcessError, ValueError):
+            raise Failure("Could not edit the settings in Vim. Nothing changed.") from None
 
     def unique(pairs):
         obj = dict(pairs)

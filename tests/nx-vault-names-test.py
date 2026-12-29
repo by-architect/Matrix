@@ -622,21 +622,40 @@ class VaultNames(unittest.TestCase):
         self.cli("config", "remove", "sample", "--yes", fail=True)
         self.assertFalse(self.writes)
 
-    def test_private_editor_edits_only_the_target_and_cleans_up(self):
-        self.add("config-sample", fields=self.fields(settings='{"flag":false,"token":"hidden sample"}'))
-        def editor(argv, check):
+    def test_config_opens_only_the_selected_json_in_vim_and_cleans_up(self):
+        self.add("config-services", fields=self.fields(settings='{"feedGroups":{},"token":"hidden sample"}'))
+        self.add("config-wifi", fields=self.fields(networks='{"one":{}}'))
+        feeds = {"news": {"sample": "https://example.invalid/feed"}}
+
+        def vim(argv, check):
+            self.assertTrue(check)
+            self.assertEqual(argv[:-1], ["vim", "-n", "-i", "NONE", "-c", "set nobackup nowritebackup noundofile"])
             self.edited = Path(argv[-1])
             self.assertEqual(self.edited.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(self.edited.read_text(), "false\n")
-            self.edited.write_text("true")
+            self.assertEqual(self.edited.read_text(), json.dumps(before, indent=2) + "\n")
+            self.edited.write_text(json.dumps(after))
+
         class Terminal(io.StringIO):
             def isatty(self):
                 return True
-        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache.parent), EDITOR="sample-editor"), \
-                patch("subprocess.run", side_effect=editor), patch.object(io, "StringIO", Terminal):
-            self.cli("config", "edit", "sample", "flag")
-        self.assertEqual(json.loads(self.saved("config-sample")["settings"]), {"flag": True, "token": "hidden sample"})
-        self.assertFalse(self.edited.exists())
+
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache.parent), VISUAL="nvim", EDITOR="nano"), \
+                patch("subprocess.run", side_effect=vim), patch.object(io, "StringIO", Terminal):
+            for args, before, after in [
+                (("add", "sample"), {}, {"flag": False}),
+                (("edit", "sample", "flag"), False, True),
+                (("add", "sample", "count"), None, 1),
+                (("edit", "sample"), {"flag": True, "count": 1}, {"flag": True}),
+                (("edit", "services", "feedGroups"), {}, feeds),
+                (("edit", "wifi", "--field", "networks"), {"one": {}}, {"two": {}}),
+            ]:
+                with self.subTest(args=args):
+                    self.cli("config", *args)
+                    self.assertFalse(self.edited.exists())
+        self.assertEqual(json.loads(self.saved("config-sample")["settings"]), {"flag": True})
+        self.assertEqual(json.loads(self.saved("config-services")["settings"]),
+                         {"feedGroups": feeds, "token": "hidden sample"})
+        self.assertEqual(json.loads(self.saved("config-wifi")["networks"]), {"two": {}})
 
     def test_dynamic_keys_without_expiry_and_with_legacy_names(self):
         self.add("matrix-key-tailscale", fields=self.fields(key="secret", generate="https://example.invalid/token"))
