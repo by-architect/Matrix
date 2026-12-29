@@ -388,6 +388,7 @@ EVERY_MACHINE = {
     "modules/system/rules/sudo-rules.nix",
     "matrix/system/nx-vault",
     "matrix/system/machine.nix",
+    "matrix/system/system-helper",
     "modules/home-manager/firewall.nix",
 }
 
@@ -426,6 +427,10 @@ EVERY_MACHINE_SETTINGS = r'''
   #   }
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
+
+  # The flake adds matrix shell system-helper to every NixOS host.
+  # Inside, run system-helper hosts and system-helper journalctl -b -p err.
+  # Remote checks follow matrix.machine.access. Repairs are left to you.
 
   # `matrix build mjolnir --stop` refuses to interrupt installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.

@@ -167,6 +167,10 @@ in
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
+  # The flake adds matrix shell system-helper to every NixOS host.
+  # Inside, run system-helper hosts and system-helper journalctl -b -p err.
+  # Remote checks follow matrix.machine.access. Repairs are left to you.
+
   # `matrix build mjolnir --stop` refuses to interrupt installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
@@ -831,6 +835,7 @@ in
   #       paths.source = …;                               # Existing host path, absolute or starting with ~/ for the OpenShell user
   #       paths.target = …;                               # Location of this share below /sandbox
   #     providers = [ ];                                  # Additional OpenShell providers to attach by name
+  #     readOnlySkills = false;                           # Mount skills from the Nix store with read-only access
   #     skills = [ ];                                     # Skill directories to share for editing with other shells on this machine
   # services.openshell.sshClipboardClients = { };         # Wayland desktops for pasting images over SSH in Matrix and project shells
   # services.openshell.user = …;                          # The main user, who gets the gateway's client certificate

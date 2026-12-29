@@ -1,0 +1,3 @@
+interface:
+  display_name: "System helper"
+  short_description: "Inspect Matrix hosts and suggest commands for fixes"

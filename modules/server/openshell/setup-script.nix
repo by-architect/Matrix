@@ -195,6 +195,10 @@
   rm -f "$state_dir/check.sha256"
   [ "$failed" = 0 ] || exit 1
 
+  if [ -z "''${CLIPROXYAPI_API_KEY:-}" ]; then
+    echo "OpenShell is ready without model providers."
+    exit 0
+  fi
   echo "OpenShell is ready: openshell sandbox create --provider claude -- claude"
   echo "                    openshell sandbox create --provider codex -- codex"
 ''
