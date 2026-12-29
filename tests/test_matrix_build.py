@@ -1230,14 +1230,14 @@ esac
         self.assertEqual(list((self.root / "tmp").glob("*.py")), [])
 
     def test_stop_ends_a_build_and_the_next_one_can_start(self):
-        for home, args in [(self.local, ["build", "--stop"]), (self.remote, ["build", "mjolnir", "--stop"])]:
+        for home, args in [(self.local, ["build", "--stop"]), (self.remote, ["clean", "mjolnir", "--stop"])]:
             with self.subTest(host=home.name):
                 hold = self.hold(home, "hold-build")
                 job = self.start(home, f"building {home.name}", "build")
                 self.assertIn("Stopped.", self.call(*args))
                 output = job.communicate(timeout=5)[0]
                 self.assertEqual(job.returncode, 130, output)
-                self.assertIn("Stopped by matrix build --stop.", output)
+                self.assertIn(f"Stopped by matrix {args[0]} --stop.", output)
                 self.assertIn("finished (exit 130)", output)
                 self.assertNotIn("nixos-rebuild switch", (home / "calls").read_text())
                 self.assert_unlocked(home)
@@ -1253,8 +1253,12 @@ esac
                 break
             time.sleep(0.03)
         self.assertTrue(changed.exists())
-        self.call("update", "--stop")
-        self.assertEqual(job.wait(timeout=5), 130)
+        result = self.call("build", "--stop")
+        self.assertIn("Stopping matrix update nebuchadnezzar", result)
+        self.assertNotIn("run matrix update", result)
+        output = job.communicate(timeout=5)[0]
+        self.assertEqual(job.returncode, 130, output)
+        self.assertIn("Stopped by matrix build --stop.", output)
         self.assertFalse(changed.exists())
         self.assertNotIn("git commit", (self.local / "calls").read_text())
         self.assert_unlocked(self.local)
@@ -1264,7 +1268,7 @@ esac
     def test_stop_never_interrupts_an_installation(self):
         hold = self.hold(self.local, "hold")
         job = self.start(self.local, "nixos-rebuild switch", "build")
-        refusal = self.call("build", "--stop", code=1)
+        refusal = self.call("clean", "--stop", code=1)
         self.assertIn("already installing", refusal)
         self.assertIn("matrix build nebuchadnezzar --stop-force", refusal)
         self.assertIsNone(job.poll())
@@ -1329,7 +1333,7 @@ esac
     def test_stop_leaves_a_phone_alone_once_files_are_sent(self):
         hold = self.hold(self.local, "hold-phone-build")
         job = self.start(self.local, "nix run", "build", "phone")
-        self.assertIn("Stopped.", self.call("build", "phone", "--stop"))
+        self.assertIn("Stopped.", self.call("update", "phone", "--stop"))
         self.assertEqual(job.wait(timeout=5), 130)
         hold.unlink()
         hold = self.hold(self.local, "hold-phone")
@@ -1346,7 +1350,7 @@ esac
         trash.touch()
         self.hold(self.local, "hold-clean")
         job = self.start(self.local, "nix-env --delete-generations", "clean")
-        self.assertIn("Stopped.", self.call("clean", "--stop"))
+        self.assertIn("Stopped.", self.call("security-update", "--stop"))
         self.assertEqual(job.wait(timeout=5), 130)
         self.assertTrue(trash.exists())
         calls = (self.local / "calls").read_text()
@@ -1359,7 +1363,7 @@ esac
         # The root build repeats the candidate after it was published.
         (self.local / "Matrix/flake.lock").write_bytes((self.root / "candidate").read_bytes())
         job = self.start(self.local, "building nebuchadnezzar", "security-update")
-        self.call("security-update", "--stop")
+        self.call("update", "--stop")
         self.assertEqual(job.wait(timeout=5), 130)
         self.assertFalse((self.local / "announcements").exists())
         self.assertNotIn("nixos-rebuild switch", (self.local / "calls").read_text())
@@ -1367,12 +1371,10 @@ esac
         service = self.timers[self.local.name]["services"]["matrix-security-update"]
         self.assertEqual(service["serviceConfig"]["SuccessExitStatus"], "130")
 
-    def test_stop_only_ends_the_named_job(self):
+    def test_stop_checks_the_target_and_requires_worker_details(self):
         self.assertIn("Nothing to stop", self.call("build", "--stop"))
         hold = self.hold(self.local, "hold-build")
         job = self.start(self.local, "building nebuchadnezzar", "update")
-        self.assertIn("matrix update nebuchadnezzar --stop", self.call("build", "--stop", code=1))
-        self.assertIn("matrix update nebuchadnezzar --stop", self.call("clean", "--stop", code=1))
         self.assertIn("matrix update nebuchadnezzar", self.call("build", "phone", "--stop", code=1))
         # A job from before this option existed only recorded its log.
         current = self.local / ".local/state/matrix/builds/current"

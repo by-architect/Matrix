@@ -10,7 +10,7 @@ tool="" trial="" updating_lock=""
 exec 3>&1 </dev/null >>"$log" 2>&1
 
 finish() {
-  local rc=$? dir=${log%/*} keep=3 stop_option
+  local rc=$? dir=${log%/*} keep=3 stop_command
   local -a logs
   trap - EXIT
   # matrix <action> --stop may press Ctrl+C again. Always finish cleaning up.
@@ -18,8 +18,8 @@ finish() {
   if [[ -e $log.stop ]]; then
     if (( rc != 0 )); then
       rc=130
-      stop_option=$(<"$log.stop")
-      echo "Stopped by matrix $action ${stop_option:---stop}."
+      stop_command=$(<"$log.stop")
+      echo "Stopped by matrix ${stop_command:-$action --stop}."
       # The lock file matched the last commit before this update began.
       if [[ -n $updating_lock ]]; then
         git -C "$repo" restore --source=HEAD --staged --worktree -- flake.lock ||

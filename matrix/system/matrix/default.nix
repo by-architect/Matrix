@@ -649,8 +649,8 @@ let
           { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
           { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
           { action = "clean [host]"; desc = "Clean up Nix and Docker. Local runs also permanently empty your home Trash."; }
-          { action = "<any of these> --stop"; desc = "Safely stop that job, like matrix build --stop or matrix update mjolnir --stop"; }
-          { action = "<any of these> --stop-force"; desc = "Interrupt even during installation. This can leave the system partly configured."; }
+          { action = "<any of these> --stop"; desc = "Stop the job running on the chosen host. For example, matrix build --stop also stops an update."; }
+          { action = "<any of these> --stop-force"; desc = "Use the original command to interrupt even during installation. This can leave the system partly configured."; }
           { action = "<any of these> --log"; desc = "Show the last log of that job, like matrix build --log"; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
@@ -725,11 +725,10 @@ let
             then "Follow a running cleanup. During a build, update, activation or Docker import, exit 75 without deleting anything. Retry after the job finishes."
             else "Follow the running Matrix job. If another NixOS installation is running outside Matrix, wait for it to finish and try again."; }
           { action = "--log"; desc = "Show the last saved ${name} log, finished or still running, without starting a job."; }
-          { action = "--stop"; desc = "Safely end the running ${name} and release its locks.${
-            lib.optionalString (name != "clean") " Refuse to interrupt installation."}"; }
+          { action = "--stop"; desc = "Stop any build, update, security update or cleanup on the chosen host. Installation is protected."; }
           { action = "--stop-force"; desc = if name == "clean"
-            then "Same as --stop for cleanup. Files already deleted stay deleted."
-            else "Interrupt even during installation, as in matrix ${name} mjolnir --stop-force. This can leave the system partly configured."; }
+            then "Stop only a cleanup. Files already deleted stay deleted."
+            else "Use the original command, as in matrix ${name} mjolnir --stop-force. Interrupting installation can leave the system partly configured."; }
         ] ++ lib.optionals (name == "clean") [
           { action = "Trash"; desc = "Only your home Trash on the system disk. Remote runs and Trash on mounted drives are excluded."; }
           { action = "Docker"; desc = "If Docker is running, remove unused build cache, untagged images and old Matrix images. Keep current system and project images, other tagged images and anything used by a container."; }

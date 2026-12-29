@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 
@@ -23,6 +24,32 @@ FIXED = {
     ("journalctl", "--disk-usage"): ["journalctl", "--no-pager", "--disk-usage"],
     ("matrix", "build", "--log"): ["matrix", "build", "--log"],
     ("matrix", "update", "--log"): ["matrix", "update", "--log"],
+}
+
+# Each worker accepts only these complete requests, including from a
+# caller that bypasses the front end. No arbitrary path reaches a worker.
+SERVER_DATA = "/Storage/Data/AppData/server"
+STORAGE = {
+    "du": (
+        ("du", "/"), ("du", "/var/lib"), ("du", "/var/lib/docker"),
+        ("du", "/var/lib/docker/containerd"), ("du", "server-data"),
+        ("du", "/root"), ("du", "/opt"),
+    ),
+    "docker": (
+        ("docker", "system", "df"), ("docker", "system", "df", "-v"),
+        ("docker", "ps", "-a", "--size"), ("docker", "image", "ls", "-a"),
+        ("docker", "volume", "ls"), ("docker", "builder", "du"),
+    ),
+    "btrfs": (
+        ("btrfs", "filesystem", "usage", "/"), ("btrfs", "filesystem", "df", "/"),
+        ("btrfs", "subvolume", "list", "/"), ("btrfs", "subvolume", "list", "-s", "/"),
+        ("btrfs", "device", "stats", "/"),
+    ),
+    "nix": (
+        ("nix-store", "--gc", "--print-roots"), ("nix-store", "--gc", "--print-dead"),
+        ("nix-env", "--list-generations", "-p", "/nix/var/nix/profiles/system"),
+    ),
+    "lsof": (("lsof", "+L1"),),
 }
 
 # Nixup phones have no systemd or remote helper. Only literal, complete
@@ -44,6 +71,8 @@ JOURNAL_VALUES = {
     "--since": TIME, "--until": TIME,
 }
 DENIED = "Unsupported diagnostic. See system-helper --help for the allowed forms."
+OUTPUT_LIMIT = 256 * 1024
+CHUNK_SIZE = 16 * 1024
 
 
 def journal(args):
@@ -88,14 +117,19 @@ def diagnostic(words):
     raise ValueError(DENIED)
 
 
-def disk_usage(program, path):
+def excluded_mounts():
     # A scan must not activate /mnt/ssh-* or follow a link into another
     # host. Check each component before touching the next one.
     skip = {"/proc", "/sys", "/dev", "/run"}
     for line in Path("/proc/self/mountinfo").read_text().splitlines():
         mount, fs = line.split(" - ", 1)
-        if fs.split()[0] in ("autofs", "fuse.sshfs", "nfs", "nfs4", "cifs"):
-            skip.add(mount.split()[4].replace(r"\040", " "))
+        if fs.split()[0] in ("autofs", "nfs", "nfs4", "cifs", "smb3", "9p") or fs.startswith("fuse."):
+            skip.add(re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), mount.split()[4]))
+    return skip
+
+
+def disk_usage(program, path):
+    skip = excluded_mounts()
     here = Path("/")
     for part in Path(path).parts[1:]:
         here /= part
@@ -108,18 +142,25 @@ def disk_usage(program, path):
             "--no-cross", "--max-cores", "2", "--ignore-dirs", ",".join(sorted(skip)), "--", path]
 
 
-def run(cmd, data=b""):
+def run(cmd, data=b"", *, worker=None, cwd=None):
     # Keep the end of long logs, including the worker's exit status. Pass
     # neither the socket itself nor a caller-controlled environment to tools.
-    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "LANG": "C.UTF-8",
-           "XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", "SYSTEMD_COLORS": "0", "NO_COLOR": "1"}
-    chunks = deque(maxlen=16)
-    with subprocess.Popen(["timeout", "-k", "2", "65", *cmd], env=env, stdin=subprocess.PIPE,
+    env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "SYSTEMD_COLORS": "0", "NO_COLOR": "1"}
+    if worker is None:
+        env.update(HOME=os.environ["HOME"], XDG_RUNTIME_DIR=f"/run/user/{os.getuid()}")
+    elif worker == "docker":
+        env.update(HOME="/tmp", DOCKER_CONFIG="/tmp/.docker", DOCKER_HOST="unix:///run/docker.sock",
+                   BUILDX_BUILDER="default")
+    elif worker == "nix":
+        # Query the running daemon. Never try to open a writable local store.
+        env.update(HOME="/tmp", NIX_REMOTE="daemon")
+    chunks = deque(maxlen=OUTPUT_LIMIT // CHUNK_SIZE)
+    with subprocess.Popen(["timeout", "-k", "2", "65", *cmd], env=env, cwd=cwd, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
         with proc.stdin:
             proc.stdin.write(data)
         total = 0
-        while chunk := proc.stdout.read(16384):
+        while chunk := proc.stdout.read(CHUNK_SIZE):
             chunks.append(chunk)
             total += len(chunk)
         code = proc.wait()
@@ -129,6 +170,73 @@ def run(cmd, data=b""):
     if code == 124:
         output += b"\nDiagnostic timed out.\n"
     return code, output.decode(errors="replace")
+
+
+def scan_size(target):
+    path = os.environ["HOME"] + SERVER_DATA if target == "server-data" else target
+    skip = excluded_mounts() | {"/var/lib/matrix-vault"}
+    # Pin each component. A rename or symlink swap in the user's home
+    # between validation and du must not redirect a privileged scan.
+    flags = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_PATH
+    fd = os.open("/", flags)
+    here = Path("/")
+    try:
+        for part in Path(path).parts[1:]:
+            here /= part
+            if str(here) in skip:
+                raise ValueError("Choose a local directory without automatic mounts.")
+            child = os.open(part, flags, dir_fd=fd)
+            os.close(fd)
+            fd = child
+        exclude = ["--exclude=./" + str(Path(p).relative_to(here)) for p in sorted(skip)
+                   if Path(p).is_relative_to(here)]
+        code, output = run(["du", "-x", "-h", "--max-depth=1", *exclude, "--", "."],
+                           worker="du", cwd=f"/proc/self/fd/{fd}")
+    finally:
+        os.close(fd)
+    # Restore the requested path in each row, including the total for /.
+    output = re.sub(r"(?m)^(\S+\t)\.(/|$)",
+                    lambda m: m[1] + (path.rstrip("/") + "/" if m[2] else path), output)
+    # Expanding thousands of relative names can exceed the original limit.
+    raw = output.encode()
+    if len(raw) > OUTPUT_LIMIT:
+        output = "[Earlier output omitted]\n" + raw[-OUTPUT_LIMIT:].decode(errors="replace")
+    return code, output
+
+
+def storage_check(kind, words):
+    if not isinstance(words, list) or tuple(words) not in STORAGE[kind]:
+        raise ValueError(DENIED)
+    if kind == "du":
+        return scan_size(words[1])
+    # Avoid name lookups when listing deleted files still held open.
+    if kind == "lsof":
+        words = ["lsof", "-nP", "+L1"]
+    return run(words, worker=kind)
+
+
+def storage_request(words, home):
+    if words[:-1] in (["du"], ["du", "-xhd1"]):
+        path = words[-1]
+        if path == home + SERVER_DATA:
+            path = "server-data"
+        words = ["du", path]
+    for kind, allowed in STORAGE.items():
+        if tuple(words) in allowed:
+            return kind, words
+    return None
+
+
+def query_storage(kind, words):
+    # The group-only sockets are outside the directory mounted in the shell.
+    with socket.socket(socket.AF_UNIX) as connection:
+        connection.settimeout(70)
+        connection.connect(f"/run/matrix-system-helper-{kind}.sock")
+        connection.sendall(json.dumps(words).encode() + b"\n")
+        with connection.makefile("rb") as stream:
+            # JSON can escape one byte as six characters.
+            code, output = json.loads(stream.readline(8 * OUTPUT_LIMIT))
+    return code, output
 
 
 def remote(peer, command, data=b""):
@@ -185,10 +293,13 @@ def dispatch(config, request):
             return remote(peer, ANDROID[tuple(words)])
     # Reject unsupported requests before opening SSH. The destination runs
     # these checks again with its own tools and filesystem.
-    cmd = None if words == ["report"] else diagnostic(words)
+    storage = storage_request(words, "/home/" + peer["user"] if peer else os.environ["HOME"])
+    cmd = None if storage or words == ["report"] else diagnostic(words)
     if peer:
         return remote(peer, "/run/current-system/sw/bin/matrix-system-helper-local",
                       json.dumps(request).encode() + b"\n")
+    if storage:
+        return query_storage(*storage)
     if cmd is None:
         return report(config["name"])
     if cmd[0] in ("du", "gdu"):
@@ -196,17 +307,23 @@ def dispatch(config, request):
     return run(cmd)
 
 
-def serve(config, stream):
+def serve(config, stream, *, worker=None):
     try:
         line = stream.readline(4097)
         if len(line) > 4096 or not line.endswith(b"\n"):
             raise ValueError(DENIED)
-        return dispatch(config, json.loads(line))
+        request = json.loads(line)
+        if worker is not None:
+            return storage_check(worker, request)
+        return dispatch(config, request)
     except (OSError, ValueError, RecursionError) as exc:
         return 2, f"system-helper: {exc}\n"
 
 
 if __name__ == "__main__":
-    code, text = serve(json.loads(Path(sys.argv[1]).read_text()), sys.stdin.buffer)
+    if sys.argv[1] == "--storage":
+        code, text = serve(None, sys.stdin.buffer, worker=sys.argv[2])
+    else:
+        code, text = serve(json.loads(Path(sys.argv[1]).read_text()), sys.stdin.buffer)
     # Log lines and file names must not issue terminal control sequences.
     print(json.dumps([code, re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)]))
