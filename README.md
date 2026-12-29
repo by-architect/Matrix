@@ -186,15 +186,23 @@ Run these commands from any folder. Leave off the host name to work on the curre
 | `matrix build [host]` | Pull the latest `main` in `~/Matrix`, refresh the vault and switch to the new NixOS system. |
 | `matrix update [host]` | Pull `main`, run `nix flake update`, commit changes to `flake.lock` alone and push to the configured repository. Then refresh the vault and build. |
 | `matrix security-update [host]` | Check the running system for known security problems and apply a tested Nixpkgs update when one is available. |
-| `matrix clean [host]` | Delete old system and user generations, collect unused Nix files and clean up Docker. Local runs also **permanently empty your home Trash**. This can remove Nix rollback options. |
+| `matrix clean [host]` | Collect unreachable Nix files, deduplicate the store, apply system temporary-file rules and clean up Docker. |
+| `matrix clean [host] --deep` | Also remove unused tagged images, old Nix generations and archived logs. Local runs **permanently empty your home Trash**. |
+| `matrix clean [host] --openshell` | Review obsolete OpenShell environments and remove only the ones you select and confirm. |
+| `matrix clean [host] --dry-run` | Preview cleanup candidates without deleting anything. Also works with `--deep` or `--openshell`. |
+| `matrix clean [host] --report` | Show storage use for the system disk, Nix store, temporary directories, journals, Docker and local home Trash. |
 
-`matrix clean` empties the current user's `~/.local/share/Trash` (or `$XDG_DATA_HOME/Trash`) only inside the home folder on the system disk. It skips redirected Trash folders and leaves mounted drives alone. Running `matrix clean mjolnir` from another machine leaves both machines' Trash untouched.
+Routine cleanup keeps all Nix generations, tagged images, archived journals and Trash. Deduplicating the Nix store can cause heavy disk activity. The system's temporary-file rules decide what expires. If Docker is running, Matrix removes dangling images and eligible build cache older than seven days. Later builds may take longer. Docker errors appear in the log and the rest of cleanup continues.
 
-If Docker is running on the selected host, Matrix removes unused build cache and unused untagged images. On OpenShell hosts it also removes old Matrix images from previous builds. It keeps the versions selected by the installed system and saved project package lists, including images that have no container yet.
+Run `matrix clean --deep --dry-run` before a deep cleanup to review the effects. **Deep cleanup can remove rollback options and diagnostic history.** It removes eligible system and user generations older than 30 days. It removes archived journal files older than 14 days, then trims the archives to 1G. Active logs can keep total usage above that limit. Docker removes all images unused by running or stopped containers, including locally built Matrix images. You may need to download or rebuild them. Neither routine nor deep cleanup prunes containers, volumes or networks.
 
-Cleanup leaves running and stopped containers, their images, other tagged images, volumes and networks alone. Docker errors appear in the cleanup log and the rest of the cleanup continues.
+Only a **local** `matrix clean --deep` empties the current user's `~/.local/share/Trash` (or `$XDG_DATA_HOME/Trash`) inside the home folder on the system disk. It skips redirected Trash folders and leaves mounted drives alone. Running `matrix clean mjolnir --deep` from another machine leaves both machines' Trash untouched.
 
-**Cleanup waits for a safe time.** During a build, update, security update, NixOS activation or Docker image import, `matrix clean` reports the busy operation and exits with code 75 without deleting anything. Retry a manual cleanup when the operation ends. The automatic timer checks again on its own. Matrix holds the same host lock for Docker imports, old image removal and both prune commands.
+Use `matrix clean --openshell --dry-run` to list retired project environments and shells removed from the host settings. Only stopped or completed environments qualify. Run `matrix clean --openshell` in a terminal, enter the exact names separated by spaces, then type `delete` to confirm. Press Enter at the first prompt to cancel. Removing an environment permanently discards its private files. Shared volumes stay intact. This mode runs separately from routine and deep cleanup.
+
+Previews, reports and OpenShell review run in the foreground without replacing the cleanup log. Previews show current candidates and retention rules. Docker and Nix decide what can be freed when cleanup runs.
+
+**During a build, update, security update, NixOS activation or Docker image import**, routine and deep cleanup exit with code 75 without deleting anything. Retry a manual cleanup when the operation ends. The automatic timer checks again on its own. Matrix uses the same lock for Docker imports and both prune commands.
 
 Before a build, Matrix checks for 15 GiB free on the Nix store filesystem and 2 GiB on `/tmp`. Set `services.matrix.minBuildFreeGiB` to change the store minimum. If space is low, Matrix collects unreferenced Nix files once and checks again. This step keeps generations, Docker data and Trash. If the check still fails, free space on the named filesystem and rerun the command.
 
@@ -230,7 +238,7 @@ Logos restarts every day at **03:00 local time**, even when asleep. In [the phon
 
 #### Automatic cleanup
 
-On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it requests cleanup on that host. A full backup drive cannot trigger cleanup. Automatic cleanup keeps the home Trash and can remove old Nix versions you could otherwise roll back to.
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs routine `matrix clean` on that host. It keeps home Trash, Nix generations, tagged images, archived journals and OpenShell environments. A full backup drive cannot trigger cleanup.
 
 After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. A deferred or failed cleanup leaves the timer ready to retry the next minute. After a successful or failed build, it cleans only if the disk is still too full. Each boot starts with a fresh check.
 
@@ -629,6 +637,19 @@ A single entry can omit `Files:` to include all changes in this repository. For 
 
 After each success, `pm c` removes that entry and updates the remaining edit numbers. If a commit fails, fix the problem and run `pm c` again. The draft disappears after the last success.
 
+**During a merge**, resolve the text conflicts and list those files in the first entry of `Commit.md`. This example covers a conflict in `src/login.py`.
+
+```md
+[FIX] Resolve login changes
+
+Files:
+- src/login.py
+```
+
+Run `pm c --dry-run` to review the full merge, including changes Git merged automatically. Run `pm c` to finish the merge with the first message and commit the remaining entries separately. If you split a resolved file, assign every edit and put all changes needed for the merge in the first entry.
+
+Leftover conflict markers block the merge. Resolve and stage binary, deletion and other non-text conflicts yourself. List any files you staged yourself in the first entry. If Git has no record of its automatic result, list all staged files. Finish a cherry-pick or revert separately.
+
 Use `pm c "message"` for one manual commit across the checkout and its nested repositories. This leaves drafts in place. Use `pm sent <branch>` to commit the draft, sync with the branch and push, or `pm sent "message" <branch>` for a manual message.
 
 #### OpenShell projects on nebuchadnezzar and mjolnir
@@ -719,7 +740,7 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell t3 --pick` | Start or reopen a paired T3 environment and print its web address |
 | `pm shell stop` | Stop this sandbox and its T3 connection while keeping its files and history |
 
-OpenShell allows 19 characters, so the launcher shortens long project names and adds a number if a name is taken. After a settings change, the replacement sandbox uses the same project data and T3 port. Leave the previous sandbox stopped because both use the same data. Network rules approved separately belong to the old sandbox.
+OpenShell allows 19 characters, so the launcher shortens long project names and adds a number if a name is taken or retired. After a settings change, the replacement sandbox uses the same project data and T3 port. Leave the previous sandbox stopped because both use the same data. Network rules approved separately belong to the old sandbox. Use `matrix clean --openshell` to review retired sandboxes before deleting them.
 
 **By default each agent can read and change the entire selected project**, including sibling branches, assets, builds, scripts and secrets. Changes are live. Removing the project share leaves a private project directory inside the sandbox. The private data volume still holds the project's Claude, Codex and T3 history. The launcher copies the machine's global Claude instructions, Codex's own `AGENTS.md` when present and the three project script reference files from Common.
 
@@ -802,16 +823,56 @@ pm shell
 
 The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. Use `pmc build debug` to build or `pmc run debug` to build, install and start the app. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
 
-**Build and publish in one command** from the project branch. On the host you can add the usual `--memory <size>` option.
+**Android builds and releases**
+
+Run these commands in the app's branch folder. Missing information stops the command and names the settings to supply. Add `--ask` to answer questions in a terminal. Use `pmc build test` or `pmc build release` when you only need a local file.
 
 ```sh
-pmc apk build-publish test
-pmc build-publish release
+pmc run
+pmc test
+pmc publish --status
+pmc publish github myrepo
+pmc publish fdroid --version 2.3.0
+pmc publish playstore
+pmc publish all
+pmc republish github fdroid myrepo --version 2.3.0
 ```
 
-`test` uses the next available Android test number. It sends APKs to the matching test repository and runs the project's `publish-<kind>-test*` scripts. It skips GitHub. `release` uses the current version and runs the project's publishers except test and debug scripts. For built-in kinds with a GitHub remote it publishes to GitHub first, then to your own F-Droid repository if the app is configured there. Push the commit before a GitHub release. Use `pmc publish fdroid` separately for the interactive F-Droid wizard.
+`pmc run` builds and starts the debug app. `pmc test` checks the version branch, the test repository, saved builds and earlier test numbers, then signs one ARM64 APK and uploads it to the test repository. The roadmap publisher labels links `test-4`, for example, and removes links for withdrawn builds. Set `PMC_ANSWER_COMING=2.3.0` if the upcoming version is unclear.
 
-The command runs without questions. Supply any missing choices with build options or `PMC_ANSWER_*` settings. Project build scripts must save their files through `output_dir` or `PMC_OUTPUT`. Publishers receive only this run's files in `PMC_ANSWER_FILES`, one path per line, with `PMC_ANSWER_UPLOAD=y`. A failed build, missing answer, empty output, missing destination or failed upload stops the command.
+For a release, use a branch like `v2.3.0` or `release/2.3.0`, or pass `--version 2.3.0`. Before building, pmc requires `<project>/builds/release-2.3.0.json`. Ask the coding assistant to prepare for publishing or copy `~/Projects/Common/templates/release-X.Y.Z.json` and fill in the actual changes. Keep each language to 1–500 characters and include notes for each selected store.
+
+```json
+{
+  "version": "2.3.0",
+  "fdroid": {"en-US": "You can now export bookmarks from Settings."},
+  "playstore": {"en-US": "Save a copy of your bookmarks from Settings."}
+}
+```
+
+pmc checks the selected stores, the project's version and saved build history to choose the Android version code. It also checks the shared repository index when available, even for a GitHub-only release. Older APKs built separately for each processor can have higher codes than the GitHub download. A second store can use the same code for the same version. A correction needs a higher code.
+
+Add `applicationId` or a numeric `versionCode` when pmc cannot infer them. Keep the Android signing settings in `secrets/key.properties` or supply `--key`. Public certificates identify the previous signer. The private key must be available locally.
+
+For Flutter projects, pmc prefers `<project>/tools/flutter/bin/flutter` when available. A release stops if the installed version differs from a numbered version in `.fvmrc`.
+
+| Destination | What pmc sends |
+|---|---|
+| `github` | The signed ARM64 APK and any checksum files on a new `vX.Y.Z` release. Push the source commit first. GitHub notes come from commit titles. |
+| `myrepo` | The new APK and `fdroid` notes go straight to the configured repository. Each app needs its `apps/<app>.conf` and `.yml`. |
+| `fdroid` | A GitLab merge request on `fdroid/fdroiddata` with the pinned source and `fdroid` notes. Sign in with `glab`. pmc finds or creates a GitLab fork. Set `PMC_FDROID_FORK_ID` to select one by project number. For a new listing, provide `fdroid/<applicationId>.yml` or `builds/fdroid-<applicationId>.yml` with the build recipe. The manual wizard is available with `pmc fdroid --ask`. |
+| `playstore` | A signed Android App Bundle and the `playstore` notes, submitted for review on `production` by default. Set `PMC_PLAY_TRACK` to choose another track. Give a Google Play service account permission to release updates and save its key in `secrets/playstore.json`. |
+| `all` | All four destinations share one build. Only a selection that includes Play builds a bundle. |
+
+When F-Droid compares its build with the signed GitHub APK, run `pmc publish github fdroid` together or publish the matching APK on GitHub first. For corrections to that APK, use `pmc republish github fdroid` so both stores use the same higher version code.
+
+`pmc publish --status` reads remote releases, app and test indexes, F-Droid merge requests and pipelines, and Play review states. It checks the GitHub APK for the version code and signing certificate. It reuses a local file with a matching GitHub checksum or downloads the APK to a temporary folder. Google Play can sign the APKs it distributes with a different key from the one used to upload a bundle.
+
+Supply a destination to check just that store. Set `PMC_FDROID_REPO_URL` and `PMC_FDROID_TEST_REPO_URL` to override the public repository base URLs. A failed upload stops the command. Check status before retrying because an earlier destination may already have accepted the release.
+
+`pmc republish` keeps the same version name and notes, uses a higher Android version code and skips Play. GitHub verifies the replacement files before retiring the old ones and moves the version tag to the corrected pushed commit. The release and its notes stay in place. Myrepo replaces that version's build. F-Droid updates the matching open merge request. Use a new release for Google Play.
+
+The compatibility command `pmc [<kind>] build-publish <test|release>` also runs project publishing scripts. Scripts save outputs through `output_dir` or `PMC_OUTPUT` and receive only the current build's paths in `PMC_ANSWER_FILES`.
 
 The host mounts a private socket directory read-only for this project. Its service checks the user and container of the connecting process and its parent, then asks systemd to move the parent into `pmc.slice`. It accepts no command line or process number. Build tools, their output and their children stay inside OpenShell. The host keeps its systemd and Docker sockets private.
 

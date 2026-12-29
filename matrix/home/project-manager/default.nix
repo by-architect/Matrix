@@ -14,12 +14,11 @@
 #      Android app, or what CMake, cargo, npm, … make (`pmc <kind> build`).
 #      Files go to its builds/, keys come from its secrets/, and a script of
 #      its own (scripts/build-apk-release, run-apk-debug, …) does a step in
-#      place of pmc, asking with pmc's questions. `pmc apk build-publish test`
-#      sends only the new build to testers without asking. `pmc publish` sends a
-#      release where you pick: GitHub, your own F-Droid repository, a test
-#      repository, F-Droid, the project's publish- scripts; `pmc publish
-#      fdroid` is the F-Droid wizard (fdroid-submit.sh) on its own. `pmc
-#      build -m` builds the branch on another of your machines
+#      place of pmc. By default missing values stop the command. --ask
+#      enables questions. pmc test sends the next signed test to testers.
+#      pmc publish and republish use a versioned file in builds/ and only
+#      the selected stores. `pmc publish --status` reads their progress.
+#      `pmc build -m` builds the branch on another of your machines
 #      (the Matrix's machines, not a phone): its main branch folder there, switched
 #      to the branch, into its builds/.
 #      Each host build, and the Java, Gradle and other build tools it runs, is
@@ -94,7 +93,7 @@ let
       {
         section = "Commit";
         items = [
-          { action = "c"; desc = "Commit each entry in Commit.md in order. See pm c -h for the format"; }
+          { action = "c"; desc = "Commit the entries in Commit.md. The first entry can finish a resolved merge. See pm c -h"; }
           { action = "c --hunks <file>..."; desc = "Show numbered changes to split a file between commits"; }
           { action = "c --dry-run"; desc = "Check the draft and show which changes each commit will include"; }
           { action = "c \"<message>\""; desc = "Commit all changes with your message, leaving drafts alone"; }
@@ -179,6 +178,14 @@ let
               { action = "- src/login.py"; desc = "Include a whole file by its path from the repository root"; }
               { action = "- src/shared.py @1,3"; desc = "Include changes 1 and 3 only. Another entry can take @2"; }
               { action = "#43 [FEATURE] Add logout"; desc = "Start the next entry and give it its own Files: list"; }
+            ];
+          }
+          {
+            section = "During a merge";
+            items = [
+              { action = "First entry"; desc = "List all resolved text conflicts here. Git's automatic merge changes are included. Later entries stay separate"; }
+              { action = "pm c --dry-run"; desc = "Review the full merge and check for conflict markers without staging or committing"; }
+              { action = "pm c"; desc = "Finish the merge with the first message, then commit the remaining entries. Resolve and stage binary or deletion conflicts manually"; }
             ];
           }
           {
@@ -306,7 +313,18 @@ let
   # too, so a machine with no SDK yet can still check a release's key. The
   # other build tools (zipalign, aapt2) and flutter come from the SDK,
   # found the way Android Studio puts it (ANDROID_HOME).
-  pmcFallbacks = with pkgs; [ android-tools apksigner openjdk python3 ];
+  pmcFallbacks = with pkgs; [ android-tools apksigner bundletool openjdk python3 ];
+
+  storePython = pkgs.python3.withPackages (p: [ p.google-auth p.requests p.pyyaml ]);
+  storePublishers = pkgs.runCommand "pmc-stores" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+    makeWrapper ${storePython}/bin/python3 $out/bin/pmc-github \
+      --add-flags "-I ${./pmc_github.py}"
+    makeWrapper ${storePython}/bin/python3 $out/bin/pmc-play \
+      --add-flags "-I ${./pmc_play.py}"
+    makeWrapper ${storePython}/bin/python3 $out/bin/pmc-fdroid \
+      --add-flags "-I ${./pmc_fdroid.py}" \
+      --suffix PATH : ${pkgs.fdroidserver}/bin
+  '';
 
   # Where `pmc build -m` can send a build: every machine of the Matrix but
   # this one and the phones (matrix.machine.system = "android") that this one may reach and
@@ -333,14 +351,16 @@ let
       {
         section = "Actions";
         items = [
-          { action = "build [debug|release|test]"; desc = "Into builds/: an app's APKs, a release's AAB too, signed; a test, the app under a .test id — pmc build -h"; }
-          { action = "build-publish <test|release>"; desc = "Build once and publish only this run's files without questions — pmc build-publish -h"; }
-          { action = "debug, release, test"; desc = "The same as pmc build debug, build release, build test"; }
-          { action = "run [debug] [<device>]"; desc = "Built, installed on a phone or emulator and started, with its logs; other kinds started here — pmc run -h"; }
-          { action = "sign [<apk|aab>...] [<key>]"; desc = "Sign APKs or AABs you already have, replacing any old signature — pmc sign -h"; }
-          { action = "publish [<where>] [<file>...]"; desc = "A release, where you pick: GitHub, your F-Droid repository, a test repository, F-Droid, the project's scripts — pmc publish -h"; }
-          { action = "publish fdroid"; desc = "The F-Droid wizard: send the app, or a new version of it, to F-Droid — pmc publish fdroid -h"; }
-          { action = "scripts [<name>]"; desc = "The project's own scripts, each with what it does: pick one to run"; }
+          { action = "run [debug] [<device>]"; desc = "Build and start the debug version. Android uses the selected phone or emulator"; }
+          { action = "test"; desc = "Choose the next test number, sign one ARM64 APK and upload to the test repository"; }
+          { action = "publish <destination>..."; desc = "Build and send a release to github, fdroid, myrepo, playstore or all"; }
+          { action = "publish --status"; desc = "Show remote releases, test builds, F-Droid requests and pipelines, and Play review states"; }
+          { action = "republish <destination>..."; desc = "Correct an existing release with a higher Android code and the same notes. Skip Play"; }
+          { action = "build <debug|release|test>"; desc = "Build locally into builds/ without publishing. The debug and release shortcuts also work"; }
+          { action = "build-publish <test|release>"; desc = "Compatibility command including the project's additional publish scripts"; }
+          { action = "sign [<apk|aab>...] [<key>]"; desc = "Sign existing APKs or bundles with the project's key"; }
+          { action = "scripts [<name>]"; desc = "List project scripts or run the one named"; }
+          { action = "fdroid --ask"; desc = "Open the manual F-Droid metadata wizard"; }
           { action = "limited <command>..."; desc = "Run another command through pmc, including local checks such as pmc limited ./gradlew test — pmc limited -h"; }
           { action = "forget"; desc = "Forget what pmc keeps for this project: the app, flavor, version, kind"; }
           { action = "version"; desc = "Which pmc this is"; }
@@ -349,7 +369,7 @@ let
       {
         section = "Kinds";
         items = [
-          { action = "(none named)"; desc = "Found by the project's files: an Android app first; asked once and kept when it could be several"; }
+          { action = "(none named)"; desc = "Prefer an Android app. If ambiguous, supply a kind or use --ask to remember one"; }
           { action = "apk"; desc = "An Android app: Flutter, Gradle (React Native and Capacitor's android/), Mozilla trees built with mach"; }
           { action = "cmake, meson, make"; desc = "Built into build/<variant> (make: its release, debug or run target when it has one)"; }
           { action = "cargo, go, zig"; desc = "cargo build/run, go build/run, zig build/run; rust and golang name them too"; }
@@ -364,18 +384,20 @@ let
         items = [
           { action = "<action>-<kind>-<variant>"; desc = "In <project>/scripts (or the repository's scripts/): build-apk-release, run-apk-debug, build-ios-debug, publish-web-release"; }
           { action = "build-, run- scripts"; desc = "Run in place of pmc's own build or run of that kind and variant"; }
-          { action = "publish- scripts"; desc = "One more place to publish to; the publish-apk-release and -test naming PMC_FDROID_REPO and PMC_FDROID_TEST_REPO publish those"; }
+          { action = "publish- scripts"; desc = "publish-apk-release and publish-apk-test handle the configured repositories"; }
           { action = "test-<kind>-<what>"; desc = "The project's checks (test-apk-unit, test-xpi-e2e): pmc scripts runs them"; }
-          { action = "no options"; desc = "A script asks what it needs with pmc's questions (it loads pmc), and takes PMC_ANSWER_* answers from pmc or you"; }
+          { action = "no options"; desc = "Scripts use PMC_ANSWER_* settings. Add --ask to answer missing questions"; }
           { action = "how to write one"; desc = "${cfg.projectsRoot}/Common/docs/project-scripts.md, and the template in Common/templates"; }
         ];
       }
       {
         section = "Options";
         items = [
+          { action = "--ask"; desc = "Allow interactive questions. Without this, pmc stops and reports missing information"; }
+          { action = "--version X.Y.Z"; desc = "Override the Git branch version for publish or republish"; }
           { action = "-o, --output <folder>"; desc = "Where built and signed files go (default: the project's builds/)"; }
           { action = "-k, --key <key>"; desc = "The signing key: a keystore, a key.properties, or a file name in secrets/"; }
-          { action = "-m, --machine [<name>]"; desc = "Build on another of your machines (not a phone), picked from a list unless named; into its builds/"; }
+          { action = "-m, --machine [<name>]"; desc = "Build into another machine's builds/ folder. Name it or use --ask to choose"; }
           { action = "--module <app>"; desc = "Which app of a build that has several (:fenix, app); kept for next time"; }
           { action = "--flavor <name>"; desc = "Which product flavor to build (fdroid, play), or all; kept for next time"; }
           { action = "--memory <size|none>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
@@ -387,10 +409,10 @@ let
         section = "Project folders";
         items = [
           { action = "branches*/<branch>/…"; desc = "Run inside a branch folder (of any branches* group): that branch's project"; }
-          { action = "elsewhere in a project"; desc = "Its branch folder is asked for (picked by itself when there is one)"; }
+          { action = "elsewhere in a project"; desc = "Choose the branch with PMC_ANSWER_BRANCH or --ask when several exist"; }
           { action = "outside the projects"; desc = "The project in or above this folder, in its git repository; files go to ./builds"; }
           { action = "memory"; desc = "Builds, and the Gradle and Kotlin daemons, share ${cfg.pmc.buildMemory} of RAM; past it they run on swap, so your apps keep theirs"; }
-          { action = "what is missing"; desc = "Is asked for: debug or release, the app, the files, a new version; the app and flavor only once"; }
+          { action = "what is missing"; desc = "Supply the reported input or rerun with --ask"; }
         ];
       }
     ];
@@ -402,7 +424,7 @@ let
       { name = "kept"; path = "~/.config/pmc/projects.json"; desc = "Per project: the app, flavor and kind picked, and a version given to Gradle (pmc forget)"; }
       { name = "sent builds"; path = "~/.cache/pmc/sent"; desc = "On a machine a build is sent to (pmc build -m): what the last one of each branch reported, and the version files it wrote"; }
       { name = "own repo"; path = cfg.pmc.fdroidRepo; desc = "Your F-Droid repository: apps/<app>.conf and .yml, published by the project script publish-apk-release that names PMC_FDROID_REPO ($PMC_FDROID_REPO names another)"; }
-      { name = "test repo"; path = cfg.pmc.fdroidTestRepo; desc = "A test repository for testers, published by the project script publish-apk-test that names PMC_FDROID_TEST_REPO, for the app its APP_ID= names ($PMC_FDROID_TEST_REPO names another)"; }
+      { name = "test repo"; path = cfg.pmc.fdroidTestRepo; desc = "The test repository used by publish-apk-test. Set PMC_FDROID_TEST_REPO to choose another"; }
       { name = "f-droid"; path = "~/.config/storepublisher"; desc = "The F-Droid wizard's answers (your fdroiddata clone, fork and GitLab user), and one task per app"; }
     ];
 
@@ -439,15 +461,15 @@ let
       {
         name = "build";
         description = "Build the project into its builds/ folder.";
-        usage = "pmc [<kind>] build [debug|release|test] [-m [<machine>]] [--key <key>] [--output <folder>] [--module <app>] [--flavor <name>] [--memory <size>]";
+        usage = "pmc [<kind>] build [debug|release|test] [--ask] [-m [<machine>]] [--key <key>] [--output <folder>] [--module <app>] [--flavor <name>] [--memory <size>]";
         help = [
           {
             section = "Commands";
             items = [
               { action = "debug"; desc = "Debug APKs: <app>-<branch>-debug[-<abi>].apk (outside a branch folder <app>-v<version>-debug…)"; }
-              { action = "release"; desc = "APKs and an AAB, signed with your release key: <app>-v<version>[-<abi>].apk and .aab"; }
+              { action = "release"; desc = "One signed ARM64 APK. Only publishing to Play builds an app bundle"; }
               { action = "test"; desc = "A test app for testers: the release build under <id>.test, beside the app, signed with your release key"; }
-              { action = "(nothing)"; desc = "Asks which: pmc's own, and the variants of the project's build-<kind>-<variant> scripts"; }
+              { action = "(nothing)"; desc = "Supply a variant or use --ask when several are available"; }
             ];
           }
           {
@@ -463,9 +485,10 @@ let
             items = [
               { action = "-k, --key <key>"; desc = "The release key; without it, one from secrets/ (pmc sign -h says how)"; }
               { action = "-o, --output <folder>"; desc = "Somewhere other than the project's builds/"; }
-              { action = "-m, --machine [<name>]"; desc = "Build on another of your machines, picked from a list unless named (below)"; }
-              { action = "--module <app>"; desc = "The app, when the build has several; otherwise asked once and kept"; }
-              { action = "--flavor <name>"; desc = "The product flavor, or all; otherwise asked once and kept"; }
+              { action = "-m, --machine [<name>]"; desc = "Name a machine or use --ask to choose one"; }
+              { action = "--module <app>"; desc = "Select the app to build. pmc remembers your choice"; }
+              { action = "--flavor <name>"; desc = "Select a product flavor or all. pmc remembers your choice"; }
+              { action = "--ask"; desc = "Ask for missing choices. Otherwise pmc stops and says what to supply"; }
               { action = "--memory <size|none>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
             ];
           }
@@ -473,21 +496,20 @@ let
             section = "On another machine";
             items = [
               { action = "which"; desc = "Picked from the Matrix's machines but this one: not a phone (\"system\": \"android\"), not one on the open internet"; }
-              { action = "by git"; desc = "The branch goes by origin: commits not pushed are offered to push; what is not committed is not built"; }
-              { action = "where"; desc = "The project's branches/main there, switched to the branch and brought up to origin's (changes there: stash or stop)"; }
+              { action = "by git"; desc = "Push the branch to origin first. Only committed changes are built"; }
+              { action = "where"; desc = "The project's branches/main on that machine switches to the branch and updates from origin"; }
               { action = "no project there"; desc = "pm clone makes it; a project folder Syncthing made gets branches/main cloned into it"; }
-              { action = "built"; desc = "By pmc there, as if you ran it there: its questions here, its secrets/, scripts/, builds/"; }
-              { action = "in tmux"; desc = "A session there (pmc-<project>-<date>): Ctrl+C stops the build; closing this or detaching leaves it going, and pmc waits for it here"; }
-              { action = "after"; desc = "Done: the session closes. Failed: it stays, showing why, and Enter brings you back. One build of a project there at a time"; }
+              { action = "built"; desc = "Uses that machine's pmc, secrets/, scripts/ and builds/. Only one remote build per project can run at once"; }
+              { action = "with --ask"; desc = "In a terminal the build runs in tmux. Detach to leave it going or press Ctrl+C to stop it"; }
               { action = "back here"; desc = "The version it wrote (put back to git's there) and what it kept; the files come by Syncthing's builds/"; }
-              { action = "secrets/, scripts/"; desc = "The project's there, which Syncthing brings; when it has not, copying them from here is offered"; }
+              { action = "secrets/, scripts/"; desc = "Sync them first or use --ask to review copying missing folders"; }
               { action = "needs"; desc = "SSH to it, pmc there as new as this one, and origin reachable from it; with no terminal here, no tmux"; }
             ];
           }
           {
             section = "Version";
             items = [
-              { action = "asked"; desc = "A release asks whether to raise the version: a new name and code, suggested from the old ones"; }
+              { action = "local release"; desc = "Use the current version by default. Add --ask to change it"; }
               { action = "written"; desc = "Where the project keeps it: pubspec.yaml, the app's build.gradle(.kts), gradle.properties, the version catalog"; }
               { action = "-PversionName"; desc = "A build that reads its version from Gradle properties (Fenix) gets it on the command line"; }
               { action = "version code"; desc = "Follows the project's own scheme (2.1.0 -> …210100), or the old code + 1"; }
@@ -500,7 +522,7 @@ let
               { action = "own switch"; desc = "A build that reads one (Dejavu's -PdejavuTest: id, name, icon) is picked once and kept"; }
               { action = "pmc's way"; desc = "Else .test after the app's id, even where its build sets the id in code; name and icon stay the app's"; }
               { action = "a test only"; desc = "A build that kept the app's own id is not saved: it would replace the app on testers' phones"; }
-              { action = "one APK"; desc = "Only the arm64 APK is kept (else the one for every ABI); Flutter compiles for arm64 only"; }
+              { action = "one APK"; desc = "Only ARM64 native libraries are built. Apps without native libraries work too"; }
             ];
           }
           {
@@ -510,10 +532,10 @@ let
               { action = "memory"; desc = "Never asked: builds share pmc.slice, ${cfg.pmc.buildMemory} of RAM (buildMemory); past it they slow down on swap, never stopped"; }
               { action = "names"; desc = "<app>-v<versionName>, as GitHub releases and F-Droid expect; the git tag is v<versionName>"; }
               { action = "key first"; desc = "For a release the key is chosen before building, so a wrong password fails fast"; }
-              { action = "outputs"; desc = "Read from Gradle's output-metadata.json: every flavor and ABI the build makes"; }
-              { action = "Mozilla trees"; desc = "Built with ./mach gradle; ./mach build first when Gecko is not built yet (asks). Only Gecko's ABI is kept"; }
+              { action = "outputs"; desc = "Gradle output metadata selects the ARM64 APK for the chosen flavor"; }
+              { action = "Mozilla trees"; desc = "Build Gecko first when needed, then run Gradle through mach"; }
               { action = "Android SDK"; desc = "ANDROID_HOME and ANDROID_SDK_ROOT are made to agree with the SDK the build names, as Gradle demands"; }
-              { action = "React Native"; desc = "Capacitor and React Native: the JavaScript packages installed and the web app synced first (asks)"; }
+              { action = "React Native"; desc = "Install required packages and sync the Capacitor web app first"; }
             ];
           }
         ];
@@ -535,9 +557,9 @@ let
             section = "Before running";
             items = [
               { action = "build"; desc = "Use local build options. Only the host accepts --memory. Set the key and any required PMC_ANSWER_* values in advance"; }
-              { action = "version"; desc = "Use the next free Android test number or the current release version. PMC_ANSWER_VERSION and PMC_ANSWER_CODE can supply the version"; }
+              { action = "version"; desc = "Android releases use a version branch and builds/release-X.Y.Z.json. Use pmc publish to select destinations"; }
               { action = "files"; desc = "Build scripts save files using output_dir or PMC_OUTPUT. Publishers get those paths in PMC_ANSWER_FILES and PMC_ANSWER_UPLOAD=y"; }
-              { action = "GitHub"; desc = "Push the commit first. A new release uses v<version> and the changelog or commit titles. Existing files keep their contents"; }
+              { action = "GitHub"; desc = "Push the commit first. Android releases use v<version> and commit titles. Correct a release with pmc republish"; }
               { action = "errors"; desc = "Missing answers, no new files, no matching destination or a failed upload stop the command"; }
             ];
           }
@@ -546,25 +568,25 @@ let
       {
         name = "run";
         description = "Build the project, start it, and show what it says.";
-        usage = "pmc [<kind>] run [debug|release|test] [<device>] [-- <argument>...]";
+        usage = "pmc [<kind>] run [debug] [<device>] [--ask] [-- <argument>...]";
         help = [
           {
             section = "Arguments";
             items = [
-              { action = "debug|release|test"; desc = "Which build: debug when not given; an app's release or test only through a scripts/run-apk-<variant>"; }
-              { action = "<device>"; desc = "An id from `adb devices`; without one, the only device connected, or a choice"; }
+              { action = "debug"; desc = "Run always uses the debug variant"; }
+              { action = "<device>"; desc = "Use the only connected device. With several, give a serial from adb devices or use --ask"; }
               { action = "-- <argument>..."; desc = "Given to the program started (other kinds)"; }
             ];
           }
           {
             section = "Notes";
             items = [
-              { action = "a project's script"; desc = "run-<kind>-<variant> in its scripts/ runs it instead of pmc; the device given goes to it"; }
-              { action = "no device"; desc = "Waits for a phone to be plugged in, or connects one over Wi-Fi (pairing it first)"; }
+              { action = "a project's script"; desc = "Use scripts/run-<kind>-debug when present and pass it the selected device"; }
+              { action = "no device"; desc = "Connect a device first or use --ask to wait for one or set up Wi-Fi"; }
               { action = "Flutter"; desc = "flutter run --debug on that device: press q to quit"; }
-              { action = "native"; desc = "Built with Gradle, the APK for the device's ABI installed with adb, then its logcat until Ctrl+C"; }
-              { action = "install refused"; desc = "Another key: offers to uninstall the old app first. A newer version: offers to install over it"; }
-              { action = "other kinds"; desc = "cargo run, go run ., npm run dev, …, or the program the build made (asked once when there are several)"; }
+              { action = "native"; desc = "Build the ARM64 debug APK with Gradle, install with adb and show logs until Ctrl+C"; }
+              { action = "install refused"; desc = "Stops if replacing the app needs a decision. Use --ask to review it"; }
+              { action = "other kinds"; desc = "Run cargo run, go run ., npm run dev or the built program. Add --ask to choose among several programs"; }
             ];
           }
         ];
@@ -572,13 +594,13 @@ let
       {
         name = "sign";
         description = "Sign APKs or AABs you already have, replacing any old signature.";
-        usage = "pmc sign [<apk|aab>...] [<key>]";
+        usage = "pmc sign [<apk|aab>...] [<key>] [--ask]";
         help = [
           {
             section = "Arguments";
             items = [
               { action = "<apk|aab>..."; desc = "The files; each signed copy is <name>-signed.apk (or .aab), in builds/"; }
-              { action = "(no file)"; desc = "Picked from builds/: numbers from its list or paths, the newest file suggested"; }
+              { action = "(no file)"; desc = "Set PMC_ANSWER_FILES to one path per line or use --ask to choose from builds/"; }
               { action = "<key>"; desc = "Same as --key; without one, the key is found as below"; }
             ];
           }
@@ -586,15 +608,15 @@ let
             section = "How the key is found";
             items = [
               { action = "1. --key or <key>"; desc = "A keystore (.key .jks .keystore .p12), a key.properties, or a file name in secrets/"; }
-              { action = "2. secrets/"; desc = "key.properties, then <app>.key, then any keystore there (asks if several)"; }
-              { action = "3. nothing found"; desc = "With nothing published yet, offers to make a new key in secrets/"; }
-              { action = "GitHub"; desc = "The key of your newest GitHub release is read first: a different key is a warning"; }
+              { action = "2. secrets/"; desc = "Check key.properties, then <app>.key, then other keystores. Use --key or --ask to choose among several"; }
+              { action = "3. nothing found"; desc = "Supply the signing key. For a new app, --ask can create one in secrets/"; }
+              { action = "GitHub"; desc = "Compare the signing certificate with the latest GitHub APK when available. A mismatch stops signing unless reviewed with --ask"; }
             ];
           }
           {
             section = "Environment";
             items = [
-              { action = "ANDROID_KEYSTORE_PASSWORD"; desc = "For a keystore without key.properties; otherwise it is asked"; }
+              { action = "ANDROID_KEYSTORE_PASSWORD"; desc = "Set the keystore password when using a bare keystore or enter it with --ask"; }
               { action = "ANDROID_KEY_ALIAS"; desc = "Which key in that keystore"; }
               { action = "ANDROID_KEY_PASSWORD"; desc = "That key's password (default: the keystore's)"; }
             ];
@@ -602,131 +624,85 @@ let
         ];
       }
       {
+        name = "test";
+        description = "Build and upload the next signed Android test.";
+        usage = "pmc test [--key <key>] [--module <app>] [--flavor <name>] [--ask]";
+        help = [{
+          section = "Test repository";
+          items = [
+            { action = "version"; desc = "Prefer the current version branch. Check the public index, local repository, builds and remembered test number"; }
+            { action = "fallback"; desc = "Set PMC_ANSWER_COMING=X.Y.Z if pmc cannot infer the upcoming version"; }
+            { action = "upload"; desc = "One signed ARM64 APK with its own test app ID. No production release or Play bundle"; }
+            { action = "local only"; desc = "pmc build test saves the test APK without uploading"; }
+          ];
+        }];
+      }
+      {
         name = "publish";
-        description = "Publish a release where you pick: GitHub, your F-Droid repository, a test repository, F-Droid, the project's scripts.";
-        usage = "pmc [<kind>] publish [github|repo|testrepo] [<file>...]";
+        description = "Build a signed Android release and send it only to the selected destinations.";
+        usage = "pmc publish <github|fdroid|myrepo|playstore|all>... [--version X.Y.Z] [--ask]  |  pmc publish [destination] --status";
         help = [
           {
-            section = "Where";
+            section = "Before building";
             items = [
-              { action = "(nothing)"; desc = "Picked from the places there are here, the likely ones suggested: numbers (1 3, 1-3), Enter takes them"; }
-              { action = "github"; desc = "Only a GitHub release"; }
-              { action = "repo"; desc = "Only your F-Droid repository (the release must be on GitHub already)"; }
-              { action = "testrepo"; desc = "Only the test repository (a test build)"; }
-              { action = "fdroid"; desc = "The F-Droid wizard on its own — pmc publish fdroid -h"; }
+              { action = "version"; desc = "Use a branch like v2.3.0, release/2.3.0 or 2.3.0, or override with --version 2.3.0"; }
+              { action = "builds/release-2.3.0.json"; desc = "Required for every release, even with --output. Missing or invalid notes stop the build"; }
+              { action = "example"; desc = ''{"version":"2.3.0","fdroid":{"en-US":"Export bookmarks."},"playstore":{"en-US":"Save your bookmarks."}}''; }
+              { action = "notes"; desc = "Supply 1–500 characters per language for the selected stores. F-Droid and myrepo share fdroid"; }
+              { action = "version code"; desc = "Check the selected stores, local build history and the shared repository index for earlier Android version codes"; }
+              { action = "optional fields"; desc = "Add applicationId or a numeric versionCode when automatic detection needs help"; }
+              { action = "key"; desc = "Use secrets/key.properties or --key. Check the previous signing certificate before uploading"; }
+              { action = "--ask"; desc = "Allow questions for missing choices. Missing files still stop the build"; }
             ];
           }
           {
-            section = "Steps";
+            section = "Destinations";
             items = [
-              { action = "0. what"; desc = "No files given: raise the version and build a release (pmc build -h), or pick files from builds/"; }
-              { action = "1. signatures"; desc = "Every file must carry the release key; offers to sign one that does not"; }
-              { action = "2. where"; desc = "Picked from GitHub, your F-Droid repository, the test repository, F-Droid and the project's publish-apk- scripts"; }
-              { action = "3. GitHub"; desc = "Tag and title, notes, F-Droid's changelog when missing, the tag made and pushed, the upload (asks)"; }
-              { action = "4. your repository"; desc = "Your own F-Droid repository: the version published with its script, or the app added first"; }
-              { action = "5. test repository"; desc = "A test build for testers, its notes as what's new (notes/<version>.txt)"; }
-              { action = "6. F-Droid"; desc = "Where the app stands on F-Droid and your open merge request, then the version sent with the F-Droid wizard"; }
-              { action = "7. scripts"; desc = "Each publish- script picked, given the version, the tag and the files (PMC_ANSWER_VERSION, _TAG, _FILES)"; }
-            ];
-          }
-          {
-            section = "Where to";
-            items = [
-              { action = "a release"; desc = "GitHub, and your F-Droid repository and F-Droid where the app is: suggested"; }
-              { action = "a test build"; desc = "Its id or version says so (.test, -test.1): the test repository suggested, or GitHub as a pre-release"; }
-              { action = "test repository"; desc = "Offered when one of your projects has one whose script publishes this app"; }
-              { action = "other kinds"; desc = "A GitHub release of files from builds/ (built first, if you say so), and the project's publish-<kind>- scripts"; }
-              { action = "a project's own kind"; desc = "Its publish-<kind>-<variant> script (pmc xpi publish), asked which when it has several"; }
-            ];
-          }
-          {
-            section = "Release notes";
-            items = [
-              { action = "commit titles"; desc = "Each commit's first line since the release before (the highest version tag), oldest first, as \"- title\""; }
-              { action = "left out"; desc = "#ids in front (#0, #12 #13), throwaway titles (wip, update), and history a merge brought in (Firefox)"; }
-              { action = "changelog"; desc = "Plain text, without markdown headings; F-Droid shows 500 characters, so a longer one can be shortened in nvim"; }
-              { action = "split builds"; desc = "The changelog is written for every versionCode F-Droid may publish: the APKs' own and its recipe's (10 * code + 1, …)"; }
-            ];
-          }
-          {
-            section = "Your F-Droid repository";
-            items = [
-              { action = "which"; desc = "${cfg.pmc.fdroidRepo} (pmc.fdroidRepo), published by the scripts/publish-apk-release of a project that names PMC_FDROID_REPO"; }
-              { action = "an app in it"; desc = "Its apps/<app>.conf: the script runs with the app and version; ASSETS is changed to this release's file names first (asks)"; }
-              { action = "a new app"; desc = "apps/<app>.conf and .yml are written: from F-Droid's recipe when it has one, the F-Droid wizard's answers, the release"; }
-              { action = "store listing"; desc = "A new app needs fastlane/metadata/android/en-US at the release tag: the repository shows it"; }
-            ];
-          }
-          {
-            section = "Picking files";
-            items = [
-              { action = "the list"; desc = "builds/ newest first; the newest release's files are suggested (•), Enter takes them"; }
-              { action = "1 3, 1-3"; desc = "Files by their numbers"; }
-              { action = "paths"; desc = "Any other files, separated by spaces: ~ and globs work (builds/*.aab)"; }
-            ];
-          }
-          {
-            section = "Notes";
-            items = [
-              { action = "gh"; desc = "Needs the GitHub CLI, logged in: gh auth login"; }
-              { action = "raise by default"; desc = "When the version is tagged already: a new release needs a higher one"; }
+              { action = "github"; desc = "Use a pushed commit. Create vX.Y.Z with commit titles, the ARM64 APK and any checksum file"; }
+              { action = "myrepo"; desc = "Send the APK and localized fdroid notes directly to the configured private publisher"; }
+              { action = "fdroid"; desc = "Open a GitLab merge request on fdroiddata. A first submission needs fdroid/<applicationId>.yml or builds/fdroid-<applicationId>.yml"; }
+              { action = "reproducible builds"; desc = "When F-Droid checks the signed GitHub APK, include github or publish the matching APK first"; }
+              { action = "GitLab fork"; desc = "Use your existing fdroiddata fork or create one. Set PMC_FDROID_FORK_ID to choose a specific fork by number"; }
+              { action = "playstore"; desc = "Use secrets/playstore.json to submit a signed AAB for review. The default track is production (PMC_PLAY_TRACK)"; }
+              { action = "all"; desc = "Build once for all four stores. Multiple names separated by commas or spaces select a subset"; }
+              { action = "--status"; desc = "Show releases, signing fingerprints, F-Droid pipelines and Play review status. No build, edit or upload"; }
             ];
           }
         ];
-        topics = [
-          {
-            name = "fdroid";
-            description = "Send the app to F-Droid, or a new version of it, and follow how it is doing.";
-            usage = "pmc publish fdroid [status|pr|forget] [options]";
-            help = [
-              {
-                section = "Commands";
-                items = [
-                  { action = "(nothing)"; desc = "The wizard: the app's recipe into your fdroiddata fork, checked, pushed, and its merge request"; }
-                  { action = "status [<app-id>]"; desc = "How each app's submission is doing: F-Droid, its merge request, pipeline and reviewers"; }
-                  { action = "pr"; desc = "Pick a task that pushed its branch and open its merge request, nothing else"; }
-                  { action = "forget"; desc = "Forget every remembered answer and every task (asks first; -y does not)"; }
-                  { action = "forget --app <app-id>"; desc = "Forget one app's task"; }
-                  { action = "forget --task <name>"; desc = "Forget one task, by the name the task list shows"; }
-                ];
-              }
-              {
-                section = "Options";
-                items = [
-                  { action = "-y, --yes"; desc = "Take everything it detects and do not ask; it stops only on problems"; }
-                  { action = "--ask"; desc = "Also ask what it can work out about your repo itself"; }
-                  { action = "--repo <path>"; desc = "The app's git checkout (default: the repo you are in)"; }
-                  { action = "--app <app-id>"; desc = "The app: no task list first, its own task is picked up (pmc publish passes it)"; }
-                  { action = "--build"; desc = "Also run the full `fdroid build` (slow)"; }
-                  { action = "--rfp"; desc = "Open a Request For Packaging issue too (new apps)"; }
-                  { action = "-n, --dry-run"; desc = "Everything except pushing, tagging and opening issues or merge requests"; }
-                  { action = "--no-save"; desc = "Do not remember the answers for next time"; }
-                ];
-              }
-              {
-                section = "Notes";
-                items = [
-                  { action = "one task per app"; desc = "It follows the app from its first merge request through every update"; }
-                  { action = "up to date"; desc = "The task list is checked first: a merged merge request, a version F-Droid has published"; }
-                  { action = "an open merge request"; desc = "Yours for the app takes a new version too (renamed after it), rather than a second one beside it"; }
-                  { action = "fdroidserver"; desc = "Checks run on its newest code: a checkout on this machine, or one it downloads"; }
-                  { action = "glab"; desc = "Logged in, it opens the merge request and reads the reviewers' comments"; }
-                  { action = "nothing leaves"; desc = "This machine without asking first, unless -y"; }
-                  { action = "pmc fdroid"; desc = "The older name of pmc publish fdroid; still works"; }
-                ];
-              }
-            ];
-          }
-        ];
+      }
+      {
+        name = "republish";
+        description = "Rebuild the same public version with a higher Android version code.";
+        usage = "pmc republish <github|fdroid|myrepo|all>... [--version X.Y.Z] [--ask]";
+        help = [{
+          section = "Corrections";
+          items = [
+            { action = "notes"; desc = "Reuse builds/release-X.Y.Z.json. The existing GitHub release text stays unchanged"; }
+            { action = "github"; desc = "Move the tag to the corrected pushed commit and replace the release assets"; }
+            { action = "myrepo"; desc = "Send the new ARM64 APK directly and replace the old build of this version"; }
+            { action = "fdroid"; desc = "Update only the matching open merge request. Check its pipeline with pmc publish fdroid --status"; }
+            { action = "all"; desc = "Correct GitHub, myrepo and F-Droid. Google Play is always skipped"; }
+          ];
+        }];
+      }
+      {
+        name = "fdroid";
+        description = "Manual F-Droid metadata wizard. For automatic uploads use pmc publish fdroid.";
+        usage = "pmc fdroid --ask [status|pr|forget]";
       }
     ];
 
     # ssh, tar and tmux: pmc build -m (flock is util-linux's, which every
     # mkApp tool has). ps: the Gradle and Kotlin daemons started outside pmc.
-    runtimeInputs = with pkgs; [ git gh curl gnused gawk gnugrep findutils openssh gnutar tmux procps ];
+    # Project shells supply authenticated gh and glab wrappers on PATH.
+    runtimeInputs = with pkgs; [ git curl gnused gawk gnugrep findutils openssh gnutar tmux procps ]
+      ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="1.10.0"
+      PMC_VERSION="2.0.0"
+      PMC_GITHUB="${storePublishers}/bin/pmc-github"
+      PMC_PLAY="${storePublishers}/bin/pmc-play"
+      PMC_FDROID="${storePublishers}/bin/pmc-fdroid"
       PMC_PROJECTS_ROOT="${cfg.projectsRoot}"
       PMC_BUILD_MEMORY="${cfg.pmc.buildMemory}"
       PMC_SHELL_PYTHON=${lib.escapeShellArg (if sandbox then "${pkgs.python3}/bin/python3" else "")}
@@ -799,8 +775,8 @@ in
       default = "${config.home.homeDirectory}/Opt/fdroid-repo";
       defaultText = lib.literalExpression "<home>/Opt/fdroid-repo";
       description = ''
-        Your own F-Droid repository: the folder with apps/<app>.conf and
-        .yml, config.yml and repo/. `pmc publish repo` puts a release in it
+        Your F-Droid repository for `pmc publish myrepo`. It holds
+        apps/<app>.conf and .yml, config.yml and repo/. `pmc publish myrepo` puts a release in it
         through the scripts/publish-apk-release of the project that names
         PMC_FDROID_REPO, which takes the folder from it. PMC_FDROID_REPO, set
         before pmc runs, names another for one run.
@@ -812,8 +788,8 @@ in
       default = "${config.home.homeDirectory}/Opt/fdroid-test-repo";
       defaultText = lib.literalExpression "<home>/Opt/fdroid-test-repo";
       description = ''
-        Your test repository, an F-Droid repository testers add. `pmc publish
-        testrepo` puts a test build in it through the scripts/publish-apk-test
+        The F-Droid repository for `pmc test`. This command
+        puts a test build in it through the scripts/publish-apk-test
         of the project that names PMC_FDROID_TEST_REPO. PMC_FDROID_TEST_REPO,
         set before pmc runs, names another for one run.
       '';
@@ -832,7 +808,6 @@ in
         Unit.X-SwitchMethod = "keep-old";
         Slice = {
           MemoryHigh = cfg.pmc.buildMemory;
-          MemorySwapMax = "infinity";
         };
       };
     };

@@ -183,10 +183,15 @@ in
   # cleanup on mjolnir. All four commands accept --stop and protect installation.
   # `matrix build mjolnir --stop-force` can leave the system partly configured.
   #
-  # With matrix/system/matrix, running `matrix clean` locally permanently empties
-  # your home Trash on the system disk. It also asks Docker, if running, to
-  # remove unused build cache, unused untagged images and old Matrix images.
-  # It keeps current system and project images and any used by a container.
+  # With matrix/system/matrix, `matrix clean --report` shows space by category.
+  # Preview routine cleanup with `matrix clean --dry-run`. It collects unused
+  # Nix files, deduplicates the store, applies temporary-file rules and removes
+  # dangling Docker images and eligible build cache older than seven days.
+  # `matrix clean --deep` also removes unused tagged images, Nix generations
+  # older than 30 days and archived logs beyond 14 days or 1G. Only a local
+  # deep cleanup permanently empties home Trash on the system disk.
+  # `matrix clean --openshell` lets you review and select obsolete environments.
+  # Both modes accept --dry-run. The timer runs routine cleanup only.
   # Cleanup defers during builds, updates, activation and Docker imports.
   # The timer retries each minute while the disk is full and keeps Trash.
   # If space is low before a build, collect only unreferenced Nix files.
@@ -1427,8 +1432,8 @@ in
     # ---- matrix/home/project-manager -----------------------------------
     # services.project-manager.pmc.buildMemory = "25%";   # How much RAM all builds together may hold before they run on swap
     # services.project-manager.pmc.enable = false;        # Install pmc, which builds, runs, signs and publishes projects — Android…
-    # services.project-manager.pmc.fdroidRepo = <home>/Opt/fdroid-repo;  # Your own F-Droid repository: the folder with apps/<app>.conf and .yml,…
-    # services.project-manager.pmc.fdroidTestRepo = <home>/Opt/fdroid-test-repo;  # Your test repository, an F-Droid repository testers add. pmc publish…
+    # services.project-manager.pmc.fdroidRepo = <home>/Opt/fdroid-repo;  # Your F-Droid repository for pmc publish myrepo
+    # services.project-manager.pmc.fdroidTestRepo = <home>/Opt/fdroid-test-repo;  # The F-Droid repository for pmc test
     # services.project-manager.projectsRoot = config.home.projectsDirectory (<home>/Projects);  # Folder that holds all projects
 
     # ---- matrix/home/ssh -----------------------------------------------

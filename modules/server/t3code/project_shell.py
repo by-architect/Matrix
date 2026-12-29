@@ -429,7 +429,9 @@ class Gateway:
             if key in owned:
                 raise ValueError(f"Multiple sandboxes share state: {name}, {owned[key]}")
             owned[key] = name
-        taken = set(inventory)
+        # A deleted retired name would still be ignored on the next stop.
+        # Do not assign that name to a new project environment.
+        taken = set(inventory) | retired
         for path in paths:
             name = owned.get(storage_id(self.host, path)) or readable_name(path, taken)
             taken.add(name)
@@ -1034,11 +1036,11 @@ class Session:
                              ("codex/AGENTS.md", codex_rules if codex_rules.is_file() else rules)):
             run(*self.sandbox, "upload", "--no-git-ignore", self.name, str(source.resolve()), f"{data}/{dest}")
         self.skills.sync(self)
-        # CLAUDE.md refers to these three files for project scripts. Copy
+        # Project scripts and Android release notes use these templates. Copy
         # only those files, never mount another project or its secrets.
         if self.project.name != "Common":
             for relative in ("docs/project-scripts.md", "templates/project-script.sh",
-                             "templates/project-script.py"):
+                             "templates/project-script.py", "templates/release-X.Y.Z.json"):
                 source = self.gateway.root / "Common" / relative
                 if source.is_file() and source.resolve() == source:
                     run(*self.sandbox, "upload", "--no-git-ignore", self.name, str(source),

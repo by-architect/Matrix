@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/server/openshell"))
+import clean_shells
 import matrix_shell
 import standalone_shell as shell
 
@@ -131,6 +132,71 @@ class StandaloneShellTest(unittest.TestCase):
         self.sandboxes = [dict(name="notes", phase=phase, labels={
             "matrix-shell": "notes", "matrix-shell-revision": shell.digest(self.spec)
         })]
+
+    def test_cleanup_offers_only_retired_projects_and_unconfigured_shells(self):
+        state = self.home / ".local/state/matrix/project-shell"
+        state.mkdir(parents=True)
+        key = "pm-sample-123456789"
+        (state / (key + ".retired")).write_text("old\nrunning\nonline\n")
+        (state / (key + ".online")).write_text("online")
+        self.sandboxes = [
+            dict(name=name, id=name, phase=phase, labels={"matrix-project": key})
+            for name, phase in [("old", "Completed"), ("running", "Ready"), ("online", "Stopped"),
+                                ("current", "Stopped"), (key, "Stopped")]
+        ] + [
+            dict(name="notes", id="old", phase="Stopped", labels={"matrix-shell": "notes"}),
+            dict(name="reserved", id="system", phase="Stopped", labels={"matrix-shell": "reserved"}),
+            dict(name="other", id="other", phase="Stopped", labels={}),
+            dict(name="removed", id="new", phase="Stopped", labels={"matrix-shell": "removed"}),
+            dict(name="mixed", id="bad", phase="Stopped", labels={"matrix-shell": "mixed", "matrix-project": key}),
+            dict(name="unsafe", id="bad", phase="Stopped", labels={"matrix-project": "../bad"}),
+            dict(name="--all", id="bad", phase="Stopped", labels={"matrix-shell": "--all"}),
+        ]
+        protected = ["notes", "reserved"]
+        with redirect_stdout(io.StringIO()) as out, patch("builtins.input", side_effect=AssertionError):
+            clean_shells.review("here", protected, dry_run=True)
+        self.assertEqual([row.split()[0] for row in out.getvalue().splitlines()[1:]], ["old", key, "removed"])
+        self.assertEqual(self.calls, [(*self.ls, "")])
+        self.assertFalse((state / "names.lock").exists())
+
+    def review(self, *answers, tty=True):
+        with redirect_stdout(io.StringIO()) as out, patch.object(sys.stdin, "isatty", return_value=tty), \
+                patch.object(out, "isatty", return_value=tty), patch("builtins.input", side_effect=answers):
+            clean_shells.review("here", [], dry_run=False)
+        return out.getvalue()
+
+    def test_cleanup_requires_explicit_names_and_confirmation(self):
+        self.sandboxes = [dict(name="notes", id="one", phase="Stopped", labels={"matrix-shell": "notes"})]
+        self.review("")
+        self.review("notes", "no")
+        with self.assertRaisesRegex(ValueError, "interactive"):
+            self.review(tty=False)
+        for answer in ("notes notes", "notes unknown", "--all"):
+            with self.assertRaisesRegex(ValueError, "listed names"):
+                self.review(answer)
+        self.assertTrue(all(args[:-1] == self.ls for args in self.calls))
+        self.assertFalse((self.home / ".local").exists())
+
+    def test_cleanup_checks_the_same_stopped_environment_after_confirmation(self):
+        entry = dict(name="notes", id="one", phase="Stopped", labels={"matrix-shell": "notes"})
+        for change in (dict(phase="Ready"), dict(id="another"), dict(labels={})):
+            with self.subTest(change=change), patch.object(shell, "sandboxes", side_effect=[
+                    [entry], [{**entry, **change}]]), self.assertRaisesRegex(ValueError, "changed"):
+                self.review("notes", "delete")
+        self.assertEqual(self.calls, [])
+
+    def test_cleanup_uses_only_selected_names_across_pages(self):
+        def respond(*args):
+            if args[:-1] == self.ls:
+                name = "notes" if args[-1] else "other"
+                entry = dict(name=name, id=name, phase="Stopped", labels={"matrix-shell": name})
+                return json.dumps(dict(sandboxes=[entry], next_page_token="" if args[-1] else "next"))
+            self.calls.append(args)
+            return "Deleted notes"
+
+        with patch.object(shell, "run", side_effect=respond):
+            self.assertIn("Deleted notes", self.review("notes", "delete"))
+        self.assertEqual(self.calls, [(*self.cli, "delete", "notes")])
 
     def matrix(self, *args):
         spec = self.home / "notes.json"
