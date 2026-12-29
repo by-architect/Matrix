@@ -573,6 +573,16 @@ redo = ["ctrl-r"]
                          ["matrix-project-shell", "package", "--host", "two",
                           "--project", "Sample", "--", "add", "nixfmt"])
 
+    def test_default_project_image_must_be_ready_before_start(self):
+        self.config["prepareImage"] = "/store/prepare-project-image"
+        packages = shell.Packages(self.gateway, "Sample")
+        with patch.object(shell, "run") as run:
+            self.assertEqual(packages.ensure_image([]), self.config["image"])
+            run.assert_called_once_with("pmc", "limited", self.config["prepareImage"])
+            run.side_effect = shell.sp.CalledProcessError(23, "load")
+            with self.assertRaises(shell.sp.CalledProcessError):
+                packages.ensure_image([])
+
     def test_project_packages_are_per_machine_shared_by_folders_and_atomic(self):
         self.config["packageBuilder"] = "builder"
         with patch.object(shell.Packages, "ensure_image") as build:

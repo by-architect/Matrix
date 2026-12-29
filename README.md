@@ -194,28 +194,29 @@ If Docker is running on the selected host, Matrix removes unused build cache and
 
 Cleanup leaves running and stopped containers, their images, other tagged images, volumes and networks alone. Docker errors appear in the cleanup log and the rest of the cleanup continues.
 
-**You can run `matrix clean` during a build, update or security update.** It skips old generations, unused Nix files and old Matrix images because the build may need them. It still cleans unused Docker build cache, untagged images and, for local runs, your home Trash. You see only the cleanup log, and the build continues. Run `matrix clean` again after the build to remove the old builds.
+**Cleanup waits for a safe time.** During a build, update, security update, NixOS activation or Docker image import, `matrix clean` reports the busy operation and exits with code 75 without deleting anything. Retry a manual cleanup when the operation ends. The automatic timer checks again on its own. Matrix holds the same host lock for Docker imports, old image removal and both prune commands.
+
+Before a build, Matrix checks for 15 GiB free on the Nix store filesystem and 2 GiB on `/tmp`. Set `services.matrix.minBuildFreeGiB` to change the store minimum. If space is low, Matrix collects unreferenced Nix files once and checks again. This step keeps generations, Docker data and Trash. If the check still fails, free space on the named filesystem and rerun the command.
 
 For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running `build`, `update` or `security-update` while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
 
-To end a job, add `--stop` to the command that started it:
+Add `--stop` to any of the four commands to stop whichever job is running on the selected host. For example, `matrix build --stop` stops a local update, and `matrix update mjolnir --stop` stops a build on mjolnir. This works for automatic jobs and phone builds too. Naming a phone limits the stop to that phone’s build.
 
-| Command | What it stops |
-| --- | --- |
-| `matrix build --stop` | The build running on this machine, including a phone build |
-| `matrix update mjolnir --stop` | The update running on mjolnir |
-| `matrix security-update --stop` | A manual or automatic security update |
-| `matrix clean --stop` | A manual or automatic cleanup. Files already deleted stay deleted. |
+The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. Stopping cleanup cannot restore files it already deleted.
 
-The stopped job cleans up, releases its locks and reports `exit 130`. A new job can start right away. If another kind of job is running, the command leaves it alone and shows how to stop it.
-
-`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, `matrix build mjolnir --stop-force` interrupts the build on mjolnir even at that stage. **This can leave the system partly configured.** Use the same action and host that started the job. Both machines need the updated command for a remote stop with `--stop-force`.
+`--stop` refuses to interrupt installation. For a phone, this protection starts when Matrix sends the files. If an installation is stuck, use `--stop-force` with the original action and host, for example `matrix build mjolnir --stop-force`. **This can leave the system partly configured.** Both machines need the updated command for a remote stop with `--stop-force`.
 
 On NixOS, Matrix keeps the installation in its own worker so a forced stop reaches it. An older build can leave `nixos-rebuild-switch-to-configuration.service` running after its worker exits. Matrix checks for another installation before building and again before changing the default system. If it finds one, run `systemctl list-jobs` on the target host to see what is holding it up. Retry the build once that installation ends.
 
+During activation the build log lists systemd jobs every 30 seconds. Look for a running service ahead of a waiting target. On project hosts, Matrix starts `matrix-project-shell-image.service` **after activation**. A failed import fails the Matrix command and leaves the new system active. Read `journalctl -b -u matrix-project-shell-image.service` for the import log. After fixing the error, run `sudo systemctl start matrix-project-shell-image.service` to retry just that image. A boot timer and `pm shell` also check the image before use.
+
+The shared loader checks Docker storage before loading a missing image. It budgets twice the archive size or the size of the Nix files that make up the image, plus 1 GiB. That allows room for temporary files and unpacking. It is an estimate. The loader allows 25 minutes including lock waits and one retry for a missing lease, connection reset or deadline error. Each image service has a 30-minute startup limit. A failed stream or importer stops the other process and logs the error. Disk exhaustion ends the import immediately.
+
+The gateway waits for `matrix-openshell-images.service`. A named shell such as `notes` waits for `matrix-openshell-image-notes.service`. These image jobs run separately so that restarting a gateway or retrying a provider sign-in cannot repeatedly restart a failed import. Check the image unit's journal when a dependent service fails to start.
+
 Both stop options let Git finish changing the checkout. Stopping an update restores `flake.lock` unless the change is already committed. In that case the commit stays and the next `matrix update` pushes it.
 
-After `matrix clean --stop`, automatic cleanup waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
+After you stop an automatic cleanup, it waits until disk usage drops to the limit or the host restarts. Automatic security updates try again at their next scheduled time.
 
 These commands run without a sudo password for the main user on each NixOS host. Matrix grants permission to build and switch that host from `~/Matrix` and clean old generations and unused files. Git, vault access and log viewing run as the user. **Anyone with access to that account can change the whole system** by editing the configuration and rebuilding. Remote commands still require an authorized SSH key.
 
@@ -229,9 +230,9 @@ Logos restarts every day at **03:00 local time**, even when asleep. In [the phon
 
 #### Automatic cleanup
 
-On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it runs `matrix clean` on that host. A full backup drive cannot trigger cleanup. The local command **permanently empties the home Trash** and can remove old Nix versions you could otherwise roll back to.
+On mjolnir, nebuchadnezzar and osiris, the main user's `matrix-auto-clean.timer` checks `/` every minute. At **more than 94% used**, it requests cleanup on that host. A full backup drive cannot trigger cleanup. Automatic cleanup keeps the home Trash and can remove old Nix versions you could otherwise roll back to.
 
-After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. If a build is running, the timer cleans everything except old builds once, then runs a full cleanup after the build if the disk is still too full. If cleanup fails, it checks usage again the next minute. Each boot starts with a fresh check.
+After a successful cleanup, the timer waits for usage to drop to 94% or less before it can clean again. A deferred or failed cleanup leaves the timer ready to retry the next minute. After a successful or failed build, it cleans only if the disk is still too full. Each boot starts with a fresh check.
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 

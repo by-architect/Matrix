@@ -17,6 +17,7 @@ let
     home = config.home-manager.users.${cfg.user} or { };
   };
   setup = "matrix-server-openshell-setup.service";
+  loadImage = import ./load-image.nix { inherit pkgs; docker = config.virtualisation.docker.package; };
   names = map (shell: shell.name) cfg.shells;
   reserved = [ "check-claude" "check-codex" ]
     ++ lib.optional (config.services.t3code.primary or false) config.services.t3code.sandboxName;
@@ -333,14 +334,23 @@ let
     packages = packageNames shell;
     skills = map skillName shell.skills;
   }) entries);
-  service = { shell, image, spec }:
+  # A provider may need another start after the vault arrives. Its restart
+  # policy must never retry a failed Docker import.
+  imageUnit = shell: "matrix-openshell-image-${shell.name}";
+  imageService = { shell, image, ... }: lib.nameValuePair (imageUnit shell) {
+    description = "Load the OpenShell image for ${shell.name}";
+    after = [ setup ];
+    requires = [ setup ];
+    serviceConfig = loadImage.serviceConfig // { ExecStart = loadImage.stream image; };
+  };
+  service = { shell, spec, ... }:
     let
       manage = "${pkgs.python3}/bin/python3 ${./standalone_shell.py} ${spec}";
     in lib.nameValuePair "matrix-openshell-shell-${shell.name}" {
       description = "OpenShell sandbox ${shell.name}";
       wantedBy = [ "multi-user.target" ];
-      after = [ setup ];
-      requires = [ setup ];
+      after = [ setup "${imageUnit shell}.service" ];
+      requires = [ setup "${imageUnit shell}.service" ];
       partOf = [ setup ];
       # Wait for any disks backing the requested shares. Quote spaces and
       # escape systemd specifiers in host paths.
@@ -348,15 +358,10 @@ let
         (path: builtins.toJSON (lib.replaceStrings [ "%" ] [ "%%" ] path.source))
         (shares shell);
       path = [ cli config.virtualisation.docker.package ];
-      preStart = ''
-        set -o pipefail
-        ${lib.optionalString (editableSkills shell != [ ]) ''
-          ${lib.getExe' pkgs.util-linux "runuser"} -u ${lib.escapeShellArg cfg.user} -- \
-            ${pkgs.python3}/bin/python3 -I ${./shell_skills.py} \
-            ${pkgs.writeText "openshell-${shell.name}-skills.json" (builtins.toJSON (seeds shell))}
-        ''}
-        docker image inspect ${image.imageName}:${image.imageTag} >/dev/null 2>&1 ||
-          ${image} | docker load
+      preStart = lib.optionalString (editableSkills shell != [ ]) ''
+        ${lib.getExe' pkgs.util-linux "runuser"} -u ${lib.escapeShellArg cfg.user} -- \
+          ${pkgs.python3}/bin/python3 -I ${./shell_skills.py} \
+          ${pkgs.writeText "openshell-${shell.name}-skills.json" (builtins.toJSON (seeds shell))}
       '';
       environment = {
         HOME = "${cfg.dataPath}/cli";
@@ -423,6 +428,6 @@ in
       assertion = lib.length names == lib.length (lib.unique names);
       message = "Each entry in services.openshell.shells must have a unique name.";
     } ] ++ lib.concatMap checks cfg.shells;
-    systemd.services = lib.listToAttrs (map service entries);
+    systemd.services = lib.listToAttrs (map imageService entries ++ map service entries);
   };
 }

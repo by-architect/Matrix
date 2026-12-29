@@ -151,6 +151,7 @@ let
 
   serviceName = "matrix-server-openshell";
   docker = "${config.virtualisation.docker.package}/bin/docker";
+  loadImage = import ./load-image.nix { inherit pkgs; docker = config.virtualisation.docker.package; };
 
   # The name the gateway has in every `openshell`: this machine's.
   gatewayName = config.networking.hostName;
@@ -649,13 +650,17 @@ in
     # The gateway runs as root and writes its database and keys here.
     systemd.tmpfiles.rules = [
       "d ${cfg.dataPath} 0700 root root -"
+      # Project package changes run as the owner. Only root can replace
+      # the lock in /run. No Docker permissions are granted here.
+      "f ${loadImage.lock} 0600 ${cfg.user} root -"
     ];
 
     virtualisation.oci-containers = {
       backend = "docker";
       containers.${serviceName} = {
         image = images.gateway.ref;
-        imageFile = images.gateway.file;   # loaded from the Nix store, never pulled
+        # imageFile would add a second, unguarded load in the OCI module.
+        pull = "never";
         # root: it creates the sandboxes through Docker's socket and writes
         # dataPath (OpenShell's own compose setup runs it the same way).
         user = "0";
@@ -683,9 +688,26 @@ in
       };
     };
 
+    # Keep image failures out of the gateway's restart loop. A fresh start
+    # checks the local tags again, even after a Docker data restore.
+    systemd.services.matrix-openshell-images = {
+      description = "Load Docker images for the OpenShell gateway and sandboxes";
+      after = [ "docker.service" ];
+      requires = [ "docker.service" ];
+      serviceConfig = loadImage.serviceConfig;
+      script = ''
+        ${loadImage.archive images.gateway}
+        ${loadImage.archive images.supervisor}
+        ${loadImage.archive images.sandbox}
+        ${loadImage.stream sandboxImage}
+      '';
+    };
+
     # Run the check after the OCI module removes the old container. Bound
     # retries so a broken gateway cannot keep restarting setup mid-switch.
     systemd.services."docker-${serviceName}" = {
+      after = [ "matrix-openshell-images.service" ];
+      requires = [ "matrix-openshell-images.service" ];
       startLimitIntervalSec = 300;
       startLimitBurst = 3;
       serviceConfig = {
@@ -694,21 +716,10 @@ in
         RestartSec = "5s";
       };
 
-      # Before the gateway starts: every image it uses, from the Nix store (it
-      # asks for the supervisor and runtime images as it starts), and its
-      # certificates. They are made on the first start, and again (with a new
+      # Certificates are made on the first start, and again (with a new
       # authority) only when the names change; the setup service and the
       # other machines' copies then follow by themselves.
       preStart = lib.mkAfter ''
-        ${docker} image inspect ${images.gateway.ref} >/dev/null 2>&1 \
-          || ${docker} load -i ${images.gateway.file}
-        ${docker} image inspect ${images.supervisor.ref} >/dev/null 2>&1 \
-          || ${docker} load -i ${images.supervisor.file}
-        ${docker} image inspect ${images.sandbox.ref} >/dev/null 2>&1 \
-          || ${docker} load -i ${images.sandbox.file}
-        ${docker} image inspect ${sandboxImageRef} >/dev/null 2>&1 \
-          || ${sandboxImage} | ${docker} load
-
         ${docker} run --rm --user 0 \
           -e HOME=${cfg.dataPath} \
           -v ${cfg.dataPath}:${cfg.dataPath} \

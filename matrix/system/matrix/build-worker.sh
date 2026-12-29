@@ -2,7 +2,7 @@
 # shellcheck shell=bash
 set -euo pipefail
 umask 077
-action=$1 host=$2 phone=$3 log=$4 origin=$5 scope=$6
+action=$1 host=$2 phone=$3 log=$4 origin=$5
 repo="$HOME/Matrix"
 tool="" trial="" updating_lock=""
 # Keep the worker's terminal open for the lifetime of the job. Closing all
@@ -10,7 +10,7 @@ tool="" trial="" updating_lock=""
 exec 3>&1 </dev/null >>"$log" 2>&1
 
 finish() {
-  local rc=$? dir=${log%/*} keep=3 stop_option
+  local rc=$? dir=${log%/*} keep=3 stop_command
   local -a logs
   trap - EXIT
   # matrix <action> --stop may press Ctrl+C again. Always finish cleaning up.
@@ -18,8 +18,8 @@ finish() {
   if [[ -e $log.stop ]]; then
     if (( rc != 0 )); then
       rc=130
-      stop_option=$(<"$log.stop")
-      echo "Stopped by matrix $action ${stop_option:---stop}."
+      stop_command=$(<"$log.stop")
+      echo "Stopped by matrix ${stop_command:-$action --stop}."
       # The lock file matched the last commit before this update began.
       if [[ -n $updating_lock ]]; then
         git -C "$repo" restore --source=HEAD --staged --worktree -- flake.lock ||
@@ -115,20 +115,41 @@ empty_home_trash() {
 }
 
 if [[ $action == clean ]]; then
-  if [[ $scope == partial ]]; then
-    # The running build may still need anything from an older one.
-    echo "Skipping old generations, unused Nix files and old Matrix images during the build."
-    echo "Run matrix clean again after the build to remove them."
-    sudo -n "$MATRIX_SYSTEM_JOB" clean-docker
-  else
-    sudo -n "$MATRIX_SYSTEM_JOB" clean
-    stop_if_asked
-    nix-collect-garbage -d
-  fi
+  sudo -n "$MATRIX_SYSTEM_JOB" clean
   stop_if_asked
   if [[ $origin == local ]]; then empty_home_trash; fi
   exit 0
 fi
+
+# Cover the whole job, including checkout, trial builds and the gap between
+# sudo commands. The root helper also checks this lock for direct callers.
+exec 6<"$MATRIX_BUILD_LOCK"
+flock -s -w 60 6 || { echo "Matrix cleanup is still running. Retry after it finishes." >&2; exit 1; }
+
+check_space() {
+  local path="$1" minimum="$2" available
+  available="$(LC_ALL=C df -k --output=avail -- "$path" | tail -n 1)" || exit 1
+  if [[ ! $available =~ ^[[:space:]]*([0-9]+)$ ]]; then
+    echo "Could not read free space on $path." >&2
+    exit 1
+  fi
+  available=${BASH_REMATCH[1]}
+  if (( available < minimum * 1024 * 1024 )); then
+    echo "Only $(( available / 1024 )) MiB free on $path. Free at least $minimum GiB in total before building." >&2
+    return 1
+  fi
+}
+
+prepare_build() {
+  if ! check_space /nix/store "$MATRIX_MIN_BUILD_GIB" || ! check_space /tmp 2; then
+    stop_if_asked
+    echo "Collecting unreferenced Nix files before building. Keeping generations, Docker data and Trash."
+    pmc limited sudo -n "$MATRIX_SYSTEM_JOB" prepare
+    stop_if_asked
+    check_space /nix/store "$MATRIX_MIN_BUILD_GIB"
+    check_space /tmp 2
+  fi
+}
 
 # Git, Nix and the vault run as the login user. Only the system switch
 # needs root. Never pull or commit in the caller's working directory.
@@ -140,6 +161,8 @@ if [[ $action == security-update ]]; then
   pmc limited "$MATRIX_SECURITY_CHECK" scan "$trial"
   [[ -s $trial/findings.json ]] || exit 0
 fi
+prepare_build
+stop_if_asked
 
 remote=()
 if [[ -n ${MATRIX_BUILD_REPO:-} ]]; then

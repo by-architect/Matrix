@@ -2,13 +2,9 @@
 # does both locally so losing SSH has the same effect as stopping tail.
 { ... }:
 ''
-  # One main job runs at a time. A cleanup requested during a build gets a
-  # worker of its own, with its own terminal and record of the current log.
+  # All jobs, including cleanup, share the same worker and start lock.
   use_worker() {
     BUILD_SOCKET="$BUILD_DIR/worker.sock" BUILD_CURRENT="$BUILD_DIR/current"
-    if [[ $1 == clean ]]; then
-      BUILD_SOCKET="$BUILD_DIR/clean.sock" BUILD_CURRENT="$BUILD_DIR/current-clean"
-    fi
   }
 
   # A private tmux server keeps the worker independent of the user's
@@ -32,7 +28,7 @@
 
   # Print the newest saved log of one kind of job. Never start or join one.
   last_log() {
-    local action="$1" target="$2" kind=build i log first worker running=""
+    local action="$1" target="$2" kind=build i log first running=""
     local -a logs
     BUILD_DIR="$HOME/.local/state/matrix/builds"
     if [[ $action == clean ]]; then kind=clean; fi
@@ -45,11 +41,8 @@
       if [[ -f $log ]]; then read -r first < "$log" || true; fi
       if [[ $first != "matrix $action "*" started at "* ]]; then continue; fi
       if [[ -n $target && $first != "matrix $action $target started at "* ]]; then continue; fi
-      for worker in main clean; do
-        use_worker "$worker"
-        if [[ -n $(build_pid) ]]; then read -r running < "$BUILD_CURRENT" || true; fi
-        if [[ $running == "$log" ]]; then break; fi
-      done
+      use_worker
+      if [[ -n $(build_pid) ]]; then read -r running < "$BUILD_CURRENT" || true; fi
       echo "Showing $log on $CURRENT_HOST."
       show_log < "$log"
       if [[ $running == "$log" ]]; then
@@ -73,8 +66,7 @@
   # then cleans up and its file locks end with it.
   stop_build() {
     local action="$1" target="$2" option="$3"
-    local log="" running="" host="" pid="" rc="" refused="" worker
-    local -a workers=(main clean)
+    local log="" running="" host="" pid="" rc="" refused=""
     BUILD_DIR="$HOME/.local/state/matrix/builds"
     umask 077
     mkdir -p "$BUILD_DIR"
@@ -82,28 +74,25 @@
     # Keep new jobs waiting until this one is gone.
     exec 9>>"$BUILD_DIR/start.lock"
     flock 9
-    if [[ $action == clean ]]; then workers=(clean main); fi
-    for worker in "''${workers[@]}"; do
-      use_worker "$worker"
-      pid="$(build_pid)"
-      if [[ -n $pid ]]; then break; fi
-    done
+    use_worker
+    pid="$(build_pid)"
     if [[ -z $pid ]]; then
       echo "Nothing to stop. No Matrix job is running on $CURRENT_HOST."
       return 0
     fi
     { read -r log; read -r running; read -r host; } < "$BUILD_CURRENT" || true
-    if [[ -z $host ]]; then
+    if [[ -z $running || -z $host ]]; then
       fail "This job started with an older matrix command that cannot stop safely. Let it finish."
       return 1
     fi
-    if [[ $running != "$action" || ( -n $target && $target != "$host" ) ]]; then
-      fail "The job running on $CURRENT_HOST is matrix $running $host. To stop it, run matrix $running $host --stop."
+    # Any action can stop the shared worker. Only a forced stop needs the
+    # original action, since it can interrupt installation.
+    if [[ ( -n $target && $target != "$host" ) || ( $option == --stop-force && $running != "$action" ) ]]; then
+      fail "The job running on $CURRENT_HOST is matrix $running $host."
       return 1
     fi
 
-    # Both stop modes let Git finish changing the checkout. A concurrent
-    # cleanup runs independently and never touches either lock.
+    # Both stop modes let Git finish changing the checkout.
     if [[ $running != clean ]]; then
       exec 6>>"$BUILD_DIR/checkout.lock"
       if ! flock -w 5 6; then
@@ -121,7 +110,7 @@
       fi
     fi
     echo "Stopping matrix $running $host on $CURRENT_HOST."
-    printf '%s\n' "$option" > "$log.stop"
+    printf '%s %s\n' "$action" "$option" > "$log.stop"
     for _ in {1..12}; do
       if [[ $option == --stop ]] && phone_changing "$host" "$log"; then
         refused=1
@@ -156,7 +145,7 @@
 
   follow_build() {
     local action="$1" host="$2" phone="$3" origin="$4"
-    local log="" pid cleaning rc kind=build scope=all auto=""
+    local log="" pid rc kind=build running=""
     BUILD_DIR="$HOME/.local/state/matrix/builds"
     umask 077
     mkdir -p "$BUILD_DIR"
@@ -165,32 +154,19 @@
     # the worker, not to this lock or any of the log readers.
     exec 9>>"$BUILD_DIR/start.lock"
     flock 9
-    use_worker main
+    use_worker
     pid="$(build_pid)"
-    if [[ $action == clean ]]; then
-      if [[ $origin == local && ''${MATRIX_AUTO_CLEAN:-} == 1 ]]; then auto=1; fi
-      if [[ -n $pid ]]; then read -r log < "$BUILD_CURRENT"; fi
-      use_worker clean
-      cleaning="$(build_pid)"
-      if [[ -n $cleaning ]]; then
-        # Never run two cleanups at once, even if the build just ended.
-        pid="$cleaning"
-      elif [[ -n $pid && $log != "$BUILD_DIR"/clean-* ]]; then
-        # The timer asks every minute. Clean only once during each build.
-        if [[ -z $auto || ! $BUILD_CURRENT -nt $BUILD_DIR/current ]]; then pid=""; fi
-        scope=partial
-      else
-        use_worker main
-      fi
+    if [[ $action == clean && $origin == local && ''${MATRIX_AUTO_CLEAN:-} == 1 ]]; then
+      origin=automatic
     fi
     if [[ -n $pid ]]; then
-      # Joining another job is not a full cleanup. Let the timer check the
-      # disk again after it finishes.
-      if [[ -n $auto ]]; then
-        echo "Matrix is busy on $CURRENT_HOST. Deferring automatic cleanup."
+      { read -r log; read -r running; } < "$BUILD_CURRENT" || true
+      # Never count the result of a build as a successful cleanup. Exit 75
+      # leaves the timer armed for its next disk check, even on build failure.
+      if [[ $action == clean && ( $running != clean || $origin == automatic ) ]]; then
+        echo "Deferring cleanup on $CURRENT_HOST while matrix ''${running:-job} is running."
         return 75
       fi
-      read -r log < "$BUILD_CURRENT"
       echo "Matrix is already working on $CURRENT_HOST. Following the running job."
     else
       if [[ $action == clean ]]; then kind=clean; fi
@@ -198,12 +174,8 @@
       log="$BUILD_DIR/$kind-$(date -u +%Y%m%dT%H%M%S.%NZ)-$host.log"
       : > "$log"
       printf '%s\n' "$log" "$action" "$host" > "$BUILD_CURRENT"
-      if [[ $scope == partial ]]; then
-        echo "A build is running on $CURRENT_HOST. Leaving old builds alone and cleaning the rest."
-      fi
-
       build_tmux new-session -d -s matrix -c "$HOME" \
-        "$BUILD_WORKER" "$action" "$host" "$phone" "$log" "$origin" "$scope" 9>&-
+        "$BUILD_WORKER" "$action" "$host" "$phone" "$log" "$origin" 9>&-
       pid="$(build_pid)"
     fi
     exec 9>&-
@@ -218,8 +190,6 @@
       fail "The Matrix job on $CURRENT_HOST stopped without a result. Check $log."
       return 1
     fi
-    # Old builds are still there, so the timer has to come back for them.
-    if [[ -n $auto && $scope == partial && $rc == 0 ]]; then return 75; fi
     return "$rc"
   }
 
@@ -265,7 +235,7 @@
           fi
           ;;
         android)
-          if [[ $action != build || ( $# == 3 && ! $3 =~ ^adb(:[a-zA-Z0-9._:-]+)?$ ) ]]; then
+          if [[ ( $action != build && $option != --stop ) || ( $# == 3 && ! $3 =~ ^adb(:[a-zA-Z0-9._:-]+)?$ ) ]]; then
             fail "Usage: matrix build $host [adb|adb:<serial>] [--stop | --stop-force | --log]"
             return 2
           fi
