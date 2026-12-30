@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -493,6 +494,128 @@ redo = ["ctrl-r"]
         self.assertEqual(self.calls[1:3], [(*self.cli, "delete", "notes"), (*self.ls, "")])
         self.assertIn("COLOR=blue", self.calls[-1])
         self.assertIn("matrix-shell-revision=" + shell.digest(self.spec), self.calls[-1])
+
+    def test_agent_homes_survive_replacement_and_get_current_instructions_and_skills(self):
+        self.enterContext(patch.object(shell.os, "chown"))
+        self.spec.update(agentHomes=["codex", "claude"], uid=str(shell.os.getuid()))
+        images = self.home / "image"
+        for agent, rules in [("codex", "AGENTS.md"), ("claude", "CLAUDE.md")]:
+            src = images / ("." + agent)
+            (src / "skills").mkdir(parents=True)
+            (src / "skills/old").symlink_to("/sandbox/skills/old")
+            (src / rules).write_text("first")
+
+        def simulate(*args):
+            if args[:2] != ("docker", "run"):
+                return self.run_command(*args)
+            self.assertIn("none", args)
+            volume = args[args.index("-v") + 1].split(":")[0]
+            dest = self.volumes[volume]["Options"]["device"]
+            src = images / Path(args[-3]).name
+            subprocess.run(["bash", "-ec", args[-5], args[-4], src, dest, args[-1]], check=True)
+
+        def open_shell():
+            with patch.object(shell, "run", side_effect=simulate):
+                shell.manage(self.spec, "start")
+            args = self.calls[-1]
+            mounts = json.loads(args[args.index("--driver-config-json") + 1])["docker"]["mounts"]
+            self.assertTrue(all(not m["read_only"] for m in mounts))
+            return {m["target"]: Path(self.volumes[m["source"]]["Options"]["device"]) for m in mounts}
+
+        homes = open_shell()
+        codex, claude = homes["/sandbox/.codex"], homes["/sandbox/.claude"]
+        self.assertNotEqual(codex, claude)
+        for home, folder in [(codex, "sessions"), (claude, "projects")]:
+            (home / folder).mkdir()
+            (home / folder / "chat.jsonl").write_text(folder)
+            (home / "skills/local").mkdir()
+        (images / ".codex/AGENTS.md").write_text("second")
+        (images / ".codex/skills/old").unlink()
+        (images / ".codex/skills/new").symlink_to("/sandbox/skills/new")
+        self.existing("Stopped")
+        self.spec["image"] = "localhost/notes:2"
+        self.assertEqual(open_shell(), homes)
+        self.assertEqual((codex / "sessions/chat.jsonl").read_text(), "sessions")
+        self.assertEqual((claude / "projects/chat.jsonl").read_text(), "projects")
+        self.assertEqual((codex / "AGENTS.md").read_text(), "second")
+        self.assertFalse((codex / "skills/old").is_symlink())
+        self.assertEqual(str((codex / "skills/new").readlink()), "/sandbox/skills/new")
+        self.assertTrue((codex / "skills/local").is_dir())
+        self.spec["name"] = "other"
+        self.assertTrue(set(homes.values()).isdisjoint(open_shell().values()))
+
+    def test_upgrade_copies_old_chats_before_delete_and_retries_on_failure(self):
+        self.enterContext(patch.object(shell.os, "chown"))
+        self.existing("Ready")
+        self.sandboxes[0]["id"] = "old-id"
+        self.spec.update(agentHomes=["codex"], uid=str(shell.os.getuid()))
+        folder = self.home / "shells/notes/codex"
+        container = "f" * 64
+
+        def simulate(*args):
+            if args[:2] == ("docker", "ps"):
+                self.assertIn("label=openshell.ai/sandbox-id=old-id", args)
+                return container
+            if args[:2] == ("docker", "inspect"):
+                return "[]"
+            if args[:2] == ("docker", "run"):
+                return
+            if args == (*self.cli, "delete", "notes"):
+                self.assertEqual((folder / "sessions/year/chat.jsonl").read_text(), "chat")
+            return self.run_command(*args)
+
+        def copy(args, stdout, **kwargs):
+            self.assertEqual(args, ["docker", "cp", container + ":/sandbox/.codex", "-"])
+            with tarfile.open(fileobj=stdout, mode="w") as archive:
+                for path in ["sessions/year/chat.jsonl", "archived_sessions/old.jsonl", "history.jsonl",
+                             "state_5.sqlite-wal", "session_index.jsonl", "auth.json", "sessions/../../escape"]:
+                    item = tarfile.TarInfo(".codex/" + path)
+                    item.size = 4
+                    archive.addfile(item, io.BytesIO(b"chat"))
+                link = tarfile.TarInfo(".codex/sessions/link")
+                link.type, link.linkname = tarfile.SYMTYPE, "/etc"
+                archive.addfile(link)
+            return subprocess.CompletedProcess(args, 0)
+
+        error = subprocess.CompletedProcess(["docker", "cp"], 1, stderr="read failed")
+        with patch.object(shell, "run", side_effect=simulate):
+            with patch.object(subprocess, "run", return_value=error), self.assertRaises(subprocess.CalledProcessError):
+                shell.manage(self.spec, "start")
+            self.assertIn((*self.cli, "stop", "notes"), self.calls)
+            self.assertNotIn((*self.cli, "delete", "notes"), self.calls)
+            self.assertFalse(folder.exists())
+            with patch.object(subprocess, "run", side_effect=copy):
+                shell.manage(self.spec, "start")
+        self.assertEqual({p.name for p in folder.rglob("*") if not p.is_dir()},
+                         {"chat.jsonl", "old.jsonl", "history.jsonl", "state_5.sqlite-wal", "session_index.jsonl"})
+        self.assertFalse((folder.parent / "escape").exists())
+
+    def test_upgrade_does_not_import_a_share_or_guess_which_container_to_read(self):
+        current = dict(name="notes", id="old-id")
+        container = "a" * 64
+        with patch.object(subprocess, "run") as copy:
+            for target in ["/sandbox/.codex", "/sandbox/.codex/sessions"]:
+                mounts = json.dumps([dict(Destination=target)])
+                with patch.object(shell, "run", side_effect=[container, mounts]):
+                    shell.import_history(current, "codex", self.home)
+            for result in ["", container + "\n" + "b" * 64]:
+                with patch.object(shell, "run", return_value=result), self.assertRaises(ValueError):
+                    shell.import_history(current, "claude", self.home)
+            copy.assert_not_called()
+
+    def test_claude_upgrade_keeps_conversations_but_skips_settings(self):
+        with io.BytesIO() as data:
+            with tarfile.open(fileobj=data, mode="w") as archive:
+                for path in ["projects/example/chat.jsonl", "history.jsonl", "settings.json"]:
+                    item = tarfile.TarInfo(".claude/" + path)
+                    item.size = 4
+                    archive.addfile(item, io.BytesIO(b"chat"))
+            data.seek(0)
+            with tarfile.open(fileobj=data, mode="r|") as archive:
+                shell.copy_history(archive, "claude", self.home)
+        self.assertEqual((self.home / "projects/example/chat.jsonl").read_text(), "chat")
+        self.assertEqual((self.home / "history.jsonl").read_text(), "chat")
+        self.assertFalse((self.home / "settings.json").exists())
 
     def test_existing_shell_on_later_page_is_left_running(self):
         self.existing("Ready")

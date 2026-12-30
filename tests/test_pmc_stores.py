@@ -27,6 +27,43 @@ VERSION = "2.0.0"
 COMMIT = "1" * 40
 
 
+def split_recipe():
+    entries = []
+    for n, (abi, target) in enumerate(fdroid.FLUTTER_TARGETS.items(), 1):
+        entries.append(f"""  - versionName: 1.0.0
+    versionCode: {100 + n}
+    commit: old
+    subdir: apps/flutter
+    sudo:
+      - mkdir -p /home/runner/work/sample
+      - chown -R vagrant /home/runner
+    output: build/app/outputs/flutter-apk/app-{abi}-release.apk
+    binary: https://github.com/example/sample/releases/download/v%v/sample-%v-{abi}.apk
+    prebuild:
+      - export repo=/home/runner/work/sample/sample
+      - export PUB_CACHE=$(pwd)/.pub-cache
+    build:
+      - export repo=/home/runner/work/sample/sample
+      - flutter build apk --release --split-per-abi --target-platform={target}
+""")
+    return f"""License: MIT
+RepoType: git
+Repo: https://github.com/example/sample.git
+
+Builds:
+{''.join(entries)}
+AllowedAPKSigningKeys: {CERT}
+AutoUpdateMode: Version
+UpdateCheckMode: Tags
+VercodeOperation:
+  - 10 * %c + 1
+  - 10 * %c + 2
+  - 10 * %c + 3
+CurrentVersion: 1.0.0
+CurrentVersionCode: 103
+"""
+
+
 class RepositoryTest(PmcCase):
     """Manage both stores outside a checkout without building or uploading."""
 
@@ -225,7 +262,7 @@ case "$*" in
     'release upload '*)
       echo "gh $*" >> "$LOG"
       shift 3
-      id=100
+      id="$(jq '[.assets[].id, 99] | max + 1' "$HOME/remote.json")"
       while [[ $1 != -R ]]; do
         digest="sha256:$(sha256sum "$1" | cut -d' ' -f1)"
         jq --arg name "${1##*/}" --argjson id "$id" --arg digest "${BAD_DIGEST:-$digest}" \
@@ -847,6 +884,148 @@ cp "$HOME/server.json" "$MATRIX_VAULT_FILE"
         self.assertLess(calls.index("verify sample.apk"), calls.index("gh release create"))
         self.assertLess(calls.index("gh release create"), calls.index("F-Droid 11 Main notes"))
 
+    def split_project(self, code=11):
+        # Keep an ordinary project script for myrepo and Play.
+        normal = self.script.read_text()
+        self.flutter_project()
+        self.script.write_text(normal)
+        project = self.branch / "apps/flutter"
+        project.mkdir(parents=True)
+        (self.branch / "android").rename(project / "android")
+        (project / "pubspec.yaml").write_text(f"name: sample_flutter\nversion: {VERSION}+{code}\n")
+        plan = dict(app=APP, version=VERSION, commit=COMMIT, request=None, exists=True,
+                    custom=False, previousCode=103, previousVersion="1.0.0")
+        recipe = fdroid.read_recipe(split_recipe())
+        with patch.object(fdroid, "flutter_version", return_value=code):
+            fdroid.plan_flutter(plan, recipe, recipe)
+        # Give the fixed path a private parent for each test.
+        root = str(self.home / "pmc-fdroid-")
+        self.env.update(RECIPE=json.dumps(plan).replace("/tmp/pmc-fdroid-", root), BASE_CODE=str(code))
+        pmc = self.home / "pmc"
+        pmc.write_text(pmc.read_text().replace("/tmp/pmc-fdroid-", root))
+        (self.home / "recipe.yml").write_text(split_recipe())
+        self.tool("pmc-fdroid", f"""
+case $1 in
+  prepare)
+    echo "$RECIPE" > "$2/fdroid.json"
+    cp "$HOME/recipe.yml" "$2/fdroid-base.yml" ;;
+  check) exec python3 -I -B "{ROOT}/matrix/home/project-manager/pmc_fdroid.py" "$@" ;;
+  submit)
+    jq -e '.apks | length == 3' "$2/fdroid.json" >/dev/null || exit 1
+    echo "F-Droid $3" >> "$LOG"
+    echo '{{"iid":44,"sha":"new"}}' ;;
+esac
+""")
+        self.tool("git", """
+if [[ $3 == archive ]]; then
+    [[ $4 == "$COMMIT" ]] || exit 1
+    exec tar -c -C "$2" apps
+fi
+""" + (self.home / "git").read_text())
+        self.tool("flutter", r"""
+set -eu
+[[ $PWD == "$HOME/pmc-fdroid-$ID/apps/flutter" && $PUB_CACHE == "$PWD/.pub-cache" ]]
+[[ -z ${ANDROID_KEYSTORE_PASSWORD:-} ]]
+echo "flutter $*" >> "$LOG"
+case "$*" in
+  "pub get --enforce-lockfile") exit 0 ;;
+  "build apk --release --split-per-abi --target-platform=android-arm") abi=armeabi-v7a; n=1 ;;
+  "build apk --release --split-per-abi --target-platform=android-arm64") abi=arm64-v8a; n=2 ;;
+  "build apk --release --split-per-abi --target-platform=android-x64") abi=x86_64; n=3 ;;
+  *) exit 8 ;;
+esac
+mkdir -p build/app/outputs/flutter-apk
+python3 - "$abi" "$((BASE_CODE * 10 + n))" <<'PY'
+import os, sys, zipfile
+abi, code = sys.argv[1:]
+with zipfile.ZipFile(f"build/app/outputs/flutter-apk/app-{abi}-release.apk", "w") as apk:
+    apk.writestr("info", f"{os.environ['VERSION']} {code} {abi}\n")
+    apk.writestr(f"lib/{abi}/libapp.so", f"file://{os.getcwd()}/.dart_tool/flutter_build/dart_plugin_registrant.dart")
+PY
+""")
+        self.tool("aapt2", r"""
+if unzip -t "$3" >/dev/null 2>&1; then
+    read -r name code abi < <(unzip -p "$3" info)
+    if [[ $abi == x86_64 ]]; then code="${WRONG_SPLIT:-$code}"; fi
+    echo "package: name='$ID' versionCode='$code' versionName='$name'"
+    echo "application-label:'Sample'"
+    echo "native-code: '${ABI:-$abi}'"
+    exit 0
+fi
+""" + (self.home / "aapt2").read_text())
+        return [self.builds / "fdroid" / f"sample-v{VERSION}-{abi}.apk" for abi in fdroid.FLUTTER_TARGETS]
+
+    def test_split_release_builds_all_references_and_keeps_other_stores_separate(self):
+        paths = self.split_project()
+        normal = self.builds / paths[1].name
+        self.script.write_text(self.script.read_text().replace("sample.apk", normal.name))
+        (self.branch / "fastlane/metadata/android").mkdir(parents=True)
+        result = self.pmc("publish", "all")
+        self.assertIn("fastlane/metadata/android/en-US/changelogs/111.txt", result.stderr)
+        self.assertIn("fastlane/metadata/android/tr-TR/changelogs/113.txt", result.stderr)
+        calls = self.log.read_text()
+        self.assertEqual(calls.count("flutter build apk --release --split-per-abi"), 3)
+        github = next(line for line in calls.splitlines() if line.startswith("gh release create"))
+        for path in paths:
+            self.assertIn(str(path), github)
+            self.assertTrue(path.is_file())
+        self.assertNotIn(str(normal), github)
+        self.assertEqual(normal.read_text(), "2.0.0 11\n")
+        self.assertNotIn(".aab", github)
+        self.assertIn(f"repo sample 2.0.0 11 {normal.name} Yenilikler 0", calls)
+        self.assertIn(f"Play {APP} production sample.aab 2.0.0 11 Play notes", calls)
+        self.assertIn("F-Droid 11", calls)
+        self.assertFalse((self.home / f"pmc-fdroid-{APP}").exists())
+        self.log.write_text("")
+        self.pmc("publish", "github", "fdroid")
+        self.assertNotIn("flutter build", self.log.read_text())
+        paths[0].unlink()
+        self.pmc("publish", "github", "fdroid")
+        self.assertEqual(self.log.read_text().count("flutter build apk"), 3)
+
+    def test_split_uses_all_verified_public_apks_for_fdroid_only(self):
+        paths = self.split_project()
+        self.pmc("publish", "github", "fdroid")
+        self.log.write_text("")
+        assets = [dict(name=p.name, digest="sha256:" + hashlib.sha256(p.read_bytes()).hexdigest()) for p in paths]
+        for bad in [assets[:2], assets + assets[:1]]:
+            self.pmc("publish", "fdroid", REFERENCE=json.dumps(dict(self.existing, assets=bad)), success=False)
+        reference = json.dumps(dict(self.existing, assets=assets))
+        self.pmc("publish", "fdroid", REFERENCE=reference, WRONG_SPLIT="11", success=False)
+        self.assertEqual(self.log.read_text(), "")
+        self.pmc("publish", "fdroid", REFERENCE=reference)
+        self.assertEqual(self.log.read_text().splitlines(), ["F-Droid 11"])
+
+    def test_split_republish_keeps_notes_and_replaces_the_complete_github_set(self):
+        paths = self.split_project(12)
+        self.pmc("republish", "github", "fdroid", EXISTS="1")
+        data = json.loads(self.remote.read_text())
+        self.assertEqual({a["name"] for a in data["assets"]}, {p.name for p in paths})
+        self.assertEqual(data["body"], "Keep these notes")
+        self.assertEqual((self.home / "current-tag").read_text().strip(), COMMIT)
+        self.assertNotIn("build 2.0.0", self.log.read_text())
+        self.assertIn("F-Droid 12", self.log.read_text())
+        # Another correction has to exceed the previous split base too.
+        result = self.pmc("republish", "github", "fdroid", EXISTS="1", success=False)
+        self.assertIn("version: 2.0.0+13", result.stderr)
+        plan = json.loads(self.env["RECIPE"])
+        plan.update(sourceCode=13, previousBase=12, previousCode=123)
+        for n, spec in enumerate(plan["splits"].values(), 1):
+            spec["code"] = 130 + n
+        self.pmc("republish", "github", "fdroid", EXISTS="1", RECIPE=json.dumps(plan), BASE_CODE="13")
+        replaced = json.loads(self.remote.read_text())
+        self.assertEqual({a["name"] for a in replaced["assets"]}, {p.name for p in paths})
+        self.assertTrue(all(a["id"] > 102 for a in replaced["assets"]))
+        self.assertIn("F-Droid 13", self.log.read_text())
+
+    def test_bad_split_blocks_all_uploads_and_leaves_no_build_directory(self):
+        paths = self.split_project()
+        for bad in [dict(WRONG_SPLIT="111"), dict(ABI="arm64-v8a")]:
+            self.pmc("publish", "all", success=False, **bad)
+            self.assertFalse((self.home / f"pmc-fdroid-{APP}").exists())
+            self.assertFalse(any(p.exists() for p in paths))
+        self.assertTrue(all(line.startswith("flutter ") for line in self.log.read_text().splitlines()))
+
     def test_no_upload_on_missing_key_or_mismatched_build(self):
         self.key.unlink()
         self.pmc("publish", "all", success=False)
@@ -1396,7 +1575,9 @@ CurrentVersionCode: 10
             return self.requests
         if "/diffs?" in path:
             return [{"new_path": f"metadata/{APP}.yml"},
-                    {"new_path": f"metadata/{APP}/en-US/changelogs/11.txt"}]
+                    {"new_path": f"metadata/{APP}/en-US/changelogs/11.txt", "new_file": True},
+                    {"new_path": f"metadata/{APP}/tr-TR/changelogs/11.txt", "new_file": False},
+                    {"new_path": f"metadata/{APP}/en-US/changelogs/10.txt", "new_file": True}]
         if path.endswith("/merge_requests/44"):
             return self.mr
         if path.endswith("/branches/master"):
@@ -1408,7 +1589,7 @@ CurrentVersionCode: 10
     def prepare(self, correction=False):
         fdroid.prepare(self.work, APP, VERSION, COMMIT, self.work, republish=correction, custom=False)
 
-    def test_new_request_and_localized_changelog(self):
+    def test_new_request_only_submits_the_recipe(self):
         self.prepare()
         self.assertEqual(self.published, [])
         self.assertEqual(fdroid.submit(self.work, 11), {"iid": 44, "sha": "b" * 40})
@@ -1424,66 +1605,94 @@ CurrentVersionCode: 10
         self.assertEqual(recipe["Builds"][-1]["gradle"], ["yes"])
         self.assertIn("      - yes", text)
         self.assertEqual(recipe["CurrentVersion"], VERSION)
-        self.assertEqual(update["actions"][1], {"action": "create",
-                         "file_path": f"metadata/{APP}/en-US/changelogs/11.txt", "content": "Shared notes"})
+        self.assertEqual(len(update["actions"]), 1)
         self.assertEqual(self.published[1][1]["target_project_id"], fdroid.UPSTREAM)
 
-    def test_single_arm64_flutter_replaces_the_split_build_pattern(self):
-        self.raw.return_value = f"""License: MIT
-RepoType: git
-Repo: https://github.com/example/sample.git
+    def split_apks(self, root=None):
+        apks = []
+        for abi in fdroid.FLUTTER_TARGETS:
+            path = self.work / f"sample-v{VERSION}-{abi}.apk"
+            with ZipFile(path, "w") as apk:
+                directory = root or f"/tmp/pmc-fdroid-{APP}"
+                apk.writestr(f"lib/{abi}/libapp.so", f"file://{directory}/apps/flutter/"
+                             ".dart_tool/flutter_build/dart_plugin_registrant.dart")
+            apks.append(str(path))
+        return apks
 
-Builds:
-  - versionName: 1.0.0
-    versionCode: 12
-    commit: old
-    output: build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
-    binary: https://github.com/example/sample/releases/download/v%v/sample-%v-arm64-v8a.apk
-    build:
-      - flutter build apk --release --split-per-abi --target-platform=android-arm64
-
-  - versionName: 1.0.0
-    versionCode: 13
-    commit: old
-    output: build/app/outputs/flutter-apk/app-x86_64-release.apk
-    binary: https://github.com/example/sample/releases/download/v%v/sample-%v-x86_64.apk
-    build:
-      - flutter build apk --release --split-per-abi --target-platform=android-x64
-
-AllowedAPKSigningKeys: {CERT}
-
-AutoUpdateMode: Version
-UpdateCheckMode: Tags
-VercodeOperation:
-  - 10 * %c + 2
-  - 10 * %c + 3
-CurrentVersion: 1.0.0
-CurrentVersionCode: 13
-"""
-        self.prepare()
+    def test_flutter_preserves_all_split_builds_and_binary_urls(self):
+        self.raw.return_value = split_recipe()
+        with patch.object(fdroid, "flutter_version", return_value=11) as read:
+            self.prepare()
+        read.assert_called_once_with(COMMIT, "apps/flutter", VERSION)
         plan = json.loads((self.work / "fdroid.json").read_text())
-        self.assertEqual(plan["previousCode"], 13)
+        self.assertEqual(plan["previousBase"], 10)
         self.assertEqual(plan["allowedSigners"], [CERT])
         self.assertEqual(plan["githubBinary"], "example/sample")
-        with self.assertRaisesRegex(fdroid.SubmissionError, "versioned APK filename"):
-            fdroid.check(self.work, 14, "wrong.apk")
-        fdroid.check(self.work, 14, "sample-v2.0.0.apk")
-        fdroid.submit(self.work, 14)
-        recipe = fdroid.read_recipe(self.published[0][1]["actions"][0]["content"])
-        self.assertEqual(recipe["Builds"][:-1], fdroid.read_recipe(self.raw.return_value)["Builds"])
-        entry = recipe["Builds"][-1]
-        self.assertEqual(entry["versionCode"], 14)
-        self.assertEqual(entry["binary"], "https://github.com/example/sample/releases/download/v%v/sample-v%v.apk")
-        self.assertEqual(entry["output"], "build/app/outputs/flutter-apk/app-release.apk")
-        filters, command = entry["build"]
-        self.assertIn("android.defaultConfig.ndk.abiFilters.clear()", filters)
-        self.assertIn('android.defaultConfig.ndk.abiFilters.add("arm64-v8a")', filters)
-        self.assertIn("--target-platform=android-arm64", command)
-        self.assertNotIn("--split-per-abi", command)
-        self.assertNotIn("VercodeOperation", recipe)
-        correction = dict(plan, request=31, apk="sample-v2.0.0.apk")
-        corrected = fdroid.update_recipe(self.published[0][1]["actions"][0]["content"], correction, 15)
-        self.assertEqual(fdroid.last_build(fdroid.read_recipe(corrected))["build"], [filters, command])
+        with self.assertRaisesRegex(fdroid.SubmissionError, "different directory"):
+            fdroid.check(self.work, 11, self.split_apks("/tmp/random"))
+        apks = self.split_apks()
+        for bad in [apks[:-1], apks + apks[:1], ["sample-v2.0.0.apk"]]:
+            with self.assertRaises(fdroid.SubmissionError):
+                fdroid.check(self.work, 11, bad)
+        with self.assertRaisesRegex(fdroid.SubmissionError, "pubspec"):
+            fdroid.check(self.work, 12)
+        self.assertFalse(self.published)
+        fdroid.check(self.work, 11, apks[::-1])
+        fdroid.submit(self.work, 11)
+        actions = self.published[0][1]["actions"]
+        self.assertEqual(len(actions), 1)
+        recipe = fdroid.read_recipe(actions[0]["content"])
+        self.assertEqual(recipe["Builds"][:-3], fdroid.read_recipe(self.raw.return_value)["Builds"])
+        self.assertEqual(recipe["CurrentVersionCode"], 113)
+        self.assertEqual(recipe["VercodeOperation"], fdroid.SPLIT_OPERATIONS)
+        for n, (abi, target) in enumerate(fdroid.FLUTTER_TARGETS.items(), 1):
+            build = recipe["Builds"][n + 2]
+            self.assertEqual(build["versionCode"], 110 + n)
+            self.assertEqual(build["commit"], COMMIT)
+            self.assertIn(f"app-{abi}-release.apk", build["output"])
+            self.assertTrue(build["binary"].endswith(f"/v%v/sample-v%v-{abi}.apk"))
+            self.assertNotIn("sudo", build)
+            for step in ("prebuild", "build"):
+                self.assertIn(f"export repo=/tmp/pmc-fdroid-{APP}", build[step])
+            self.assertIn(f"flutter build apk --release --split-per-abi --target-platform={target}", build["build"])
+
+    def test_flutter_republish_restores_splits_then_replaces_all_three(self):
+        self.requests.append(self.mr)
+        pending = split_recipe().replace("VercodeOperation:\n  - 10 * %c + 1\n  - 10 * %c + 2\n  - 10 * %c + 3\n", "")
+        pending = pending.replace("AllowedAPKSigningKeys:", """  - versionName: 2.0.0
+    versionCode: 106
+    commit: wrong
+    output: build/app/outputs/flutter-apk/app-release.apk
+    build:
+      - flutter build apk --target-platform=android-arm64
+
+AllowedAPKSigningKeys:""")
+        for base in (107, 108):
+            self.raw.side_effect = [split_recipe(), pending]
+            with patch.object(fdroid, "flutter_version", return_value=base):
+                self.prepare(correction=True)
+            self.assertEqual(json.loads((self.work / "fdroid.json").read_text())["previousBase"], base - 1)
+            fdroid.check(self.work, base, self.split_apks())
+            fdroid.submit(self.work, base)
+            pending = self.published[-1][1]["actions"][0]["content"]
+            data = fdroid.read_recipe(pending)
+            self.assertEqual(data["VercodeOperation"], fdroid.SPLIT_OPERATIONS)
+            self.assertEqual([b["versionCode"] for b in data["Builds"]],
+                             [101, 102, 103, base * 10 + 1, base * 10 + 2, base * 10 + 3])
+            self.assertNotIn("commit: wrong", pending)
+
+    def test_flutter_checks_the_pushed_pubspec_and_rejects_incomplete_recipes(self):
+        self.raw.return_value = split_recipe()
+        with patch.object(fdroid.subprocess, "run", return_value=Mock(returncode=0, stdout="version: 1.9.0+10")) as git:
+            with self.assertRaisesRegex(fdroid.SubmissionError, "pubspec.yaml.*1.9.0"):
+                self.prepare()
+            self.assertEqual(git.call_args.args[0], ["git", "show", f"{COMMIT}:apps/flutter/pubspec.yaml"])
+        with patch.object(fdroid, "flutter_version", return_value=11):
+            for broken in ["10 * %c + 2", "app-x86_64-release.apk", "--target-platform=android-arm64"]:
+                self.raw.return_value = split_recipe().replace(broken, "wrong")
+                with self.assertRaises(fdroid.SubmissionError):
+                    self.prepare()
+        self.assertFalse(self.published)
 
     def test_correction_updates_only_existing_request(self):
         pending = fdroid.update_recipe(self.recipe, {"version": VERSION, "commit": "old",

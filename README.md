@@ -417,6 +417,7 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 | `matrix shell notes` or `matrix shell open notes` | Start the shell if stopped and open a new terminal inside it. |
 | `pm shell notes ls /sandbox/notes` | Run one command from any host folder. The form `matrix shell notes ls /sandbox/notes` also works. |
 | `matrix shell --pick pwd` | Choose a local shell and run a command in it. |
+| `matrix shells project-manager codex resume` | Choose a saved conversation in this shell. Add `--last` to continue the latest one. |
 | `matrix shell config notes` | Read the applied Nix settings, including any automatic settings. |
 | `matrix shell package list notes` | Show the extra packages. Use `path`, `env` or `provider` in place of `package` to see those settings. |
 | `matrix shell stop notes` or `matrix shell start notes` | Stop or start the existing sandbox. It starts again at boot. |
@@ -437,7 +438,11 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 
 Extra packages, host shares and providers start empty. Proxy access starts off. Use real paths without symbolic links. For a single file, the service creates a hard link under `services.openshell.dataPath`, so the file must be on the same filesystem. Sharing a folder works across filesystems.
 
-**Keep important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards its private files. Removing an entry stops the managed sandbox. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
+**Conversations survive rebuilds.** Each named shell keeps its managed Codex and Claude Code folders on that machine under `services.openshell.dataPath/cli/shells/<name>/`. The first upgrade copies conversation data still in the old shell before replacing it. Later rebuilds refresh the instructions and selected skills. Plain `codex` and `claude` start new chats. Use `codex resume` or `claude --resume` in the same shell to choose a previous chat.
+
+Removing a shell stops it. Its saved agent folders remain available if you reuse the same name, even after `matrix clean --openshell`. Use a new name for an unrelated shell. If you redirect an agent's home or share any part of it through `paths`, arrange storage for that agent yourself.
+
+**Keep other important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards files outside persistent folders. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
 
 #### If shells report a transport error
 
@@ -502,7 +507,7 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 | `config.services.openshell.claudePackage`, `pkgs.codex` | The matching model provider and local relay settings. Selecting `pkgs.codex` installs `services.openshell.codexPackage` so the binary understands the shared shortcuts and model. |
 | `pkgs.notmuch` | With `environment.MAILDIR` set to a mail folder inside the shell, Notmuch keeps a private index and refreshes it before searches, counts, address lookups and message display. |
 
-When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history inside the sandbox. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
+When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history separate from the desktop. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
 
 #### Optional Matrix planner
 
@@ -888,11 +893,11 @@ For Flutter projects, pmc prefers `<project>/tools/flutter/bin/flutter` when ava
 
 | Destination | What pmc sends |
 |---|---|
-| `github` | The signed ARM64 APK and any checksum files on a new `vX.Y.Z` release. Push the source commit first. GitHub notes come from commit titles. |
+| `github` | The signed ARM64 APK and any checksum files, or the three APKs required by a split F-Droid release. Push the source commit first. GitHub notes come from commit titles. |
 | `myrepo` | The new APK and `fdroid` notes go straight to the configured repository. Each app needs its `apps/<app>.conf` and `.yml`. |
-| `fdroid` | A GitLab merge request on `fdroid/fdroiddata` with the pinned source and `fdroid` notes. Sign in with `glab`. pmc finds or creates a GitLab fork. Set `PMC_FDROID_FORK_ID` to select one by project number. For a new listing, provide `fdroid/<applicationId>.yml` or `builds/fdroid-<applicationId>.yml` with the build recipe. The manual wizard is available with `pmc fdroid --ask`. |
+| `fdroid` | A GitLab merge request on `fdroid/fdroiddata` with the build recipe pinned to the pushed commit. Sign in with `glab`. pmc finds or creates a GitLab fork. Set `PMC_FDROID_FORK_ID` to select one by project number. For a new listing, provide `fdroid/<applicationId>.yml` or `builds/fdroid-<applicationId>.yml` with the build recipe. The manual wizard is available with `pmc fdroid --ask`. |
 | `playstore` | A signed Android App Bundle and the `playstore` notes, submitted for review on `production` by default. Set `PMC_PLAY_TRACK` to choose another track. All projects use the shared `key-playstore` vault entry. |
-| `all` | All four destinations share one build. Only a selection that includes Play builds a bundle. |
+| `all` | Publish to all four destinations. Only a selection that includes Play builds a bundle. |
 
 **Set up Google Play once on the host**
 
@@ -907,7 +912,15 @@ pmc publish playstore --status
 
 To rotate the key, use `matrix vault key edit playstore` with the replacement JSON on standard input. Run `matrix vault pull` on other publishing hosts. After a reboot, pmc tries to refresh a missing vault copy automatically. It reads only the `key` field of `key-playstore` into the Play client at runtime. Existing projects can still use `secrets/playstore.json` when the entry is absent. A duplicate or invalid vault entry stops publication before the build.
 
-When F-Droid compares its build with the signed GitHub APK, run `pmc publish github fdroid` together or publish the matching APK on GitHub first. For corrections to that APK, use `pmc republish github fdroid` so both stores use the same higher version code.
+**Prepare F-Droid releases**
+
+Put the `fdroid` notes in the app's own `fastlane/metadata/android/<locale>/changelogs/<versionCode>.txt` files before committing. F-Droid reads those files from the app source. Myrepo receives the same notes directly from the release JSON. When updating an open request, pmc removes changelogs added for the old code by earlier versions of pmc.
+
+For Flutter recipes that build three APKs using `10 * %c + 1`, `+ 2` and `+ 3`, set the base code in `pubspec.yaml`. For example, `version: 2.3.0+42` gives ARM32 code 421, ARM64 code 422 and x86_64 code 423. Include `421.txt`, `422.txt` and `423.txt` for each language. Push that commit before publishing. A correction needs a higher base code in the new commit.
+
+Run `pmc publish github fdroid --version 2.3.0` or, for a correction, `pmc republish github fdroid --version 2.3.0`. For these split recipes pmc builds the three signed APKs from the pinned source in a fixed folder shared by the local and F-Droid build instructions. It saves the files in `builds/fdroid/` and attaches them to GitHub. Selecting myrepo or Play too runs the usual project build separately with the base code.
+
+Use `pmc publish fdroid` alone when GitHub already has the matching release. For split releases pmc checks all three public files against the tag, expected processor, version and signing key before submitting the recipe.
 
 `pmc publish --status` reads remote releases, app and test indexes, F-Droid merge requests and pipelines, and Play review states. It checks the GitHub APK for the version code and signing certificate. It reuses a local file with a matching GitHub checksum or downloads the APK to a temporary folder. Google Play can sign the APKs it distributes with a different key from the one used to upload a bundle.
 

@@ -679,7 +679,7 @@ let
               { action = "version"; desc = "Use a branch like v2.3.0, release/2.3.0 or 2.3.0, or override with --version 2.3.0"; }
               { action = "builds/release-2.3.0.json"; desc = "Required for every release, even with --output. Missing or invalid notes stop the build"; }
               { action = "example"; desc = ''{"version":"2.3.0","fdroid":{"en-US":"Export bookmarks."},"playstore":{"en-US":"Save your bookmarks."}}''; }
-              { action = "notes"; desc = "Supply 1–500 characters per language for the selected stores. F-Droid and myrepo share fdroid"; }
+              { action = "notes"; desc = "Supply 1–500 characters per language. Use fdroid for myrepo and the app's fastlane/metadata/android/<locale>/changelogs/<code>.txt files"; }
               { action = "version code"; desc = "Check the selected stores, local build history and the shared repository index for earlier Android version codes"; }
               { action = "reuse"; desc = "Recheck the saved APK from the same clean commit and version. Play also needs a matching saved bundle. Republish always rebuilds"; }
               { action = "optional fields"; desc = "Add applicationId or a numeric versionCode when automatic detection needs help"; }
@@ -690,14 +690,15 @@ let
           {
             section = "Destinations";
             items = [
-              { action = "github"; desc = "Use a pushed commit. Create vX.Y.Z with commit titles, the ARM64 APK and any checksum file"; }
+              { action = "github"; desc = "Create vX.Y.Z at the pushed commit with commit titles and the ARM64 APK or all F-Droid splits"; }
               { action = "myrepo"; desc = "Send the APK and localized fdroid notes directly. Keep the latest two versions of this app"; }
               { action = "fdroid"; desc = "Open a GitLab merge request on fdroiddata. A first submission needs fdroid/<applicationId>.yml or builds/fdroid-<applicationId>.yml"; }
-              { action = "reproducible builds"; desc = "When F-Droid checks the signed GitHub APK, include github or publish the matching APK first"; }
+              { action = "reproducible builds"; desc = "Use pmc publish github fdroid together or put all matching signed APKs on the GitHub release first"; }
+              { action = "Flutter splits"; desc = "Push the release version and base code in pubspec.yaml. The three-way F-Droid recipe builds ARM32, ARM64 and x86_64 in builds/fdroid/"; }
               { action = "GitLab fork"; desc = "Use your existing fdroiddata fork or create one. Set PMC_FDROID_FORK_ID to choose a specific fork by number"; }
               { action = "playstore"; desc = "Use the shared key-playstore vault entry to submit a signed AAB for review. The default track is production (PMC_PLAY_TRACK)"; }
               { action = "Play setup"; desc = "Import the service account JSON once with matrix vault key add playstore < secrets/playstore.json. Refresh other hosts with matrix vault pull"; }
-              { action = "all"; desc = "Build once for all four stores. Multiple names separated by commas or spaces select a subset"; }
+              { action = "all"; desc = "Publish to all four stores. Multiple names separated by commas or spaces select a subset"; }
               { action = "--status"; desc = "Show releases, signing fingerprints, F-Droid pipelines and Play review status. No build, edit or upload"; }
             ];
           }
@@ -713,7 +714,7 @@ let
             { action = "notes"; desc = "Reuse builds/release-X.Y.Z.json. The existing GitHub release text stays unchanged"; }
             { action = "github"; desc = "Move the tag to the corrected pushed commit and replace the release assets"; }
             { action = "myrepo"; desc = "Send the new ARM64 APK directly and replace the old build of this version"; }
-            { action = "fdroid"; desc = "Update only the matching open merge request. Check its pipeline with pmc publish fdroid --status"; }
+            { action = "fdroid"; desc = "Update the matching open request. For Flutter splits, push the increased base code and use pmc republish github fdroid"; }
             { action = "all"; desc = "Correct GitHub, myrepo and F-Droid. Google Play is always skipped"; }
           ];
         }];
@@ -732,7 +733,7 @@ let
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.2.0"
+      PMC_VERSION="2.3.0"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"

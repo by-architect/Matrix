@@ -56,7 +56,7 @@
 { config, pkgs, pkgs-unstable, lib, ... }:
 let
   cfg = config.services.openshell;
-  shellVolumes = lib.any (shell: shell.paths != [ ] || shell.skills != [ ]) cfg.shells;
+  shellVolumes = lib.any (shell: shell.paths != [ ] || shell.skills != [ ] || shell.agentHomes != [ ]) cfg.shells;
 
   home = config.users.users.${cfg.user}.home;   # the main user's
 
