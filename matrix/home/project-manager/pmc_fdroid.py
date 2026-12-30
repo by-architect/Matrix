@@ -1,4 +1,4 @@
-"""Publish one pinned Android build through a GitLab fdroiddata merge request."""
+"""Publish a pinned Android release through a GitLab fdroiddata merge request."""
 
 import argparse
 import json
@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 from urllib.parse import quote, urlencode
+from zipfile import BadZipFile, ZipFile
 
 import requests
 import yaml
@@ -17,6 +18,8 @@ import yaml
 
 UPSTREAM = 36528  # gitlab.com/fdroid/fdroiddata
 PROJECT = "fdroid/fdroiddata"
+FLUTTER_TARGETS = {"armeabi-v7a": "android-arm", "arm64-v8a": "android-arm64", "x86_64": "android-x64"}
+SPLIT_OPERATIONS = [f"10 * %c + {n}" for n in range(1, 4)]
 
 
 class SubmissionError(Exception):
@@ -119,6 +122,96 @@ def binary_policy(recipe):
     if github:
         policy["githubBinary"] = github[1]
     return policy
+
+
+def flutter_version(commit, subdir, version):
+    """checkupdates reads the tagged source, regardless of local Flutter flags."""
+    path = str(Path(subdir) / "pubspec.yaml")
+    if not re.fullmatch(r"(?:[\w.-]+/)*pubspec\.yaml", path) or ".." in Path(path).parts:
+        raise SubmissionError("Invalid Flutter project directory in the F-Droid recipe.")
+    result = subprocess.run(["git", "show", f"{commit}:{path}"], text=True, capture_output=True, timeout=30)
+    if result.returncode:
+        raise SubmissionError(f"F-Droid needs {path} in the pushed release commit.")
+    manifest = yaml.safe_load(result.stdout)
+    value = str(manifest.get("version", "")) if isinstance(manifest, dict) else ""
+    name, _, number = value.partition("+")
+    if name != version or not re.fullmatch(r"[1-9][0-9]{0,9}", number):
+        raise SubmissionError(f"{path} in the release commit says {value or 'no version'}. "
+                              f"Set version: {version}+<code>, commit and push it before publishing to F-Droid.")
+    return int(number)
+
+
+def split_template(entry, app, root):
+    """Use the same absolute path locally and in F-Droid's Dart snapshot."""
+    entry = dict(entry)
+    subdir = Path(entry.get("subdir", "."))
+    for key in ("prebuild", "build"):
+        commands = entry.get(key, [])
+        if not commands:
+            continue
+        steps = commands if isinstance(commands, list) else [commands]
+        if any(step.startswith("export repo=") for step in steps):
+            steps = [f"export repo={root}" if step.startswith("export repo=") else step for step in steps]
+        else:
+            # F-Droid starts both steps in the app subdirectory.
+            up = "/".join([".."] * (len(subdir.parts) + 1))
+            steps = [f"export repo={root}", f"cd {up}", f"mv {app} $repo", f"pushd {Path('$repo') / subdir}",
+                     *steps, "popd", f"mv $repo {app}"]
+        entry[key] = steps
+    # A recipe using the GitHub runner's checkout used to need these privileges.
+    if entry.get("sudo") and all(re.fullmatch(r"mkdir -p /home/runner/work/[\w.-]+|chown -R vagrant /home/runner", s)
+                                 for s in entry["sudo"]):
+        del entry["sudo"]
+    return entry
+
+
+def plan_flutter(plan, recipe, upstream):
+    """Recover the accepted split recipes even when a pending update dropped them."""
+    pending_single = plan["request"] and "--split-per-abi" not in str(last_build(recipe).get("build", ""))
+    template = upstream if upstream and pending_single else recipe
+    latest = last_build(template)
+    if "--split-per-abi" not in str(latest.get("build", "")):
+        source = recipe.get("UpdateCheckData", "").partition("|")[0]
+        if Path(source).name == "pubspec.yaml":
+            plan["sourceCode"] = flutter_version(plan["commit"], str(Path(source).parent), plan["version"])
+        return
+    operations = template.get("VercodeOperation")
+    if operations != SPLIT_OPERATIONS or recipe.get("VercodeOperation", operations) != operations:
+        raise SubmissionError("Unsupported Flutter VercodeOperation. Check the three split version codes.")
+    subdir = latest.get("subdir", ".")
+    code = flutter_version(plan["commit"], subdir, plan["version"])
+    if code * 10 + 3 > 2100000000:
+        raise SubmissionError("The split APK version codes exceed Android's limit.")
+    root = f"/tmp/pmc-fdroid-{plan['app']}"
+    splits = {}
+    group = [b for b in template["Builds"] if b["versionName"] == latest["versionName"]]
+    for n, (abi, target) in enumerate(FLUTTER_TARGETS.items(), 1):
+        matches = [b for b in group if b.get("output") == f"build/app/outputs/flutter-apk/app-{abi}-release.apk"]
+        if len(matches) != 1:
+            raise SubmissionError(f"Missing or ambiguous F-Droid recipe for {abi}.")
+        entry = matches[0]
+        command = f"flutter build apk --release --split-per-abi --target-platform={target}"
+        commands = entry.get("build", [])
+        if isinstance(commands, str):
+            commands = [commands]
+        if (entry.get("disable") or entry.get("subdir", ".") != subdir
+                or int(entry["versionCode"]) != int(latest["versionCode"]) // 10 * 10 + n
+                or not any(step.endswith(command) for step in commands)):
+            raise SubmissionError(f"Check the Flutter split build and version code for {abi}.")
+        splits[abi] = {"platform": target, "code": code * 10 + n, "entry": split_template(entry, plan["app"], root)}
+    if len(group) != len(splits):
+        raise SubmissionError("Unexpected additional F-Droid builds for this release.")
+    plan.update(binary_policy(template))
+    plan.update(splits=splits, sourceCode=code, subdir=subdir, splitRoot=root,
+                disableJniBuildId="--build-id=none" in str(latest.get("prebuild", "")))
+    # Only the split codes include the processor digit. An earlier one-APK
+    # submission already used a base code and may have overtaken upstream.
+    if upstream or plan["request"]:
+        previous = int(last_build(upstream)["versionCode"]) // 10 if upstream else 0
+        if plan["request"]:
+            pending = int(last_build(recipe)["versionCode"])
+            previous = max(previous, pending if pending_single else pending // 10)
+        plan["previousBase"] = previous
 
 
 def find_request(app, version, username):
@@ -266,42 +359,34 @@ def prepare(work, app, version, commit, builds, *, republish, custom):
         "oldCode": old_code, "upstream": upstream_sha, "exists": bool(live),
         "fork": fork["id"] if fork else None, "request": mr["iid"] if mr else None,
         "branch": mr["source_branch"] if mr else f"{app}-{version}",
-        "sha": mr["sha"] if mr else None, "changes": [d["new_path"] for d in diffs],
+        "sha": mr["sha"] if mr else None, "added": [d["new_path"] for d in diffs if d.get("new_file")],
     }
     if not custom:
         plan.update(binary_policy(recipe))
+        plan_flutter(plan, recipe, upstream)
     if plan["fork"]:
         check_branch(plan["fork"], plan["branch"], plan["sha"])
     (work / "fdroid.json").write_text(json.dumps(plan), encoding="utf-8")
 
 
-def update_recipe(base, plan, code):
-    """Leave existing builds and comments untouched. Replace only the pending build."""
-    recipe = read_recipe(base)
-    previous = last_build(recipe)
-    entry = dict(build_template(recipe))
+def release_build(recipe, plan, template, code, abi=""):
+    entry = dict(template, versionName=plan["version"], versionCode=code, commit=plan["commit"])
     if entry.get("disable"):
         raise SubmissionError("The latest F-Droid build is disabled. Update the recipe first.")
-    entry.update(versionName=plan["version"], versionCode=code, commit=plan["commit"])
-    if plan.get("githubBinary") and plan.get("apk"):
-        name = plan["apk"]
+    if plan.get("githubBinary") and plan.get("apks"):
+        name = plan["apks"][abi]
         if not re.fullmatch(r"[\w.+-]+\.apk", name, re.ASCII) or plan["version"] not in name:
             raise SubmissionError("Use a versioned APK filename for the F-Droid binary link.")
         pattern = name.replace(plan["version"], "%v", 1)
         binary = f"https://github.com/{plan['githubBinary']}/releases/download/v%v/{pattern}"
         if entry.get("binary") or recipe.get("Binaries") != binary:
             entry["binary"] = binary
-    split_flutter = False
+    if abi:
+        return entry
     if entry.get("gradle"):
         entry.update(forceversion=True, forcevercode=True)
     elif "flutter build apk" in str(entry.get("build", "")):
         # F-Droid runs the recipe in a fresh checkout without pmc's flags.
-        split_flutter = "--split-per-abi" in str(entry["build"])
-        if split_flutter:
-            # A single ARM64 build uses the app's unmodified Android code.
-            # Keep old split builds and their individual download URLs.
-            entry["output"] = re.sub(r"-(?:arm64-v8a|armeabi-v7a|x86_64|x86)-", "-", entry["output"])
-
         # Targeting one Flutter architecture still includes every ABI in
         # third-party Android libraries. Filter those in F-Droid's clean
         # checkout, just before Flutter runs in the app directory.
@@ -313,32 +398,47 @@ def update_recipe(base, plan, code):
             if "flutter build apk" not in line:
                 steps.append(line)
                 continue
-            line = re.sub(r"\s+--split-per-abi\b", "", line)
             line = re.sub(r"\s+--(?:build-name|build-number|target-platform)(?:=|\s+)\S+", "", line)
             if filter_native not in steps:
                 steps.append(filter_native)
             steps.append(line.replace("flutter build apk", "flutter build apk --target-platform=android-arm64 "
                                       "--build-name=$$VERSION$$ --build-number=$$VERCODE$$"))
         entry["build"] = steps
+    return entry
+
+
+def update_recipe(base, plan, code):
+    """Keep unrelated metadata and replace the entire pending version on a retry."""
+    recipe = read_recipe(base)
+    previous = last_build(recipe)
+    if plan.get("splits"):
+        entries = [release_build(recipe, plan, spec["entry"], spec["code"], abi)
+                   for abi, spec in plan["splits"].items()]
+    else:
+        entries = [release_build(recipe, plan, build_template(recipe), code)]
     # Use YAML source positions to retain comments and all unrelated fields.
     lines, builds, stop = build_lines(base)
-    new = yaml.dump([entry], Dumper=RecipeDumper, allow_unicode=True, sort_keys=False, width=1000)
+    new = yaml.dump(entries, Dumper=RecipeDumper, allow_unicode=True, sort_keys=False, width=1000)
     indent = " " * builds.start_mark.column
     new = "\n".join(indent + line for line in new.rstrip().splitlines()) + "\n"
     start = stop
     if plan["request"] or not plan["exists"]:
         if previous != recipe["Builds"][-1]:
             raise SubmissionError("The last F-Droid entry does not match the requested version.")
-        start = builds.value[-1].start_mark.line
+        index = len(recipe["Builds"]) - 1
+        while plan.get("splits") and index and recipe["Builds"][index - 1]["versionName"] == previous["versionName"]:
+            index -= 1
+        start = builds.value[index].start_mark.line
     else:
         new = "\n" + new
     lines[start:stop] = [new]
     result = "".join(lines)
-    if split_flutter and "VercodeOperation" in recipe:
-        result = re.sub(r"^VercodeOperation:.*\n(?:[ \t]+-.*\n)*", "", result, flags=re.MULTILINE)
-        if "VercodeOperation" in read_recipe(result):
-            raise SubmissionError("Check the old split APK version code settings in the F-Droid recipe.")
-    for key, value in (("CurrentVersion", plan["version"]), ("CurrentVersionCode", code)):
+    if plan.get("splits") and "VercodeOperation" not in recipe:
+        operations = "VercodeOperation:\n" + "".join(f"  - {op}\n" for op in SPLIT_OPERATIONS)
+        result = re.sub(r"^(?=UpdateCheckData:|CurrentVersion:)", operations, result, count=1, flags=re.MULTILINE)
+        if read_recipe(result).get("VercodeOperation") != SPLIT_OPERATIONS:
+            raise SubmissionError("Cannot restore VercodeOperation in the pending F-Droid recipe.")
+    for key, value in (("CurrentVersion", plan["version"]), ("CurrentVersionCode", entries[-1]["versionCode"])):
         result, count = re.subn(rf"^{key}:.*$", f"{key}: {value}", result, flags=re.MULTILINE)
         if not count:
             result += f"\n{key}: {value}\n"
@@ -346,7 +446,11 @@ def update_recipe(base, plan, code):
 
 
 def checked_recipe(work, plan, code, *, preview=False):
-    if code <= int(plan["previousCode"] or 0):
+    if plan.get("sourceCode", code) != code:
+        raise SubmissionError(f"F-Droid reads {plan['version']}+{plan['sourceCode']} from pubspec.yaml. "
+                              f"Commit and push version: {plan['version']}+{code} before publishing.")
+    codes = [spec["code"] for spec in plan.get("splits", {}).values()] or [code]
+    if codes[0] <= int(plan["previousCode"] or 0) or code <= plan.get("previousBase", 0):
         raise SubmissionError("The F-Droid build needs a higher version code.")
     if plan["custom"]:
         name = "recipe.in" if preview else "fdroid-ready.yml"
@@ -355,7 +459,7 @@ def checked_recipe(work, plan, code, *, preview=False):
         content = update_recipe((work / "fdroid-base.yml").read_text(encoding="utf-8"), plan, code)
     recipe = read_recipe(content)
     entry = last_build(recipe)
-    if str(entry["versionName"]) != plan["version"] or int(entry["versionCode"]) != code:
+    if str(entry["versionName"]) != plan["version"] or int(entry["versionCode"]) != codes[-1]:
         raise SubmissionError("The F-Droid recipe disagrees with the new APK.")
     if not plan["custom"] and str(entry["commit"]) != plan["commit"]:
         raise SubmissionError("The F-Droid recipe does not point at this commit.")
@@ -367,25 +471,53 @@ def checked_recipe(work, plan, code, *, preview=False):
                             stdout=subprocess.PIPE, text=True, timeout=60, cwd=work)
     if result.returncode or not result.stdout:
         raise SubmissionError("F-Droid rejected the metadata. Check the recipe before retrying.")
-    parsed = last_build(read_recipe(result.stdout))
-    if int(parsed["versionCode"]) != code or str(parsed["versionName"]) != plan["version"]:
-        raise SubmissionError("F-Droid did not recognize the new build.")
+    parsed = read_recipe(result.stdout)["Builds"][-len(codes):]
+    if [int(b["versionCode"]) for b in parsed] != codes or any(str(b["versionName"]) != plan["version"] for b in parsed):
+        raise SubmissionError("F-Droid did not recognize all the new builds.")
     if not plan["custom"]:
         # GitLab checks F-Droid's exact YAML formatting, including long
         # shell commands. Use that formatting only for the new build.
         lines, builds, stop = build_lines(content)
         formatted, new_builds, end = build_lines(result.stdout)
-        lines[builds.value[-1].start_mark.line:stop] = formatted[new_builds.value[-1].start_mark.line:end]
+        lines[builds.value[-len(codes)].start_mark.line:stop] = formatted[new_builds.value[-len(codes)].start_mark.line:end]
         content = "".join(lines)
-        if last_build(read_recipe(content)) != parsed:
-            raise SubmissionError("F-Droid reformatted a different build. Check the order of Builds.")
+        if read_recipe(content)["Builds"][-len(codes):] != parsed or any(str(b["commit"]) != plan["commit"] for b in parsed):
+            raise SubmissionError("F-Droid reformatted different builds. Check the order of Builds.")
     return content, entry
+
+
+def split_references(plan, files):
+    """A different path to the generated registrant changes libapp.so."""
+    expected = (Path(plan["splitRoot"]) / plan["subdir"]).as_uri().encode()
+    result = {}
+    for path in map(Path, files):
+        abi = next((key for key in plan["splits"] if path.name.endswith(f"-{key}.apk")), None)
+        if not abi or abi in result:
+            raise SubmissionError(f"Unexpected or duplicate F-Droid APK: {path.name}.")
+        try:
+            with ZipFile(path) as archive:
+                snapshot = archive.read(f"lib/{abi}/libapp.so")
+        except (BadZipFile, KeyError) as error:
+            raise SubmissionError(f"Missing Flutter snapshot in {path.name}.") from error
+        marker = b"/.dart_tool/flutter_build/dart_plugin_registrant.dart"
+        if marker in snapshot and expected + marker not in snapshot:
+            raise SubmissionError(f"{path.name} was built in a different directory. Rebuild with github fdroid.")
+        result[abi] = path.name
+    if result.keys() != plan["splits"].keys():
+        raise SubmissionError("F-Droid requires a signed APK for each processor.")
+    return result
 
 
 def check(work, code, apk=None):
     plan = json.loads((work / "fdroid.json").read_text(encoding="utf-8"))
     if apk:
-        plan["apk"] = apk
+        files = [apk] if isinstance(apk, str) else apk
+        if plan.get("splits"):
+            plan["apks"] = split_references(plan, files)
+        elif len(files) == 1:
+            plan["apks"] = {"": files[0]}
+        else:
+            raise SubmissionError("Expected a single reference APK for this recipe.")
     checked_recipe(work, plan, code, preview=True)
     if apk:
         (work / "fdroid.json").write_text(json.dumps(plan), encoding="utf-8")
@@ -394,26 +526,23 @@ def check(work, code, apk=None):
 def submit(work, code):
     plan = json.loads((work / "fdroid.json").read_text(encoding="utf-8"))
     app, version, branch = plan["app"], plan["version"], plan["branch"]
-    if plan.get("githubBinary") and not plan.get("apk"):
-        raise SubmissionError("Missing the verified GitHub filename for this F-Droid build.")
+    if plan.get("githubBinary") and not plan.get("apks"):
+        raise SubmissionError("Missing verified GitHub filenames for this F-Droid build.")
     content, entry = checked_recipe(work, plan, code)
     path = f"metadata/{app}.yml"
     actions = [{"action": "update" if plan["exists"] or plan["request"] else "create",
                 "file_path": path, "content": content}]
-    if not plan["custom"]:
-        prefix = f"metadata/{app}/"
-        for note in sorted((work / "notes").glob("*.txt")):
-            location = f"{prefix}{note.stem}/changelogs/{code}.txt"
-            actions.append({"action": "create", "file_path": location,
-                            "content": note.read_text(encoding="utf-8")})
-        for old in plan["changes"]:
-            if old.startswith(prefix) and old.endswith(f"/changelogs/{plan['oldCode']}.txt"):
+    # Fastlane changelogs belong to the app. Undo only files added for the
+    # old code by an earlier submission, never an existing upstream file.
+    if plan["request"] and not plan["custom"]:
+        for old in plan["added"]:
+            if re.fullmatch(rf"metadata/{re.escape(app)}/[\w-]+/changelogs/{plan['oldCode']}\.txt", old):
                 actions.append({"action": "delete", "file_path": old})
     fork = ensure_fork(plan["fork"])
     check_branch(fork, branch, plan["sha"])
     message = f"Update {app} to {version}" if plan["exists"] else f"New App: {app}"
-    description = f"{app} {version} ({code})\n\nSource commit: {entry['commit']}"
-    update = {"branch": branch, "commit_message": f"{message} ({code})", "actions": actions}
+    description = f"{app} {version} ({entry['versionCode']})\n\nSource commit: {entry['commit']}"
+    update = {"branch": branch, "commit_message": f"{message} ({entry['versionCode']})", "actions": actions}
     if plan["request"]:
         mr = api(f"projects/{UPSTREAM}/merge_requests/{plan['request']}")
         if (mr["state"] != "opened" or mr["sha"] != plan["sha"] or mr["source_branch"] != branch
@@ -455,7 +584,7 @@ def main():
         send.add_argument("work", type=Path)
         send.add_argument("code", type=int)
         if name == "check":
-            send.add_argument("--apk")
+            send.add_argument("--apk", action="append")
     args = vars(parser.parse_args())
     action = args.pop("command")
     if action == "submit":

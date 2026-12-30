@@ -51,4 +51,6 @@ Files:
 ```
 
 - Include `applicationId` or a numeric `versionCode` only when needed. Check `pmc publish --status` for existing releases and signing fingerprints. Keep project signing keys in `secrets/`. Google Play uses the shared `key-playstore` vault entry on the publishing host.
+- When preparing an app for F-Droid, put each language's `fdroid` notes in the app repository at `fastlane/metadata/android/<locale>/changelogs/<versionCode>.txt`. Preserve existing translations. Keep changelogs out of fdroiddata.
+- For Flutter, check the F-Droid recipe against the app's Android build settings. Set the release version and base code in the app's `pubspec.yaml`. For the three splits using `10 * %c + 1`, `+ 2` and `+ 3`, a base code of 42 needs changelogs for 421, 422 and 423. Include the source changes in the app's commit draft. The user must commit and push before publishing.
 - Preparing notes alone does not authorize a release. Publish only when asked. For a correction, keep the version name and notes and use `pmc republish <destination>`. It raises the Android version code and skips Google Play.

@@ -15,6 +15,8 @@ FDROID_PROJECT=36528 # gitlab.com/fdroid/fdroiddata
 FDROID_APK=""
 FDROID_CODE=""
 FDROID_GITHUB=""
+FDROID_SPLIT=0
+FDROID_REFERENCES=()
 
 selected() { in_list "$1" "${SELECTED[@]}"; }
 
@@ -402,28 +404,36 @@ remote_build_info() {
   if (( code > ${REMOTE_CODE:-0} )); then REMOTE_CODE="$code"; REMOTE_VERSION="$version"; fi
 }
 
-# A GitHub release doesn't expose its APK signing certificate. Inspect the
-# actual signed APK and prefer arm64 when older releases have several files.
-github_apk_info() {
-  local record="$1" tag asset file cert digest local_apk expected="${RELEASE_APP:-$APP_ID}"
-  tag="$(jq -r '.tag_name' <<< "$record")"
-  [[ -n $tag && $tag != -* ]] || die "Invalid GitHub release tag."
-  asset="$(jq -r '[.assets[].name | select(endswith(".apk"))] | sort_by(contains("arm64") | not) | .[0] // empty' <<< "$record")"
+github_apk_file() {
+  local record="$1" release="$2" asset="$3" file digest local_apk dir
+  [[ -n $release && $release != -* ]] || die "Invalid GitHub release tag."
   [[ -n $asset && $asset != */* && $asset != *[\*\?\[]* && $asset != *$'\n'* ]] ||
-    die "No identifiable APK on $tag. Check the GitHub release."
+    die "No identifiable APK on $release. Check the GitHub release."
   mkdir -p "$WORK/published"
   file="$WORK/published/$asset"
   digest="$(jq -r --arg asset "$asset" '.assets[] | select(.name == $asset) | .digest // empty' <<< "$record")"
-  local_apk="$(default_output_dir)/$asset"
-  if [[ $digest =~ ^sha256:[a-f0-9]{64}$ && -f $local_apk && $digest == "sha256:$(sha256sum "$local_apk" | cut -d' ' -f1)" ]]; then
-    file="$local_apk"
-  else
-    gh release download "$tag" -R "$GH_REPO" -p "$asset" -D "$WORK/published" --clobber >/dev/null ||
-      die "Cannot read $asset on $tag. Check GitHub access."
-    if [[ -n $digest && $digest != "sha256:$(sha256sum "$file" | cut -d' ' -f1)" ]]; then
-      die "The download of $asset does not match GitHub's checksum."
+  dir="$(default_output_dir)"
+  for local_apk in "$dir/$asset" "$dir/fdroid/$asset"; do
+    if [[ $digest =~ ^sha256:[a-f0-9]{64}$ && -f $local_apk && ! -L $local_apk &&
+          $digest == "sha256:$(sha256sum "$local_apk" | cut -d' ' -f1)" ]]; then
+      printf '%s\n' "$local_apk"
+      return
     fi
+  done
+  gh release download "$release" -R "$GH_REPO" -p "$asset" -D "$WORK/published" --clobber >/dev/null ||
+    die "Cannot read $asset on $release. Check GitHub access."
+  if [[ -n $digest && $digest != "sha256:$(sha256sum "$file" | cut -d' ' -f1)" ]]; then
+    die "The download of $asset does not match GitHub's checksum."
   fi
+  printf '%s\n' "$file"
+}
+
+# GitHub has no signing certificate field. Inspect the actual signed APK.
+github_apk_info() {
+  local record="$1" tag asset file cert code expected="${RELEASE_APP:-$APP_ID}"
+  tag="$(jq -r '.tag_name' <<< "$record")"
+  asset="$(jq -r '[.assets[].name | select(endswith(".apk"))] | sort_by(contains("arm64") | not) | .[0] // empty' <<< "$record")"
+  file="$(github_apk_file "$record" "$tag" "$asset")" || die "Cannot verify the GitHub APK on $tag."
   cert="$(cert_sha "$file")"
   [[ -n $cert && $(signature_status "$file") == release ]] || die "Cannot verify the signing certificate of $asset."
   read_apk_info "$file"
@@ -442,7 +452,15 @@ github_apk_info() {
     FDROID_CODE="$VERSION_CODE"
     remote_build_info "GitHub $tag" "$VERSION_NAME" "" "$cert"
   else
-    remote_build_info "GitHub $tag" "$VERSION_NAME" "$VERSION_CODE" "$cert"
+    code="$VERSION_CODE"
+    # Compare the base version from pubspec with the previous base, not
+    # the higher, per-processor Android code of the GitHub reference.
+    if (( FDROID_SPLIT )) && [[ $asset == *-arm64-v8a.apk && $code =~ ^[1-9][0-9]*2$ ]] &&
+        jq -e --arg stem "${asset%-arm64-v8a.apk}" '
+          [.assets[].name] | index($stem+"-armeabi-v7a.apk") and index($stem+"-x86_64.apk")' <<< "$record" >/dev/null; then
+      code=$((code / 10))
+    fi
+    remote_build_info "GitHub $tag" "$VERSION_NAME" "$code" "$cert"
   fi
   if (( STATUS_ONLY )); then
     info "$APP_ID  signing certificate: $cert"
@@ -608,10 +626,13 @@ prepare_code() {
   done < <(release_history)
   if [[ -n $FDROID_CODE ]]; then
     if [[ ! $FDROID_CODE =~ ^[1-9][0-9]{0,9}$ ]] || (( FDROID_CODE <= floor || FDROID_CODE > 2100000000 )); then
+      if (( FDROID_SPLIT )); then
+        die "Commit and push version: $REQUESTED_VERSION+$((floor + 1)) or higher in pubspec.yaml for F-Droid."
+      fi
       die "The GitHub APK code must exceed $floor for F-Droid. Include github to correct the binary too."
     fi
     if [[ -n $code && $code != "$FDROID_CODE" && $REPUBLISH == 0 ]]; then
-      die "versionCode in $RELEASE_SPEC must match the GitHub APK ($FDROID_CODE)."
+      die "versionCode in $RELEASE_SPEC must match the F-Droid source or reference ($FDROID_CODE)."
     fi
     code="$FDROID_CODE"
   elif (( REPUBLISH )); then
@@ -639,7 +660,7 @@ prepare_code() {
 }
 
 fdroid_prepare() {
-  local summary reference commit
+  local summary reference commit abi asset file
   local -a signers=()
   need glab
   FDROID_SCRIPT="$(find_script publish apk fdroid)"
@@ -649,7 +670,13 @@ fdroid_prepare() {
   "$PMC_FDROID" prepare "$WORK" "$APP_ID" "$REQUESTED_VERSION" "$RELEASE_COMMIT" \
     "$(default_output_dir)" "${flags[@]}" || die "Could not prepare the F-Droid submission."
   summary="$WORK/fdroid.json"
-  remote_build_info F-Droid "$(jq -r '.previousVersion // empty' "$summary")" "$(jq -r '.previousCode // empty' "$summary")"
+  if jq -e '.splits' "$summary" >/dev/null; then
+    FDROID_SPLIT=1
+    FDROID_CODE="$(jq -er .sourceCode "$summary")"
+    info "F-Droid APKs: $(jq -r '.splits | to_entries | map("\(.key) (\(.value.code))") | join(", ")' "$summary")"
+  fi
+  remote_build_info F-Droid "$(jq -r '.previousVersion // empty' "$summary")" \
+    "$(jq -r '.previousBase // .previousCode // empty' "$summary")"
   mapfile -t signers < <(jq -r '.allowedSigners[]?' "$summary")
   if (( ${#signers[@]} == 1 )); then remote_build_info "F-Droid binary" "" "" "${signers[0]}"; fi
   FDROID_GITHUB="$(jq -r '.githubBinary // empty' "$summary")"
@@ -664,7 +691,17 @@ fdroid_prepare() {
         die "The GitHub reference for F-Droid must be a published $RELEASE_TAG release."
       commit="$(github_tag_commit "$RELEASE_TAG")" || die "Cannot verify $RELEASE_TAG."
       [[ $commit == "$RELEASE_COMMIT" ]] || die "F-Droid needs the same commit as the signed GitHub APK."
-      github_apk_info "$reference" reference
+      if (( FDROID_SPLIT )); then
+        while read -r abi; do
+          asset="$(jq -er --arg abi "$abi" '[.assets[].name | select(endswith("-"+$abi+".apk"))] |
+            select(length == 1) | .[0]' <<< "$reference")" ||
+            die "F-Droid needs one $abi APK on $RELEASE_TAG. Include github when correcting the release."
+          file="$(github_apk_file "$reference" "$RELEASE_TAG" "$asset")" || die "Cannot read $asset."
+          FDROID_REFERENCES+=("$file")
+        done < <(jq -r '.splits | keys[]' "$summary")
+      else
+        github_apk_info "$reference" reference
+      fi
     fi
   fi
 }
@@ -680,11 +717,84 @@ fdroid_send() {
   fdroid_status "$request"
 }
 
+# The release commit is already public. Point out missing Fastlane files
+# without writing a dirty checkout or sending the notes to fdroiddata.
+fdroid_source_notes() {
+  local note locale code path
+  [[ -z $FDROID_SCRIPT && -d $RELEASE_SOURCE/fastlane/metadata/android ]] || return 0
+  local -a codes=("$SET_CODE")
+  if (( FDROID_SPLIT )); then
+    mapfile -t codes < <(jq -r '.splits[].code' "$WORK/fdroid.json")
+  fi
+  for note in "$WORK"/notes/*.txt; do
+    locale="${note##*/}"
+    for code in "${codes[@]}"; do
+      path="fastlane/metadata/android/${locale%.txt}/changelogs/$code.txt"
+      if ! git -C "$RELEASE_SOURCE" cat-file -e "$RELEASE_COMMIT:$path" 2>/dev/null; then
+        caution "F-Droid release notes missing from the app commit: $path"
+      fi
+    done
+  done
+}
+
 fdroid_project() {
   run_script "$FDROID_SCRIPT" PMC_ANSWER_VERSION="$SET_NAME" PMC_ANSWER_VERSIONCODE="$SET_CODE" \
     PMC_ANSWER_COMMIT="$RELEASE_COMMIT" PMC_ANSWER_FILES="${2:-}" PMC_ANSWER_NOTES="$WORK/notes" \
     PMC_ANSWER_UPLOAD="$1" PMC_FDROID_WORK="$WORK" PMC_REPUBLISH="$REPUBLISH" ||
     die "The project's F-Droid step failed."
+}
+
+# The Dart snapshot includes the absolute project path. Extract only the
+# pinned sources in a private directory at the same path as the recipe.
+# Never execute shell commands from a downloaded recipe on the host.
+build_fdroid_splits() (
+  local plan="$WORK/fdroid.json" root subdir abi platform apk name
+  local SCRIPT_HOME PROJECT_TYPE=flutter
+  SCRIPT_HOME="$(projects_root)"
+  root="$(jq -er .splitRoot "$plan")"
+  subdir="$(jq -er .subdir "$plan")"
+  [[ $root == "/tmp/pmc-fdroid-$RELEASE_APP" ]] || die "Unexpected F-Droid build path."
+  cd "$RELEASE_SOURCE/$subdir"
+  select_key
+  unset ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
+  mkdir -m 700 "$root" || die "F-Droid build folder $root already exists. Check for a running build."
+  trap 'rm -rf -- "$root"' EXIT
+  git -C "$RELEASE_SOURCE" archive "$RELEASE_COMMIT" | tar -x -C "$root" ||
+    die "Cannot extract the F-Droid source commit."
+  cd "$root/$subdir"
+  check_flutter_version
+  export PUB_CACHE="$PWD/.pub-cache"
+  run_flutter pub get --enforce-lockfile || die "Flutter could not install the locked dependencies."
+  if jq -e .disableJniBuildId "$plan" >/dev/null; then
+    sed -i -e '/^cmake_minimum_required/a add_link_options("LINKER:--build-id=none")' \
+      "$PUB_CACHE"/hosted/pub.dev/jni-*/src/CMakeLists.txt || die "Cannot match F-Droid's native library settings."
+  fi
+  mkdir -p "$OUTPUT"
+  while IFS=$'\t' read -r abi platform; do
+    step "F-Droid $abi"
+    run_flutter build apk --release --split-per-abi --target-platform="$platform" ||
+      die "Flutter could not build the $abi APK."
+    apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
+    [[ -f $apk ]] || die "Flutter did not produce $apk."
+    read_apk_info "$apk"
+    name="$(output_name release "$abi" release)"
+    sign_apk "$apk" "$OUTPUT/$name.apk"
+  done < <(jq -r '.splits | to_entries[] | [.key, .value.platform] | @tsv' "$plan")
+)
+
+fdroid_split_files() {
+  # A normal ARM64 build can have the same filename and a different code.
+  local BUILD_AAB=0 destination
+  if (( ${#FDROID_REFERENCES[@]} )); then
+    BUILT_FILES=("${FDROID_REFERENCES[@]}")
+    verify_build fdroid
+    clean_release_source
+  else
+    destination="$(output_dir)"
+    local OUTPUT="$destination/fdroid"
+    build_for_stores fdroid
+    FDROID_REFERENCES=("${BUILT_FILES[@]}")
+  fi
 }
 
 require_arm64() {
@@ -713,8 +823,12 @@ android_build_commit() {
 # store the digest of the options, never a key path or credential.
 android_build_record() {
   local type="$1" commit="$2" dir="$3" script builder="" options
-  script="$(find_script build apk "$type")"
-  if [[ -f $script ]]; then builder="$(sha256sum < "$script")" || return 1; fi
+  if [[ $type == fdroid ]]; then
+    builder="$(jq -cS .splits "$WORK/fdroid.json" | sha256sum)" || return 1
+  else
+    script="$(find_script build apk "$type")"
+    if [[ -f $script ]]; then builder="$(sha256sum < "$script")" || return 1; fi
+  fi
   options="$(printf '%s\0' "$builder" "${MODULE:-$(state_get module)}" "${FLAVOR_OPT:-$(state_get flavor)}" \
     "$KEY" "${ANDROID_KEY_ALIAS:-}" | sha256sum)"
   printf '%s/.pmc-%s-%s-%s.tsv\n' "$dir" "$type" "$commit" "${options%% *}"
@@ -777,13 +891,13 @@ reuse_android_build() {
   {
     IFS=$'\t' read -r id version code || return 1
     [[ $code =~ ^[1-9][0-9]{0,9}$ ]] || return 1
-    if [[ $type == release ]]; then
+    if [[ $type != test ]]; then
       [[ $version == "$SET_NAME" && $code == "$SET_CODE" && ( -z $RELEASE_APP || $id == "$RELEASE_APP" ) ]] || return 1
     fi
     while IFS=$'\t' read -r digest name; do
       [[ $name != */* && $name != *[[:cntrl:]]* && $digest =~ ^[a-f0-9]{64}$ ]] || return 1
       case "${name,,}" in
-        *.apk) [[ -z $apk ]] || return 1; apk="$digest" ;;
+        *.apk) [[ -z $apk || $type == fdroid ]] || return 1; apk="$digest" ;;
         *.aab) (( BUILD_AAB )) || continue; [[ -z $bundle ]] || return 1; bundle="$digest" ;;
         *sha256sums.txt|*.sha256) ;;
         *) return 1 ;;
@@ -796,6 +910,7 @@ reuse_android_build() {
     done
   } < "$record"
   [[ -n $apk && ( $BUILD_AAB == 0 || -n $bundle ) ]] || return 1
+  if [[ $type == fdroid && ${#files[@]} != 3 ]]; then return 1; fi
   if [[ $type == test ]]; then
     current_test_build "$id" "$version" "$code" "$apk" || return 1
     SET_NAME="$version"
@@ -813,11 +928,16 @@ build_for_stores() {
   commit="$(android_build_commit || true)"
   if reuse_android_build "$1" "$commit" "$destination"; then
     reused=1
+  elif [[ $1 == fdroid ]]; then
+    OUTPUT="$WORK/splits"
+    build_fdroid_splits
+    BUILT_FILES=("$OUTPUT"/*.apk)
   else
+    BUILT_FILES=()
     cmd_build "$1"
   fi
-  verify_build
-  if [[ $1 == release ]]; then clean_release_source; fi
+  verify_build "$1"
+  if [[ $1 != test ]]; then clean_release_source; fi
   if (( reused )) && [[ $(android_build_commit) != "$commit" ]]; then
     die "The source changed while checking the saved APK. Retry the upload."
   fi
@@ -843,12 +963,13 @@ build_for_stores() {
 # Recheck saved files just like freshly built files. Reject an
 # unexpected split, app, signer or version before contacting any uploader.
 verify_build() {
-  local path sha apk="" id="$RELEASE_APP"
+  local path sha apk="" id="$RELEASE_APP" abi expected signer=""
+  local -a references=()
   for path in "${BUILT_FILES[@]}"; do
     [[ -f $path && ! -L $path && $path != *$'\n'* ]] || die "Invalid build output: $path"
     case "${path,,}" in
       *.apk)
-        [[ -z $apk ]] || die "Expected one arm64 APK. Select a single app and flavor."
+        [[ -z $apk || $1 == fdroid ]] || die "Expected one arm64 APK. Select a single app and flavor."
         apk="$path" ;;
       *.aab)
         [[ $BUILD_AAB == 1 && -z $PLAY_BUNDLE ]] || die "Unexpected bundle from the project build script."
@@ -873,8 +994,24 @@ verify_build() {
       jq -e --arg sha "$sha" '(.allowedSigners // []) | length == 0 or index($sha) != null' "$WORK/fdroid.json" >/dev/null ||
         die "The APK signing certificate is not allowed by F-Droid."
     fi
+    if [[ $1 == fdroid ]]; then
+      read_apk_info "$apk"
+      abi="$(abi_in_name "$apk")"
+      expected="$(jq -er --arg abi "$abi" '.splits[$abi].code' "$WORK/fdroid.json")" ||
+        die "Unexpected F-Droid APK name: $apk"
+      [[ $APP_ID == "$id" && $VERSION_NAME == "$SET_NAME" && $VERSION_CODE == "$expected" &&
+         $APK_DEBUGGABLE == 0 && $APK_ABIS == "'$abi'" && ${signer:-$sha} == "$sha" ]] ||
+        die "Expected a signed $id $SET_NAME ($expected) release for $abi with the same key as the other APKs."
+      signer="$sha"
+      references+=(--apk "$path")
+    fi
   done
   [[ -n $apk ]] || die "No APK saved by this build."
+  if [[ $1 == fdroid ]]; then
+    "$PMC_FDROID" check "$WORK" "$SET_CODE" "${references[@]}" || die "Cannot use these F-Droid reference APKs."
+    VERSION_CODE="$SET_CODE"
+    return
+  fi
   read_apk_info "$apk"
   (( ! APK_DEBUGGABLE )) || die "Cannot publish a debuggable APK. Build the release variant."
   if ! valid_app_id "$APP_ID" || [[ ! $VERSION_CODE =~ ^[1-9][0-9]{0,9}$ || -z $VERSION_NAME ]] || (( VERSION_CODE > 2100000000 )); then
@@ -930,7 +1067,7 @@ verify_bundle() {
 }
 
 publish_release() {
-  local f
+  local f RELEASE_APK=""
   (( ! ${#PASS_ARGS[@]} )) || die "pmc publish takes destinations, not files or program arguments."
   if [[ -n $REQUESTED_VERSION && ! $REQUESTED_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then die "--version needs x.y.z."; fi
   if (( STATUS_ONLY && REPUBLISH )); then die "Use pmc publish --status."; fi
@@ -975,6 +1112,8 @@ publish_release() {
   # The release certificate is taken only from the requested stores. Play's
   # distribution certificate may legitimately differ from its upload key.
   PUB_STATE=none
+  APP_ID="$RELEASE_APP"
+  if selected fdroid && [[ -n $APP_ID ]]; then fdroid_prepare; fi
   if selected github; then github_prepare; fi
   if [[ -z $RELEASE_APP && $ASK == 1 ]]; then RELEASE_APP="$(ask "Release application ID")"; fi
   if [[ -n $RELEASE_APP ]] && ! valid_app_id "$RELEASE_APP"; then
@@ -997,15 +1136,23 @@ publish_release() {
       die "Google Play is not ready for this update. Check pmc publish playstore --status."
     remote_build_info "Google Play" "$(jq -r '.name // empty' "$WORK/play.json")" "$(jq -r '.code // empty' "$WORK/play.json")"
   fi
-  if selected fdroid; then fdroid_prepare; fi
+  if selected fdroid && [[ ! -s $WORK/fdroid.json ]]; then fdroid_prepare; fi
   prepare_code
   if [[ -n ${FDROID_SCRIPT:-} ]]; then fdroid_project n; fi
   if selected fdroid; then
     "$PMC_FDROID" check "$WORK" "$SET_CODE" || die "The F-Droid build recipe needs attention."
+    fdroid_source_notes
   fi
   unset PMC_ANSWER_FILES
-  build_for_stores release
-  if [[ -n $FDROID_GITHUB ]]; then
+  if (( FDROID_SPLIT )); then
+    fdroid_split_files
+    # The normal project build supplies myrepo and Play with the base code.
+    if selected myrepo || selected playstore; then build_for_stores release; fi
+    APKS_FOR_GITHUB=("${FDROID_REFERENCES[@]}")
+  else
+    build_for_stores release
+  fi
+  if [[ -n $FDROID_GITHUB && $FDROID_SPLIT == 0 ]]; then
     "$PMC_FDROID" check "$WORK" "$VERSION_CODE" --apk "${FDROID_APK:-${RELEASE_APK##*/}}" ||
       die "Cannot use this APK as F-Droid's signed reference."
   fi
