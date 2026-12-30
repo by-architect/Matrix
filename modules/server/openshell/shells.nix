@@ -204,12 +204,14 @@ let
           CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
           ENABLE_CLAUDEAI_MCP_SERVERS = "false";
         };
-    in shell // {
+      configured = shell // { environment = defaults // shell.environment; };
+    in configured // {
       # The shared keymap and model track OpenShell's Codex release. The
       # older nixpkgs CLI cannot parse the multi-key shortcuts.
       packages = map (pkg: if lib.getName pkg == "codex" && pkg == pkgs.codex
         then cfg.codexPackage else pkg) shell.packages;
-      environment = defaults // shell.environment;
+      agentHomes = lib.optional (syncCodex configured) "codex"
+        ++ lib.optional (defaultClaude configured) "claude";
       providers = lib.unique (shell.providers ++ builtins.attrNames (credentialsFor shell)
         ++ lib.optional (selected shell "claude-code") "claude"
         ++ lib.optional (selected shell "codex") "codex");
@@ -316,14 +318,17 @@ let
   entryFor = shell:
     let
       image = imageFor shell;
-      spec = pkgs.writeText "openshell-${shell.name}.json" (builtins.toJSON {
+      spec = pkgs.writeText "openshell-${shell.name}.json" (builtins.toJSON ({
         inherit (shell) name environment providers command;
         paths = shares shell;
         syncCodex = syncCodex shell;
         gateway = config.networking.hostName;
         policy = policyFor shell;
         image = "${image.imageName}:${image.imageTag}";
-      });
+      } // lib.optionalAttrs (shell.agentHomes != [ ]) {
+        inherit uid;
+        inherit (shell) agentHomes;
+      }));
     in { inherit shell image spec; };
   entries = map entryFor cfg.shells;
   registry = lib.listToAttrs (map ({ shell, spec, ... }: lib.nameValuePair shell.name {

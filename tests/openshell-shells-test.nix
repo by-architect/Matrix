@@ -49,6 +49,10 @@ let
               (lib.hasSuffix "-prepare-project-image" spec.prepareImage
                 && lib.hasSuffix "/bin/matrix-project-packages" spec.packageBuilder);
             assert name != "openshell-notes.json" || !(spec ? sshClipboardClients);
+            assert !(lib.elem name [ "openshell-notes.json" "openshell-custom.json" "openshell-shared.json" ])
+              || !(spec ? agentHomes);
+            assert name != "openshell-project-manager.json" || spec.agentHomes == [ "codex" ];
+            assert name != "openshell-both.json" || (spec.agentHomes == [ "codex" "claude" ] && spec.uid == "1001");
             assert name != "openshell-both.json" || spec.paths == [ {
               source = "${files.skillState "/home/owner" ../matrix/skills}/matrix";
               target = "/sandbox/skills/matrix";
@@ -210,6 +214,11 @@ let
     { name = "custom"; packages = [ pkgs.codex ]; environment.CODEX_HOME = "/sandbox/custom"; }
     { name = "shared"; packages = [ pkgs.codex ]; paths = [
       { source = "~/other"; target = "/sandbox/.codex"; }
+    ]; }
+    { name = "custom-claude"; packages = [ (pkgs.runCommand "claude-code-1" { } "mkdir $out") ];
+      environment.CLAUDE_CONFIG_DIR = "/sandbox/other"; }
+    { name = "partial"; packages = [ pkgs.codex ]; paths = [
+      { source = "~/sessions"; target = "/sandbox/.codex/sessions"; }
     ]; }
     { name = "empty"; }
   ]);
@@ -470,6 +479,9 @@ assert lib.hasInfix "runuser -u owner" toolUnits.matrix-openshell-shell-both.pre
 assert lib.hasInfix "openshell-both.json" toolUnits.matrix-openshell-shell-both.serviceConfig.ExecStart;
 assert tools.editors.environment == baseEnv // { EDITOR = "vim"; VISUAL = "nvim"; };
 assert tools.editors.providers == [ ];
+assert tools.draft.agentHomes == [ "codex" ] && tools.draft.paths == [ ];
+assert lib.all (shell: shell.agentHomes == [ ])
+  [ notes tools.custom tools.shared tools.custom-claude tools.partial ];
 assert tools.github.providers == [ "matrix-github" "example" ];
 assert tools.github.environment == baseEnv // { GH_NO_UPDATE_NOTIFIER = "1"; };
 assert manager.providers == [ "matrix-github" "matrix-gitlab" "codex" ] && !manager.network;

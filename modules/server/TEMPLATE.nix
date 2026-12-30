@@ -43,6 +43,9 @@
 # The server needs SSH access back to the desktop user running Wayland.
 #   services.openshell.sshClipboardClients.laptop = "192.0.2.10";
 #
+# Each named shell keeps its managed agent homes across rebuilds.
+#   services.openshell.shells = [ { name = "notes"; packages = [ pkgs.codex ]; } ];
+#   matrix shells notes codex resume
 # For an independent shell, set skills directly on its entry in
 # services.openshell.shells. An entry with pkgs.codex can set
 #   skills = [ ../../matrix/shell-skills/manage-inbox ];

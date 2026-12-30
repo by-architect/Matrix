@@ -85,6 +85,7 @@ def main(registry, argv):
     parser = argparse.ArgumentParser(prog="matrix shell",
         description="Use local OpenShell sandboxes. Edit services.openshell.shells in Nix to change settings.",
         epilog="Use matrix shell NAME [COMMAND ...] or pm shell NAME [COMMAND ...] on the host. "
+               "Reopen a saved conversation with matrix shell NAME codex resume or matrix shell NAME claude --resume. "
                "Paste with Ctrl+V in matrix shell NAME codex or Alt+V inside matrix shell NAME. "
                "Over SSH, use Ctrl+Shift+V for text and a configured desktop for images. "
                "Copy a Codex reply with Alt+Y or /copy.")

@@ -417,6 +417,7 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 | `matrix shell notes` or `matrix shell open notes` | Start the shell if stopped and open a new terminal inside it. |
 | `pm shell notes ls /sandbox/notes` | Run one command from any host folder. The form `matrix shell notes ls /sandbox/notes` also works. |
 | `matrix shell --pick pwd` | Choose a local shell and run a command in it. |
+| `matrix shells project-manager codex resume` | Choose a saved conversation in this shell. Add `--last` to continue the latest one. |
 | `matrix shell config notes` | Read the applied Nix settings, including any automatic settings. |
 | `matrix shell package list notes` | Show the extra packages. Use `path`, `env` or `provider` in place of `package` to see those settings. |
 | `matrix shell stop notes` or `matrix shell start notes` | Stop or start the existing sandbox. It starts again at boot. |
@@ -437,7 +438,11 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 
 Extra packages, host shares and providers start empty. Proxy access starts off. Use real paths without symbolic links. For a single file, the service creates a hard link under `services.openshell.dataPath`, so the file must be on the same filesystem. Sharing a folder works across filesystems.
 
-**Keep important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards its private files. Removing an entry stops the managed sandbox. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
+**Conversations survive rebuilds.** Each named shell keeps its managed Codex and Claude Code folders on that machine under `services.openshell.dataPath/cli/shells/<name>/`. The first upgrade copies conversation data still in the old shell before replacing it. Later rebuilds refresh the instructions and selected skills. Plain `codex` and `claude` start new chats. Use `codex resume` or `claude --resume` in the same shell to choose a previous chat.
+
+Removing a shell stops it. Its saved agent folders remain available if you reuse the same name, even after `matrix clean --openshell`. Use a new name for an unrelated shell. If you redirect an agent's home or share any part of it through `paths`, arrange storage for that agent yourself.
+
+**Keep other important files in a shared folder.** Changing a shell's image or settings replaces that sandbox and discards files outside persistent folders. To check startup, run `systemctl status matrix-openshell-shell-notes` for the example above.
 
 #### If shells report a transport error
 
@@ -502,7 +507,7 @@ Adding a supported program to `packages` enables its settings in that shell. Exp
 | `config.services.openshell.claudePackage`, `pkgs.codex` | The matching model provider and local relay settings. Selecting `pkgs.codex` installs `services.openshell.codexPackage` so the binary understands the shared shortcuts and model. |
 | `pkgs.notmuch` | With `environment.MAILDIR` set to a mail folder inside the shell, Notmuch keeps a private index and refreshes it before searches, counts, address lookups and message display. |
 
-When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history inside the sandbox. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
+When Codex is installed, opening the shell or running a command through `matrix shell` or `pm shell <name>` refreshes preferences from the local user's `~/.codex/config.toml`. These include the model, reasoning effort, shortcuts, Vim mode, fullscreen and notifications. Codex keeps its own provider, permissions, project trust and history separate from the desktop. If you set a different `CODEX_HOME` or share the shell's `/sandbox/.codex` folder, Matrix leaves that configuration alone.
 
 #### Optional Matrix planner
 

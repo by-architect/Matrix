@@ -2,9 +2,14 @@
 
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 
 
@@ -94,6 +99,104 @@ def start(cli, entry):
         run(*cli, "start", entry["name"])
 
 
+def copy_history(archive, agent, destination):
+    """Import only conversation data from docker cp, never links or host settings."""
+    folders = {"codex": {"sessions", "archived_sessions", "memories"},
+               "claude": {"projects", "file-history", "todos"}}[agent]
+    databases = r"(?:state|thread_history|goals|memories(?:_v2)?)_\d+\.sqlite(?:-wal|-shm|-journal)?"
+    for item in archive:
+        path = Path(item.name)
+        if path.parts[:1] != ("." + agent,):
+            raise ValueError(f"Unexpected archive root while saving {agent} conversations")
+        if not item.isfile() or ".." in path.parts:
+            continue
+        relative = path.relative_to("." + agent)
+        if not relative.parts:
+            continue
+        index = agent == "codex" and (str(relative) == "session_index.jsonl" or re.fullmatch(databases, str(relative)))
+        if relative.parts[0] not in folders and str(relative) != "history.jsonl" and not index:
+            continue
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        with archive.extractfile(item) as source, target.open("xb") as output:
+            shutil.copyfileobj(source, output)
+
+
+def import_history(current, agent, destination):
+    # A stopped OpenShell workload retains its writable layer. Never restart
+    # it or execute its programs to read it, and never import a user share.
+    labels = {"sandbox-id": current["id"], "sandbox-name": current["name"], "isolation-role": "sandbox"}
+    container = run("docker", "ps", "--all", "--no-trunc", "--quiet",
+                    *(arg for k, v in labels.items() for arg in ("--filter", f"label=openshell.ai/{k}={v}"))).strip()
+    if not re.fullmatch("[0-9a-f]{64}", container):
+        raise ValueError(f"Cannot identify the old {current['name']} container to save conversations")
+    home = "/sandbox/." + agent
+    mounts = json.loads(run("docker", "inspect", "--format", "{{json .Mounts}}", container)) or []
+    if any((m["Destination"] + "/").startswith(home + "/") or (home + "/").startswith(m["Destination"] + "/")
+           for m in mounts):
+        return
+    with tempfile.TemporaryFile(dir=destination.parent) as data:
+        cmd = ["docker", "cp", f"{container}:{home}", "-"]
+        result = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=data, stderr=subprocess.PIPE, text=True)
+        if result.returncode:
+            # An agent newly added to an existing shell has no home yet.
+            if f"Could not find the file {home} in container" in result.stderr:
+                return
+            result.check_returncode()
+        data.seek(0)
+        with tarfile.open(fileobj=data, mode="r|") as archive:
+            copy_history(archive, agent, destination)
+
+
+# Refresh the image's instructions and managed links as the sandbox user.
+# Keep installed skills and never follow a link in place of the skills folder.
+REFRESH_HOME = """
+    src=$1
+    dest=$2
+    cp -T --remove-destination "$src/$3" "$dest/$3"
+    [[ ! -L $dest/skills ]]
+    mkdir -p "$dest/skills"
+    shopt -s nullglob
+    for link in "$dest"/skills/*; do
+        if [[ -L $link && $(readlink "$link") == "/sandbox/skills/${link##*/}" ]]; then
+            unlink "$link"
+        fi
+    done
+    for link in "$src"/skills/*; do
+        ln -sT "$(readlink "$link")" "$dest/skills/${link##*/}"
+    done
+"""
+
+
+def agent_mount(spec, current, agent):
+    name = spec["name"]
+    uid = int(spec["uid"])
+    folder = Path.home() / "shells" / name / agent
+    if not folder.exists():
+        folder.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        # Publish the directory only after a successful copy, so a failed
+        # upgrade can retry without deleting the only copy of the history.
+        with tempfile.TemporaryDirectory(dir=folder.parent) as temp:
+            stage = Path(temp) / agent
+            stage.mkdir(mode=0o700)
+            if current:
+                import_history(current, agent, stage)
+            for root, _, files in os.walk(stage):
+                os.chown(root, uid, 1000)
+                for file in files:
+                    os.chown(Path(root) / file, uid, 1000)
+            stage.rename(folder)
+    elif not folder.is_dir() or folder.is_symlink() or folder.stat().st_uid != uid:
+        raise ValueError(f"Unexpected owner or path for {name}'s {agent} home")
+    target = "/sandbox/." + agent
+    volume = mount(name, dict(source=str(folder), target=target, readOnly=False))
+    if not current or not matches(spec, current):
+        run("docker", "run", "--rm", "--network", "none", "--entrypoint", "/bin/bash",
+            "-v", volume["source"] + ":/data", spec["image"], "-ec", REFRESH_HOME,
+            "refresh-home", target, "/data", "AGENTS.md" if agent == "codex" else "CLAUDE.md")
+    return volume
+
+
 def manage(spec, action):
     name = spec["name"]
     cli = sandbox_cli(spec)
@@ -109,6 +212,10 @@ def manage(spec, action):
         raise ValueError(f"Unknown sandbox action: {action}")
 
     mounts = [mount(name, share) for share in spec["paths"]]
+    agents = spec.get("agentHomes", [])
+    if agents and current and not matches(spec, current) and current["phase"] != "Stopped":
+        run(*cli, "stop", name)
+    mounts.extend(agent_mount(spec, current, agent) for agent in agents)
     if current and matches(spec, current):
         start(cli, current)
         return
