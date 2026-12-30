@@ -4283,6 +4283,7 @@
       if [[ $KIND == apk && $variant == test ]]; then
         # Resolve this after checking for a reusable build, while we are
         # still in the selected checkout. Keep SET_NAME for verify_build.
+        if [[ -z $BUILD_PUBLISH ]]; then test_package_settings "$script"; fi
         coming="$(branch_version)"
         if [[ -n $coming || -n ''${PMC_ANSWER_COMING:-} || -n ''${PMC_ANSWER_VERSION:-} ]]; then
           choose_test_version "$coming"

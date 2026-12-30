@@ -1424,6 +1424,31 @@ echo "answers ${PMC_ANSWER_COMING:-} ${PMC_ANSWER_VERSION:-} ${PMC_ANSWER_CODE:-
         self.pmc("test", BRANCH="v5.2", ACTUAL_ID=new)
         self.assertIn(f"sent {new} 5.2.0-test.5", self.log.read_text())
 
+    def test_versioned_tests_follow_git_even_with_an_old_branch_hint_and_cached_apk(self):
+        self.setup_test_signer()
+        builder = self.scripts / "build-apk-test.sh"
+        builder.write_text("# PMC_TEST_PER_VERSION=1\n" + builder.read_text())
+        old, new = APP + ".test.v5_1_0", APP + ".test.v5_2_0"
+        self.pmc("test", BRANCH="v5.1.0", ACTUAL_ID=old)
+        for key, answer in [("PMC_ANSWER_COMING", "5.1.0"), ("PMC_ANSWER_VERSION", "5.1.0-test.1")]:
+            result = self.pmc("test", BRANCH="v5.2.0", ACTUAL_ID=old, success=False, **{key: answer})
+            self.assertIn(key, result.stderr)
+        self.assertEqual(self.log.read_text().count("sent "), 1)
+        self.pmc("test", BRANCH="v5.2.0", PMC_BRANCH_NAME="v5.1.0", ACTUAL_ID=new)
+        self.assertIn(f"sent {new} 5.2.0-test.1", self.log.read_text())
+        # The next series has never been uploaded. A higher code from
+        # another version of the app must not exhaust its test numbers.
+        self.pmc("test", BRANCH="v5.0", ACTUAL_ID=APP + ".test.v5_0_0")
+        self.assertIn("build 5.0.0-test.1", self.log.read_text())
+
+    def test_versioned_test_never_uploads_the_shared_test_id(self):
+        self.setup_test_signer()
+        builder = self.scripts / "build-apk-test.sh"
+        builder.write_text("# PMC_TEST_PER_VERSION=1\n" + builder.read_text())
+        result = self.pmc("test", BRANCH="v5.2.0", ACTUAL_ID=APP + ".test", success=False)
+        self.assertIn("Unexpected test ID", result.stderr)
+        self.assertNotIn("sent ", self.log.read_text())
+
     def test_test_upload_rejects_wrong_version_or_versioned_app_id(self):
         self.setup_test_signer()
         builder = self.scripts / "build-apk-test.sh"

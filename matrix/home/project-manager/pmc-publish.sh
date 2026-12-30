@@ -25,8 +25,8 @@ selected() { in_list "$1" "${SELECTED[@]}"; }
 branch_version() {
   local branch
   # The checkout folder can still be named main after switching branches.
-  branch="${PMC_BRANCH_NAME:-$(git branch --show-current 2>/dev/null || true)}"
-  branch="${branch:-$BRANCH_NAME}"
+  branch="$(git branch --show-current 2>/dev/null || true)"
+  branch="${branch:-${PMC_BRANCH_NAME:-$BRANCH_NAME}}"
   if [[ $branch =~ ^(release[/-])?v?([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
     printf '%s\n' "${BASH_REMATCH[2]}"
   elif [[ $branch =~ ^(release[/-])?v?([0-9]+\.[0-9]+)$ ]]; then
@@ -936,7 +936,7 @@ current_test_build() {
   local id="$1" version="$2" code="$3" digest="$4" base="${2%-test.*}" wanted file
   [[ $version =~ ^[0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2}-test\.[1-9][0-9]?$ ]] || return 1
   [[ $code == "$(test_code "$base" "${version##*.}")" ]] || return 1
-  [[ $id == "$RELEASE_APP.test" || $id == "$RELEASE_APP.test.v${base//./_}" ]] || return 1
+  matches_test_id "$RELEASE_APP" "$base" "$id" || return 1
   [[ -z ${PMC_ANSWER_VERSION:-} || $version == "$PMC_ANSWER_VERSION" ]] || return 1
   [[ -z ${PMC_ANSWER_CODE:-} || $code == "$PMC_ANSWER_CODE" ]] || return 1
   [[ -z ${PMC_ANSWER_TEST_NUMBER:-} || ${version##*.} == "$PMC_ANSWER_TEST_NUMBER" ]] || return 1
@@ -1138,7 +1138,7 @@ verify_build() {
     if [[ -n $expected_name && $VERSION_NAME != "$expected_name" ]]; then
       die "Expected test version $expected_name, got $VERSION_NAME. Nothing uploaded."
     fi
-    [[ -z $id || $APP_ID == "$id.test" || $APP_ID == "$id.test.v${base//./_}" ]] ||
+    [[ -z $id ]] || matches_test_id "$id" "$base" "$APP_ID" ||
       die "Unexpected test ID $APP_ID for $id $base. Nothing uploaded."
     [[ -z $REUSED_TEST_ID || $REUSED_TEST_ID == "$APP_ID" ]] || die "Saved test ID differs from its build record."
     if [[ -s $WORK/test.json ]]; then
@@ -1329,6 +1329,7 @@ cmd_test() {
   enter_branch
   android_lock
   script="$(find_script build apk test)"
+  test_package_settings "$script"
   if [[ -z $script ]]; then
     open_project
     pick_app
@@ -1402,6 +1403,26 @@ gradle.beforeProject { project ->
 }
 GRADLE
   printf '%s\n' "$file"
+}
+
+# Read this before checking the cache or choosing a number. A script's own
+# exports only reach the child process, after both decisions have been made.
+test_package_settings() {
+  local version coming="${PMC_ANSWER_COMING:-}"
+  [[ -f $1 ]] && grep -qxF '# PMC_TEST_PER_VERSION=1' "$1" || return 0
+  export PMC_TEST_PER_VERSION=1
+  version="$(branch_version)"
+  [[ -n $version ]] || return 0
+  if [[ $coming =~ ^[0-9]+\.[0-9]+$ ]]; then coming+=".0"; fi
+  [[ -z $coming || $coming == "$version" ]] ||
+    die "The checked-out branch needs a $version test. Check PMC_ANSWER_COMING."
+  [[ -z ${PMC_ANSWER_VERSION:-} || ${PMC_ANSWER_VERSION%-test.*} == "$version" ]] ||
+    die "The checked-out branch needs a $version test. Check PMC_ANSWER_VERSION."
+  export PMC_ANSWER_COMING="$version"
+}
+
+matches_test_id() {
+  [[ $3 == "$1.test.v${2//./_}" || ( ${PMC_TEST_PER_VERSION:-0} != 1 && $3 == "$1.test" ) ]]
 }
 
 test_app_id() {

@@ -865,6 +865,8 @@ pmc republish github fdroid myrepo --version 2.3.0
 
 `pmc run` builds and starts the debug app. `pmc test` uploads one signed ARM64 APK to the test repository. On branch `v2.3.0`, the first test is `2.3.0-test.1` even if the last upload was for 2.2.0. Both `pmc build test` and `pmc test` pass the chosen version and Android code to the build script before it can change folders. A different version inside the APK stops the upload. On branches like `main`, set `PMC_ANSWER_COMING=2.3.0` if the upcoming version is unclear.
 
+If each upcoming version installs as a separate test app, add `# PMC_TEST_PER_VERSION=1` to `scripts/build-apk-test.sh`. On `v2.3.0`, pmc expects `org.example.app.test.v2_3_0` for `org.example.app` and counts its tests separately. A saved answer for another version stops the command before it can reuse or build an APK.
+
 `pmc publish` and `pmc test` reuse a matching APK from the same clean Git commit. For example, after `pmc build test`, run `pmc test` to upload that file with its original test number. The hidden build record in `builds/` lets pmc check the exact files, build options and version before verifying the signature again. Missing or changed files trigger a new build. Play also needs a matching bundle. `pmc republish` always rebuilds.
 
 Each upload to `myrepo` or the test repository keeps the two newest version names for that app ID, ordered by Android version code. Several APKs of one release count as one version. Tests such as `test-3` and `test-4` count separately. The publisher moves older files to `cache/withdrawn/` and removes them from the server. Other apps, listing edits and index repairs are unaffected.

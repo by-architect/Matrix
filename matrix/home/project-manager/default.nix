@@ -633,6 +633,7 @@ let
           section = "Test repository";
           items = [
             { action = "version"; desc = "On v2.3.0, choose the next 2.3.0-test.N before running the build script. Stop if the APK reports another version"; }
+            { action = "separate apps"; desc = "Use # PMC_TEST_PER_VERSION=1 in build-apk-test.sh for a separate test app ID and test numbers on each version branch"; }
             { action = "fallback"; desc = "Set PMC_ANSWER_COMING=X.Y.Z if pmc cannot infer the upcoming version"; }
             { action = "signing"; desc = "Use the original test key. For an existing Android Debug certificate, set # PMC_APP_ID and # PMC_TEST_CERT_SHA256 in build-apk-test.sh. Debuggable APKs cannot be published"; }
             { action = "upload"; desc = "One signed ARM64 APK with its own test app ID. No production release or Play bundle"; }
@@ -734,7 +735,7 @@ let
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.3.3"
+      PMC_VERSION="2.3.4"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"
