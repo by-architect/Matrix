@@ -314,7 +314,7 @@ let
   # too, so a machine with no SDK yet can still check a release's key. The
   # other build tools (zipalign, aapt2) and flutter come from the SDK,
   # found the way Android Studio puts it (ANDROID_HOME).
-  pmcFallbacks = with pkgs; [ android-tools apksigner bundletool openjdk python3 ];
+  pmcFallbacks = with pkgs; [ android-tools apksigner bubblewrap bundletool openjdk python3 ];
 
   storePython = pkgs.python3.withPackages (p: [ p.google-auth p.requests p.pyyaml ]);
   storePublishers = pkgs.runCommand "pmc-stores" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
@@ -695,6 +695,7 @@ let
               { action = "fdroid"; desc = "Open a GitLab merge request on fdroiddata. A first submission needs fdroid/<applicationId>.yml or builds/fdroid-<applicationId>.yml"; }
               { action = "reproducible builds"; desc = "Use pmc publish github fdroid together or put all matching signed APKs on the GitHub release first"; }
               { action = "Flutter splits"; desc = "Push the release version and base code in pubspec.yaml. The three-way F-Droid recipe builds ARM32, ARM64 and x86_64 in builds/fdroid/"; }
+              { action = "Flutter paths"; desc = "For github fdroid, pmc uses the recipe's runner path privately and checks the path inside the signed APKs"; }
               { action = "GitLab fork"; desc = "Use your existing fdroiddata fork or create one. Set PMC_FDROID_FORK_ID to choose a specific fork by number"; }
               { action = "playstore"; desc = "Use the shared key-playstore vault entry to submit a signed AAB for review. The default track is production (PMC_PLAY_TRACK)"; }
               { action = "Play setup"; desc = "Import the service account JSON once with matrix vault key add playstore < secrets/playstore.json. Refresh other hosts with matrix vault pull"; }
@@ -733,7 +734,7 @@ let
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.3.0"
+      PMC_VERSION="2.3.1"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"

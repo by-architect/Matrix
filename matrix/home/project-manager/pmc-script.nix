@@ -443,6 +443,7 @@
       gradle_sdk_env
       need flutter
       memory_scope flutter "$@"
+      if [[ -n ''${PMC_FLUTTER_RUNNER:-} ]]; then flutter_in_runner "$@"; fi
       exec flutter "$@"
     ) || memory_stopped "$?"
   }

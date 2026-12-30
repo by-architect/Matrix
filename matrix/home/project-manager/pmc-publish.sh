@@ -448,7 +448,7 @@ github_apk_info() {
   if [[ ${2:-} == reference ]]; then
     # This is the signed binary F-Droid must reproduce, not a previous
     # release whose code the next build needs to exceed.
-    FDROID_APK="$asset"
+    FDROID_APK="$file"
     FDROID_CODE="$VERSION_CODE"
     remote_build_info "GitHub $tag" "$VERSION_NAME" "" "$cert"
   else
@@ -744,16 +744,49 @@ fdroid_project() {
     die "The project's F-Droid step failed."
 }
 
+# Map the source tree, including relative monorepo dependencies, only for
+# Flutter and its children. Never create or remove the host's /home/runner.
+flutter_in_runner() {
+  local repo_name="$PMC_FLUTTER_RUNNER" subdir="$PMC_FLUTTER_SUBDIR" source="$PWD" target checkout
+  local -a mounts=(--dev-bind / / --tmpfs /home)
+  [[ $repo_name =~ ^[a-zA-Z0-9_.-]+$ && $repo_name != . && $repo_name != .. ]] ||
+    die "Invalid Flutter runner repository."
+  checkout="/home/runner/work/$repo_name/$repo_name"
+  target="$checkout"
+  if [[ $subdir != . ]]; then
+    [[ $subdir =~ ^[a-zA-Z0-9_.-]+(/[a-zA-Z0-9_.-]+)*$ && /$subdir/ != */../* &&
+       $PWD == */"$subdir" ]] || die "Run Flutter from the F-Droid app directory ($subdir)."
+    source="${PWD%/"$subdir"}"
+    target+="/$subdir"
+  fi
+  if [[ $HOME == /home/* ]]; then
+    [[ $HOME != /home/runner && $HOME != /home/runner/* ]] || die "Use a separate home for the Flutter build."
+    mounts+=(--bind "$HOME" "$HOME")
+  fi
+  if [[ ${PUB_CACHE:-} == "$PWD/"* ]]; then
+    mounts+=(--setenv PUB_CACHE "$target/${PUB_CACHE#"$PWD/"}")
+  fi
+  # A Gradle daemon from outside this mount cannot see the runner checkout.
+  need bwrap
+  exec bwrap "${mounts[@]}" --bind "$source" "$checkout" \
+    --chdir "$target" --setenv PWD "$target" \
+    --setenv GRADLE_OPTS "${GRADLE_OPTS:-} -Dorg.gradle.daemon=false" -- flutter "$@"
+}
+
 # The Dart snapshot includes the absolute project path. Extract only the
-# pinned sources in a private directory at the same path as the recipe.
+# pinned sources, then let run_flutter expose the path used by the recipe.
 # Never execute shell commands from a downloaded recipe on the host.
 build_fdroid_splits() (
   local plan="$WORK/fdroid.json" root subdir abi platform apk name
   local SCRIPT_HOME PROJECT_TYPE=flutter
   SCRIPT_HOME="$(projects_root)"
-  root="$(jq -er .splitRoot "$plan")"
+  root="$(jq -er .flutterRoot "$plan")"
   subdir="$(jq -er .subdir "$plan")"
-  [[ $root == "/tmp/pmc-fdroid-$RELEASE_APP" ]] || die "Unexpected F-Droid build path."
+  if [[ $root == "/home/runner/work/$PMC_FLUTTER_RUNNER/$PMC_FLUTTER_RUNNER" ]]; then
+    root="$WORK/fdroid-source"
+  elif [[ $root != "/tmp/pmc-fdroid-$RELEASE_APP" ]]; then
+    die "Unexpected F-Droid build path."
+  fi
   cd "$RELEASE_SOURCE/$subdir"
   select_key
   unset ANDROID_KEYSTORE_PATH ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD
@@ -828,6 +861,7 @@ android_build_record() {
   else
     script="$(find_script build apk "$type")"
     if [[ -f $script ]]; then builder="$(sha256sum < "$script")" || return 1; fi
+    if [[ -n ${PMC_FLUTTER_RUNNER:-} ]]; then builder+=":$PMC_FLUTTER_RUNNER/$PMC_FLUTTER_SUBDIR"; fi
   fi
   options="$(printf '%s\0' "$builder" "${MODULE:-$(state_get module)}" "${FLAVOR_OPT:-$(state_get flavor)}" \
     "$KEY" "${ANDROID_KEY_ALIAS:-}" | sha256sum)"
@@ -922,7 +956,15 @@ reuse_android_build() {
 
 # New builds use a private destination until verification has succeeded.
 build_for_stores() {
-  local destination path name commit reused=0 REUSED_TEST_ID=""
+  local destination path name commit reused=0 REUSED_TEST_ID="" root
+  local -x PMC_FLUTTER_RUNNER="" PMC_FLUTTER_SUBDIR=""
+  if [[ -s $WORK/fdroid.json && ( $1 == fdroid || ( $FDROID_SPLIT == 0 && -z $FDROID_APK ) ) ]]; then
+    root="$(jq -r '.flutterRoot // empty' "$WORK/fdroid.json")"
+    if [[ $root == /home/runner/work/* ]]; then
+      PMC_FLUTTER_RUNNER="${root##*/}"
+      PMC_FLUTTER_SUBDIR="$(jq -er .subdir "$WORK/fdroid.json")"
+    fi
+  fi
   destination="$(output_dir)"
   local OUTPUT="$WORK/verified"
   commit="$(android_build_commit || true)"
@@ -1153,7 +1195,7 @@ publish_release() {
     build_for_stores release
   fi
   if [[ -n $FDROID_GITHUB && $FDROID_SPLIT == 0 ]]; then
-    "$PMC_FDROID" check "$WORK" "$VERSION_CODE" --apk "${FDROID_APK:-${RELEASE_APK##*/}}" ||
+    "$PMC_FDROID" check "$WORK" "$VERSION_CODE" --apk "${FDROID_APK:-$RELEASE_APK}" ||
       die "Cannot use this APK as F-Droid's signed reference."
   fi
   state_set appId "$APP_ID"

@@ -918,9 +918,11 @@ Put the `fdroid` notes in the app's own `fastlane/metadata/android/<locale>/chan
 
 For Flutter recipes that build three APKs using `10 * %c + 1`, `+ 2` and `+ 3`, set the base code in `pubspec.yaml`. For example, `version: 2.3.0+42` gives ARM32 code 421, ARM64 code 422 and x86_64 code 423. Include `421.txt`, `422.txt` and `423.txt` for each language. Push that commit before publishing. A correction needs a higher base code in the new commit.
 
-Run `pmc publish github fdroid --version 2.3.0` or, for a correction, `pmc republish github fdroid --version 2.3.0`. For these split recipes pmc builds the three signed APKs from the pinned source in a fixed folder shared by the local and F-Droid build instructions. It saves the files in `builds/fdroid/` and attaches them to GitHub. Selecting myrepo or Play too runs the usual project build separately with the base code.
+Run `pmc publish github fdroid --version 2.3.0` or, for a correction, `pmc republish github fdroid --version 2.3.0`. For these split recipes pmc builds the three signed APKs from the pinned source. It saves the files in `builds/fdroid/` and attaches them to GitHub. Selecting myrepo or Play too runs the usual project build separately with the base code.
 
-Use `pmc publish fdroid` alone when GitHub already has the matching release. For split releases pmc checks all three public files against the tag, expected processor, version and signing key before submitting the recipe.
+Flutter can embed the full build path in `libapp.so`. When the recipe uses `/home/runner/work/<repo>/<repo>`, pmc uses Bubblewrap to show Flutter the same path without creating that directory on the host. Run this build on a host that allows private mounts. A project script that builds a single APK for this recipe must run `run_flutter` from the app's directory in the source copy.
+
+Use `pmc publish fdroid` alone when GitHub already has the matching release. For split releases pmc checks all three public files against the tag, expected processor, version and signing key before submitting the recipe. It also checks the Flutter build path when present in each signed APK, including saved files and GitHub downloads.
 
 `pmc publish --status` reads remote releases, app and test indexes, F-Droid merge requests and pipelines, and Play review states. It checks the GitHub APK for the version code and signing certificate. It reuses a local file with a matching GitHub checksum or downloads the APK to a temporary folder. Google Play can sign the APKs it distributes with a different key from the one used to upload a bundle.
 

@@ -124,7 +124,7 @@ def binary_policy(recipe):
     return policy
 
 
-def flutter_version(commit, subdir, version):
+def flutter_version(commit, subdir, version, *, minimum=1):
     """checkupdates reads the tagged source, regardless of local Flutter flags."""
     path = str(Path(subdir) / "pubspec.yaml")
     if not re.fullmatch(r"(?:[\w.-]+/)*pubspec\.yaml", path) or ".." in Path(path).parts:
@@ -135,10 +135,30 @@ def flutter_version(commit, subdir, version):
     manifest = yaml.safe_load(result.stdout)
     value = str(manifest.get("version", "")) if isinstance(manifest, dict) else ""
     name, _, number = value.partition("+")
-    if name != version or not re.fullmatch(r"[1-9][0-9]{0,9}", number):
+    if name != version or not re.fullmatch(r"[1-9][0-9]{0,9}", number) or int(number) < minimum:
+        wanted = f"{version}+{minimum} or higher" if minimum > 1 else f"{version}+<code>"
         raise SubmissionError(f"{path} in the release commit says {value or 'no version'}. "
-                              f"Set version: {version}+<code>, commit and push it before publishing to F-Droid.")
+                              f"Set version: {wanted}, commit and push it before publishing to F-Droid.")
     return int(number)
+
+
+def flutter_root(recipe, entries, app):
+    """Only recognize literal checkout paths. Never evaluate a recipe on the host."""
+    roots = set()
+    for entry in entries:
+        for key in ("prebuild", "build"):
+            commands = entry.get(key, [])
+            steps = commands if isinstance(commands, list) else [commands]
+            roots.update(s.removeprefix("export repo=") for s in steps if s.startswith("export repo="))
+    if not roots:
+        return None
+    repo = recipe["Repo"].rstrip("/").split("/")[-1].removesuffix(".git")
+    if not re.fullmatch(r"[\w.-]+", repo, re.ASCII) or repo in (".", ".."):
+        raise SubmissionError("Invalid repository name for the F-Droid Flutter checkout.")
+    runner = f"/home/runner/work/{repo}/{repo}"
+    if len(roots) != 1 or not roots <= {runner, f"/tmp/pmc-fdroid-{app}"}:
+        raise SubmissionError(f"Conflicting or unsupported Flutter checkout paths. Expected {runner}.")
+    return roots.pop()
 
 
 def split_template(entry, app, root):
@@ -150,18 +170,12 @@ def split_template(entry, app, root):
         if not commands:
             continue
         steps = commands if isinstance(commands, list) else [commands]
-        if any(step.startswith("export repo=") for step in steps):
-            steps = [f"export repo={root}" if step.startswith("export repo=") else step for step in steps]
-        else:
+        if not any(step.startswith("export repo=") for step in steps):
             # F-Droid starts both steps in the app subdirectory.
             up = "/".join([".."] * (len(subdir.parts) + 1))
             steps = [f"export repo={root}", f"cd {up}", f"mv {app} $repo", f"pushd {Path('$repo') / subdir}",
                      *steps, "popd", f"mv $repo {app}"]
         entry[key] = steps
-    # A recipe using the GitHub runner's checkout used to need these privileges.
-    if entry.get("sudo") and all(re.fullmatch(r"mkdir -p /home/runner/work/[\w.-]+|chown -R vagrant /home/runner", s)
-                                 for s in entry["sudo"]):
-        del entry["sudo"]
     return entry
 
 
@@ -170,21 +184,37 @@ def plan_flutter(plan, recipe, upstream):
     pending_single = plan["request"] and "--split-per-abi" not in str(last_build(recipe).get("build", ""))
     template = upstream if upstream and pending_single else recipe
     latest = last_build(template)
-    if "--split-per-abi" not in str(latest.get("build", "")):
-        source = recipe.get("UpdateCheckData", "").partition("|")[0]
-        if Path(source).name == "pubspec.yaml":
-            plan["sourceCode"] = flutter_version(plan["commit"], str(Path(source).parent), plan["version"])
+    source = Path(recipe.get("UpdateCheckData", "").partition("|")[0])
+    subdir = latest.get("subdir", ".")
+    commands = str(latest.get("build", ""))
+    if "flutter build apk" in commands and source.name == "pubspec.yaml" and source.parent != Path(subdir):
+        raise SubmissionError("F-Droid checks a different pubspec.yaml from the Flutter build directory.")
+    if "--split-per-abi" not in commands:
+        if "flutter build apk" in commands and plan.get("githubBinary"):
+            root = flutter_root(template, [latest], plan["app"])
+            if root:
+                plan.update(flutterRoot=root, subdir=subdir)
+                source = Path(subdir) / "pubspec.yaml"
+        if source.name == "pubspec.yaml":
+            plan["sourceCode"] = flutter_version(plan["commit"], str(source.parent), plan["version"])
         return
     operations = template.get("VercodeOperation")
     if operations != SPLIT_OPERATIONS or recipe.get("VercodeOperation", operations) != operations:
         raise SubmissionError("Unsupported Flutter VercodeOperation. Check the three split version codes.")
-    subdir = latest.get("subdir", ".")
-    code = flutter_version(plan["commit"], subdir, plan["version"])
+    # Only the split codes include the processor digit. An earlier one-APK
+    # submission already used a base code and may have overtaken upstream.
+    previous = int(last_build(upstream)["versionCode"]) // 10 if upstream else 0
+    if plan["request"]:
+        pending = int(last_build(recipe)["versionCode"])
+        previous = max(previous, pending if pending_single else pending // 10)
+    if previous:
+        plan["previousBase"] = previous
+    code = flutter_version(plan["commit"], subdir, plan["version"], minimum=previous + 1)
     if code * 10 + 3 > 2100000000:
         raise SubmissionError("The split APK version codes exceed Android's limit.")
-    root = f"/tmp/pmc-fdroid-{plan['app']}"
     splits = {}
     group = [b for b in template["Builds"] if b["versionName"] == latest["versionName"]]
+    root = flutter_root(template, group, plan["app"]) or f"/tmp/pmc-fdroid-{plan['app']}"
     for n, (abi, target) in enumerate(FLUTTER_TARGETS.items(), 1):
         matches = [b for b in group if b.get("output") == f"build/app/outputs/flutter-apk/app-{abi}-release.apk"]
         if len(matches) != 1:
@@ -202,16 +232,8 @@ def plan_flutter(plan, recipe, upstream):
     if len(group) != len(splits):
         raise SubmissionError("Unexpected additional F-Droid builds for this release.")
     plan.update(binary_policy(template))
-    plan.update(splits=splits, sourceCode=code, subdir=subdir, splitRoot=root,
+    plan.update(splits=splits, sourceCode=code, subdir=subdir, flutterRoot=root,
                 disableJniBuildId="--build-id=none" in str(latest.get("prebuild", "")))
-    # Only the split codes include the processor digit. An earlier one-APK
-    # submission already used a base code and may have overtaken upstream.
-    if upstream or plan["request"]:
-        previous = int(last_build(upstream)["versionCode"]) // 10 if upstream else 0
-        if plan["request"]:
-            pending = int(last_build(recipe)["versionCode"])
-            previous = max(previous, pending if pending_single else pending // 10)
-        plan["previousBase"] = previous
 
 
 def find_request(app, version, username):
@@ -486,22 +508,27 @@ def checked_recipe(work, plan, code, *, preview=False):
     return content, entry
 
 
-def split_references(plan, files):
+def check_flutter_path(plan, path, abi):
     """A different path to the generated registrant changes libapp.so."""
-    expected = (Path(plan["splitRoot"]) / plan["subdir"]).as_uri().encode()
+    expected = (Path(plan["flutterRoot"]) / plan["subdir"]).as_uri().encode()
+    try:
+        with ZipFile(path) as archive:
+            snapshot = archive.read(f"lib/{abi}/libapp.so")
+    except (BadZipFile, KeyError) as error:
+        raise SubmissionError(f"Missing Flutter snapshot in {path.name}.") from error
+    marker = b"/.dart_tool/flutter_build/dart_plugin_registrant.dart"
+    if snapshot.count(marker) != snapshot.count(expected + marker):
+        raise SubmissionError(f"{path.name} was built in a different directory. "
+                              f"Expected {expected.decode()}. Rebuild with github fdroid.")
+
+
+def split_references(plan, files):
     result = {}
     for path in map(Path, files):
         abi = next((key for key in plan["splits"] if path.name.endswith(f"-{key}.apk")), None)
         if not abi or abi in result:
             raise SubmissionError(f"Unexpected or duplicate F-Droid APK: {path.name}.")
-        try:
-            with ZipFile(path) as archive:
-                snapshot = archive.read(f"lib/{abi}/libapp.so")
-        except (BadZipFile, KeyError) as error:
-            raise SubmissionError(f"Missing Flutter snapshot in {path.name}.") from error
-        marker = b"/.dart_tool/flutter_build/dart_plugin_registrant.dart"
-        if marker in snapshot and expected + marker not in snapshot:
-            raise SubmissionError(f"{path.name} was built in a different directory. Rebuild with github fdroid.")
+        check_flutter_path(plan, path, abi)
         result[abi] = path.name
     if result.keys() != plan["splits"].keys():
         raise SubmissionError("F-Droid requires a signed APK for each processor.")
@@ -515,7 +542,10 @@ def check(work, code, apk=None):
         if plan.get("splits"):
             plan["apks"] = split_references(plan, files)
         elif len(files) == 1:
-            plan["apks"] = {"": files[0]}
+            path = Path(files[0])
+            if plan.get("flutterRoot"):
+                check_flutter_path(plan, path, "arm64-v8a")
+            plan["apks"] = {"": path.name}
         else:
             raise SubmissionError("Expected a single reference APK for this recipe.")
     checked_recipe(work, plan, code, preview=True)

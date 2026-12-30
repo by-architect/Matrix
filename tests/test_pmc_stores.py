@@ -25,6 +25,7 @@ CERT = "ab" * 32
 APP = "org.example.app"
 VERSION = "2.0.0"
 COMMIT = "1" * 40
+RUNNER = "/home/runner/work/sample/sample"
 
 
 def split_recipe():
@@ -41,10 +42,21 @@ def split_recipe():
     binary: https://github.com/example/sample/releases/download/v%v/sample-%v-{abi}.apk
     prebuild:
       - export repo=/home/runner/work/sample/sample
+      - cd ../../..
+      - mv {APP} $repo
+      - pushd $repo/apps/flutter
       - export PUB_CACHE=$(pwd)/.pub-cache
+      - popd
+      - mv $repo {APP}
     build:
       - export repo=/home/runner/work/sample/sample
+      - cd ../../..
+      - mv {APP} $repo
+      - pushd $repo/apps/flutter
+      - export PUB_CACHE=$(pwd)/.pub-cache
       - flutter build apk --release --split-per-abi --target-platform={target}
+      - popd
+      - mv $repo {APP}
 """)
     return f"""License: MIT
 RepoType: git
@@ -319,7 +331,10 @@ case $1 in
    if [[ -n $RECIPE ]]; then echo "$RECIPE"
    else echo '{"previousVersion":"1.0.0","previousCode":10}'; fi > "$2/fdroid.json" ;;
  check)
-   if [[ $4 == --apk ]]; then echo "verify $5" >> "$LOG"; fi
+   if [[ $4 == --apk ]]; then
+     [[ -f $5 ]] || exit 1
+     echo "verify ${5##*/}" >> "$LOG"
+   fi
    exit 0 ;;
  submit) echo "F-Droid $3 $(cat "$2/notes/en-US.txt")" >> "$LOG"
    echo '{"iid":44,"sha":"new"}' ;;
@@ -898,11 +913,7 @@ cp "$HOME/server.json" "$MATRIX_VAULT_FILE"
         recipe = fdroid.read_recipe(split_recipe())
         with patch.object(fdroid, "flutter_version", return_value=code):
             fdroid.plan_flutter(plan, recipe, recipe)
-        # Give the fixed path a private parent for each test.
-        root = str(self.home / "pmc-fdroid-")
-        self.env.update(RECIPE=json.dumps(plan).replace("/tmp/pmc-fdroid-", root), BASE_CODE=str(code))
-        pmc = self.home / "pmc"
-        pmc.write_text(pmc.read_text().replace("/tmp/pmc-fdroid-", root))
+        self.env.update(RECIPE=json.dumps(plan), BASE_CODE=str(code))
         (self.home / "recipe.yml").write_text(split_recipe())
         self.tool("pmc-fdroid", f"""
 case $1 in
@@ -922,9 +933,22 @@ if [[ $3 == archive ]]; then
     exec tar -c -C "$2" apps
 fi
 """ + (self.home / "git").read_text())
+        # Simulate the runner mount without needing user namespaces in the test shell.
+        self.tool("bwrap", r"""
+set -eu
+runner=/home/runner/work/sample/sample
+[[ $* == *"--tmpfs /home"* && $* == *"--bind ${PWD%/apps/flutter} $runner "* ]]
+[[ $* == *"--chdir $runner/apps/flutter "* && $* == *"-Dorg.gradle.daemon=false"* ]]
+[[ $* == *"--setenv PUB_CACHE $runner/apps/flutter/.pub-cache "* ]]
+echo "${PWD%/apps/flutter}" > "$HOME/checkout"
+while [[ $1 != -- ]]; do shift; done
+shift
+export MOUNTED="$runner/apps/flutter"
+exec "$@"
+""")
         self.tool("flutter", r"""
 set -eu
-[[ $PWD == "$HOME/pmc-fdroid-$ID/apps/flutter" && $PUB_CACHE == "$PWD/.pub-cache" ]]
+[[ $MOUNTED == /home/runner/work/sample/sample/apps/flutter && $PUB_CACHE == "$PWD/.pub-cache" ]]
 [[ -z ${ANDROID_KEYSTORE_PASSWORD:-} ]]
 echo "flutter $*" >> "$LOG"
 case "$*" in
@@ -940,7 +964,8 @@ import os, sys, zipfile
 abi, code = sys.argv[1:]
 with zipfile.ZipFile(f"build/app/outputs/flutter-apk/app-{abi}-release.apk", "w") as apk:
     apk.writestr("info", f"{os.environ['VERSION']} {code} {abi}\n")
-    apk.writestr(f"lib/{abi}/libapp.so", f"file://{os.getcwd()}/.dart_tool/flutter_build/dart_plugin_registrant.dart")
+    root = os.environ.get("BAD_ROOT", os.environ["MOUNTED"])
+    apk.writestr(f"lib/{abi}/libapp.so", f"file://{root}/.dart_tool/flutter_build/dart_plugin_registrant.dart")
 PY
 """)
         self.tool("aapt2", r"""
@@ -975,7 +1000,7 @@ fi
         self.assertIn(f"repo sample 2.0.0 11 {normal.name} Yenilikler 0", calls)
         self.assertIn(f"Play {APP} production sample.aab 2.0.0 11 Play notes", calls)
         self.assertIn("F-Droid 11", calls)
-        self.assertFalse((self.home / f"pmc-fdroid-{APP}").exists())
+        self.assertFalse(Path((self.home / "checkout").read_text().strip()).exists())
         self.log.write_text("")
         self.pmc("publish", "github", "fdroid")
         self.assertNotIn("flutter build", self.log.read_text())
@@ -995,6 +1020,46 @@ fi
         self.assertEqual(self.log.read_text(), "")
         self.pmc("publish", "fdroid", REFERENCE=reference)
         self.assertEqual(self.log.read_text().splitlines(), ["F-Droid 11"])
+        self.log.write_text("")
+        with ZipFile(paths[1], "w") as apk:
+            apk.writestr("info", f"{VERSION} 112 arm64-v8a\n")
+            apk.writestr("lib/arm64-v8a/libapp.so", "file:///tmp/random/sample/apps/flutter/"
+                         ".dart_tool/flutter_build/dart_plugin_registrant.dart")
+        assets[1]["digest"] = "sha256:" + hashlib.sha256(paths[1].read_bytes()).hexdigest()
+        result = self.pmc("publish", "fdroid", REFERENCE=json.dumps(dict(self.existing, assets=assets)), success=False)
+        self.assertIn("different directory", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+
+    def test_split_runner_failure_never_retries_in_the_temporary_folder(self):
+        paths = self.split_project()
+        self.tool("bwrap", 'echo "Cannot create mount" >&2; exit 1')
+        result = self.pmc("publish", "github", "fdroid", success=False)
+        self.assertIn("Cannot create mount", result.stderr)
+        self.assertEqual(self.log.read_text(), "")
+        self.assertFalse(any(p.exists() for p in paths))
+
+    def test_single_flutter_script_maps_its_temporary_source_for_fdroid_only(self):
+        # Reuse the mount stand-in and real project script loader.
+        check = (self.home / "pmc-fdroid").read_text()
+        self.split_project()
+        (self.home / "pmc-fdroid").write_text(check)
+        self.script.write_text(SCRIPT + r"""
+set -eu
+mkdir -p "$WORK/sample/apps/flutter"
+cd "$WORK/sample/apps/flutter"
+export PUB_CACHE="$PWD/.pub-cache"
+run_flutter build apk --release
+""")
+        self.tool("flutter", r"""
+echo "flutter ${MOUNTED:-ordinary}" >> "$LOG"
+echo "2.0.0 11" > "$PMC_OUTPUT/sample.apk"
+""")
+        recipe = dict(githubBinary="example/sample", flutterRoot=RUNNER, subdir="apps/flutter",
+                      previousCode=10, sourceCode=11, allowedSigners=[CERT])
+        self.pmc("publish", "github")
+        self.pmc("publish", "github", "fdroid", RECIPE=json.dumps(recipe))
+        calls = [s for s in self.log.read_text().splitlines() if s.startswith("flutter ")]
+        self.assertEqual(calls, ["flutter ordinary", f"flutter {RUNNER}/apps/flutter"])
 
     def test_split_republish_keeps_notes_and_replaces_the_complete_github_set(self):
         paths = self.split_project(12)
@@ -1020,9 +1085,9 @@ fi
 
     def test_bad_split_blocks_all_uploads_and_leaves_no_build_directory(self):
         paths = self.split_project()
-        for bad in [dict(WRONG_SPLIT="111"), dict(ABI="arm64-v8a")]:
+        for bad in [dict(WRONG_SPLIT="111"), dict(ABI="arm64-v8a"), dict(BAD_ROOT="/tmp/random/apps/flutter")]:
             self.pmc("publish", "all", success=False, **bad)
-            self.assertFalse((self.home / f"pmc-fdroid-{APP}").exists())
+            self.assertFalse(Path((self.home / "checkout").read_text().strip()).exists())
             self.assertFalse(any(p.exists() for p in paths))
         self.assertTrue(all(line.startswith("flutter ") for line in self.log.read_text().splitlines()))
 
@@ -1613,7 +1678,7 @@ CurrentVersionCode: 10
         for abi in fdroid.FLUTTER_TARGETS:
             path = self.work / f"sample-v{VERSION}-{abi}.apk"
             with ZipFile(path, "w") as apk:
-                directory = root or f"/tmp/pmc-fdroid-{APP}"
+                directory = root or RUNNER
                 apk.writestr(f"lib/{abi}/libapp.so", f"file://{directory}/apps/flutter/"
                              ".dart_tool/flutter_build/dart_plugin_registrant.dart")
             apks.append(str(path))
@@ -1623,7 +1688,7 @@ CurrentVersionCode: 10
         self.raw.return_value = split_recipe()
         with patch.object(fdroid, "flutter_version", return_value=11) as read:
             self.prepare()
-        read.assert_called_once_with(COMMIT, "apps/flutter", VERSION)
+        read.assert_called_once_with(COMMIT, "apps/flutter", VERSION, minimum=11)
         plan = json.loads((self.work / "fdroid.json").read_text())
         self.assertEqual(plan["previousBase"], 10)
         self.assertEqual(plan["allowedSigners"], [CERT])
@@ -1651,9 +1716,9 @@ CurrentVersionCode: 10
             self.assertEqual(build["commit"], COMMIT)
             self.assertIn(f"app-{abi}-release.apk", build["output"])
             self.assertTrue(build["binary"].endswith(f"/v%v/sample-v%v-{abi}.apk"))
-            self.assertNotIn("sudo", build)
+            self.assertEqual(build["sudo"], recipe["Builds"][n - 1]["sudo"])
             for step in ("prebuild", "build"):
-                self.assertIn(f"export repo=/tmp/pmc-fdroid-{APP}", build[step])
+                self.assertEqual(build[step], recipe["Builds"][n - 1][step])
             self.assertIn(f"flutter build apk --release --split-per-abi --target-platform={target}", build["build"])
 
     def test_flutter_republish_restores_splits_then_replaces_all_three(self):
@@ -1667,6 +1732,10 @@ CurrentVersionCode: 10
       - flutter build apk --target-platform=android-arm64
 
 AllowedAPKSigningKeys:""")
+        self.raw.side_effect = [split_recipe(), pending]
+        with patch.object(fdroid.subprocess, "run", return_value=Mock(returncode=0, stdout="version: 1.9.0+105")):
+            with self.assertRaisesRegex(fdroid.SubmissionError, r"version: 2\.0\.0\+107 or higher"):
+                self.prepare(correction=True)
         for base in (107, 108):
             self.raw.side_effect = [split_recipe(), pending]
             with patch.object(fdroid, "flutter_version", return_value=base):
@@ -1693,6 +1762,36 @@ AllowedAPKSigningKeys:""")
                 with self.assertRaises(fdroid.SubmissionError):
                     self.prepare()
         self.assertFalse(self.published)
+
+    def test_flutter_only_accepts_a_consistent_repository_path(self):
+        with patch.object(fdroid, "flutter_version", return_value=11):
+            for replacement in ("/home/runner/work/other/other", "/tmp/random", "$(pwd)", RUNNER + "/.."):
+                self.raw.return_value = split_recipe().replace(RUNNER, replacement, 1)
+                with self.assertRaisesRegex(fdroid.SubmissionError, "checkout paths"):
+                    self.prepare()
+            self.raw.return_value = split_recipe() + "UpdateCheckData: other/pubspec.yaml|version|.|name\n"
+            with self.assertRaisesRegex(fdroid.SubmissionError, "different pubspec"):
+                self.prepare()
+            self.raw.return_value = split_recipe().replace(RUNNER, f"/tmp/pmc-fdroid-{APP}")
+            self.prepare()
+            fdroid.check(self.work, 11, self.split_apks(f"/tmp/pmc-fdroid-{APP}"))
+
+    def test_single_flutter_apk_checks_the_snapshot_before_using_its_filename(self):
+        recipe = fdroid.read_recipe(split_recipe())
+        arm = recipe["Builds"][1]
+        arm.update(versionCode=10, output="build/app/outputs/flutter-apk/app-release.apk")
+        arm["build"] = [s.replace(" --split-per-abi", "") for s in arm["build"]]
+        recipe["Builds"] = [arm]
+        del recipe["VercodeOperation"]
+        self.raw.return_value = fdroid.yaml.dump(recipe, Dumper=fdroid.RecipeDumper, sort_keys=False)
+        with patch.object(fdroid, "flutter_version", return_value=11):
+            self.prepare()
+        with self.assertRaisesRegex(fdroid.SubmissionError, "different directory"):
+            fdroid.check(self.work, 11, self.split_apks("/tmp/random/sample")[1])
+        path = self.split_apks()[1]
+        fdroid.check(self.work, 11, path)
+        plan = json.loads((self.work / "fdroid.json").read_text())
+        self.assertEqual(plan["apks"], {"": Path(path).name})
 
     def test_correction_updates_only_existing_request(self):
         pending = fdroid.update_recipe(self.recipe, {"version": VERSION, "commit": "old",
