@@ -57,7 +57,8 @@ def replace(work, repo, commit, previous_apk, files):
         staged = work / f"{prefix}-{index}.pending"
         os.symlink(path.resolve(), staged)
         pending[path.name] = staged
-    apk, = [name for name in pending if name.lower().endswith(".apk")]
+    if not any(name.lower().endswith(".apk") for name in pending):
+        raise ReleaseError("Missing replacement GitHub APKs.")
     snapshot()
     uploaded = {}
     backups = {}
@@ -115,7 +116,7 @@ def replace(work, repo, commit, previous_apk, files):
     # Leave unrelated downloads, the release title and its text untouched.
     stem = re.sub(r"(-(arm64-v8a|armeabi-v7a|x86_64|x86|universal))?\.apk$", "", previous_apk)
     family = {stem + suffix + ".apk" for suffix in ("", "-arm64-v8a", "-armeabi-v7a", "-x86", "-x86_64", "-universal")}
-    obsolete = set(backups.values()) | {key for name, key in original.items() if name in family and name != apk}
+    obsolete = set(backups.values()) | {key for name, key in original.items() if name in family and name not in pending}
     for asset in sorted(obsolete):
         try:
             remove(asset)
