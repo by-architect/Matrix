@@ -26,6 +26,7 @@
 #      when the system disk goes above that percentage.
 #   8. `matrix-copy` copies standard input here and on trusted peers with
 #      an available clipboard. It uses the same SSH names as matrix/home/ssh.
+#      Common clipboard commands also send their copies through matrix-copy.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/matrix ];
 # Settings:    logs: each machine's named logs and logger targets, matrix.machine.logs in its host file
@@ -1054,12 +1055,14 @@ let
         items = [
           { action = "ls | matrix-copy"; desc = "Copy the directory listing"; }
           { action = "matrix-copy < file.md"; desc = "Copy the contents of file.md"; }
+          { action = "ls | xsel --clipboard --input"; desc = "Programs such as gh can copy through matrix-copy too"; }
         ];
       }
       {
         section = "Notes";
         items = [
           { action = "Group"; desc = "This machine and trusted hosts that allow each other access through matrix.machine.access"; }
+          { action = "Commands"; desc = "Copies from wl-copy, xclip, xsel, termux-clipboard-set and pbcopy go to the group. Reads stay local."; }
           { action = "Clipboards"; desc = "Use Wayland, X11 or termux-clipboard-set where available"; }
           { action = "Result"; desc = "Skip offline hosts and missing clipboards. Fail if no clipboard accepts the input."; }
         ];
@@ -1072,6 +1075,22 @@ let
       exec python3 -I ${./matrix-copy.py} ${./copy-receiver.sh} ${lib.escapeShellArgs (builtins.attrNames net.peers)}
     '';
   };
+
+  # gh and other programs look for executables, even outside an interactive
+  # shell. Keep the native tools ahead of the forwarding commands inside
+  # the adapter so reads and local-only options still work.
+  copyCommand = pkgs.writeShellApplication {
+    name = "matrix-copy-command";
+    runtimeInputs = [ copyApp pkgs.coreutils pkgs.wl-clipboard pkgs.xclip pkgs.xsel ];
+    text = builtins.readFile ./copy-command.sh;
+  };
+  copyCommands = pkgs.runCommand "matrix-clipboard-commands" { } ''
+    mkdir -p "$out/bin"
+    ln -s ${copyCommand}/bin/matrix-copy-command "$out/bin/.matrix-copy"
+    for name in wl-copy xclip xsel termux-clipboard-set pbcopy; do
+      ln -s .matrix-copy "$out/bin/$name"
+    done
+  '';
 
   loggerApp = printer.mkApp {
     name = "matrix-logger";
@@ -1293,6 +1312,8 @@ in
     {
       services.matrix.package = matrixApp;
       environment.systemPackages = [ matrixApp copyApp ];
+      # Precede user and system profiles without replacing their packages.
+      environment.sessionVariables.PATH = [ "${copyCommands}/bin" ];
 
       # The main user controls the system through the configuration in ~/Matrix.
       # Keep the worker, Git, vault and log readers outside this permission.

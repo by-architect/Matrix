@@ -25,11 +25,15 @@ let
       };
       pkgs = {
         writeText = _: text: "<<'HELP'\n${text}\nHELP\n";
-        writeShellApplication = args: args;
+        writeShellApplication = args: args // { outPath = "$HOME"; };
+        runCommand = _: _: build: build;
       };
     };
     packages = module.config.environment.systemPackages;
-  in (builtins.head (builtins.filter (app: app.name == "matrix-copy") packages)).text;
+  in {
+    copy = (builtins.head (builtins.filter (app: app.name == "matrix-copy") packages)).text;
+    commands = builtins.head module.config.environment.sessionVariables.PATH;
+  };
 in { desktop = command "nebuchadnezzar"; server = command "mjolnir"; public = command "osiris"; }
 """
 
@@ -57,13 +61,20 @@ class MatrixCopy(unittest.TestCase):
             (self.bin / tool).symlink_to(shutil.which(tool))
         for host in ("here", "nebuchadnezzar", "mjolnir", "logos"):
             (self.home / host).mkdir()
+        # Install the module's actual symlinks ahead of the native tools
+        # both here and over SSH, as on two updated Matrix machines.
+        self.tool("bin/matrix-copy-command", '[[ -z ${TEST_FORWARDING:-} ]] || exit 99\n'
+                  'export TEST_FORWARDING=1 PATH="$HOME/bin:$PATH"\n'
+                  + (MODULE / "copy-command.sh").read_text())
+        sp.run(["bash", "-eu", "-c", self.commands["desktop"]["commands"].removesuffix("/bin")],
+               env=os.environ | {"HOME": str(self.home), "out": str(self.home / "commands")}, check=True)
         self.env = dict(HOME=str(self.home), XDG_RUNTIME_DIR=str(self.home / "here"),
-                        PATH=f"{self.home}/here:{self.bin}", LC_ALL="C")
+                        PATH=f"{self.home}/commands/bin:{self.home}/here:{self.bin}", LC_ALL="C")
         self.tool("bin/ssh", r"""
             host="${@: -2:1}"
             echo "$host" >> "$HOME/connections"
             [[ $1 == -T && $* == *BatchMode=yes* && $* == *StrictHostKeyChecking=yes* ]]
-            export XDG_RUNTIME_DIR="$HOME/$host" PATH="$HOME/$host:$HOME/bin"
+            export XDG_RUNTIME_DIR="$HOME/$host" PATH="$HOME/commands/bin:$HOME/$host:$HOME/bin"
             unset DISPLAY WAYLAND_DISPLAY
             if [[ -e $HOME/$host/offline ]]; then exit 255; fi
             if [[ -e $HOME/$host/stuck ]]; then exec sleep 30; fi
@@ -74,7 +85,7 @@ class MatrixCopy(unittest.TestCase):
             cat "$XDG_RUNTIME_DIR/session"
         """)
         self.tool("bin/wl-copy", r"""
-            [[ $# == 0 ]]
+            if (( $# )); then printf %s "$*" > "$XDG_RUNTIME_DIR/options"; fi
             printf %s "$WAYLAND_DISPLAY" > "$XDG_RUNTIME_DIR/display"
             cat > "$XDG_RUNTIME_DIR/input"
             [[ ! -e $XDG_RUNTIME_DIR/fail ]]
@@ -88,7 +99,7 @@ class MatrixCopy(unittest.TestCase):
 
     def install(self, host):
         script = re.sub(r"/nix/store/[^ /]+-(matrix-copy.py|copy-receiver.sh)",
-                        lambda m: str(MODULE / m[1]), self.commands[host])
+                        lambda m: str(MODULE / m[1]), self.commands[host]["copy"])
         self.tool("bin/matrix-copy", script)
 
     def display(self, host, name="wayland-1"):
@@ -167,6 +178,56 @@ class MatrixCopy(unittest.TestCase):
         self.assertIn(b"matrix-copy < file.md", result.stdout)
         self.assertEqual(self.run_copy("matrix-copy file.md").returncode, 2)
         self.assertFalse((self.home / "connections").exists())
+
+    def test_headless_programs_find_copy_commands_without_shell_aliases(self):
+        self.install("server")
+        self.display("nebuchadnezzar")
+        for command in ("xsel --clipboard --input", "xsel -ib", "xclip -in -selection clipboard",
+                        "xclip -sel clip", "wl-copy", "termux-clipboard-set", "pbcopy"):
+            with self.subTest(command=command):
+                data = command.encode() + b"\x00\xff\n"
+                result = sp.run(command.split(), input=data, env=self.env, capture_output=True, timeout=6)
+                self.assertEqual((result.returncode, result.stdout, result.stderr), (0, b"", b""))
+                self.assertEqual((self.home / "nebuchadnezzar/input").read_bytes(), data)
+
+    def test_arguments_files_and_wayland_options(self):
+        self.display("here")
+        self.display("mjolnir")
+        (self.home / "file name").write_bytes(b"sample\n\n")
+        cases = [
+            ("wl-copy -- '-literal $(exit 1)'", b"-literal $(exit 1)"),
+            ("termux-clipboard-set 'two words'", b"two words"),
+            ("xclip -selection clipboard 'file name'", b"sample\n\n"),
+            ("xclip 'file name' -rmlastnl -sel clip", b"sample\n"),
+            ("wl-copy -n --type text/uri-list < 'file name'", b"sample\n"),
+        ]
+        for command, expected in cases:
+            result = self.run_copy(command)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for host in ("here", "mjolnir"):
+                self.assertEqual((self.home / host / "input").read_bytes(), expected)
+        for host in ("here", "mjolnir"):
+            self.assertEqual((self.home / host / "options").read_text(), "--type text/uri-list")
+        self.assertCountEqual((self.home / "connections").read_text().splitlines(),
+                              ["mjolnir", "logos"] * len(cases))
+
+    def test_paste_clear_and_special_modes_use_native_tools(self):
+        for tool in ("xclip", "xsel", "wl-copy"):
+            self.tool("bin/" + tool, 'printf %s "${0##*/} $*"')
+        for command in ("xsel --clipboard --output", "xsel -bo", "xclip -sel clip -o",
+                        "wl-copy --clear", "wl-copy --sensitive", "wl-copy --help"):
+            result = self.run_copy(command)
+            self.assertEqual(result.stdout.decode(), command)
+        self.assertFalse((self.home / "connections").exists())
+
+    def test_forwarders_alone_are_not_clipboards(self):
+        receiver = sp.run(["bash", str(MODULE / "copy-receiver.sh")], env=self.env,
+                          input=b"", capture_output=True, timeout=6)
+        self.assertEqual(receiver.stdout, b"")  # No readiness signal to the sender.
+        result = self.run_copy("xsel --clipboard --input")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(b"could not find a clipboard", result.stderr)
+        self.assertCountEqual((self.home / "connections").read_text().splitlines(), ["mjolnir", "logos"])
 
 
 if __name__ == "__main__":

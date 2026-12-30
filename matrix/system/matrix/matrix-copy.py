@@ -1,6 +1,7 @@
 """Send one copy of stdin to each available clipboard, including this host's."""
 
 from concurrent.futures import ThreadPoolExecutor
+import os
 from pathlib import Path
 import select
 import shlex
@@ -28,8 +29,10 @@ def deliver(command, data):
 
 def main(receiver, *peers):
     # The same script runs locally and over SSH, even on a peer without
-    # Matrix installed. Only the script goes on the command line.
+    # Matrix installed. The content always travels over stdin.
     local = ["bash", "-c", Path(receiver).read_text()]
+    if mime := os.environ.get("MATRIX_COPY_TYPE"):
+        local.extend(["copy-receiver", mime])
     remote = shlex.join(local)
     commands = [local]
     for peer in peers:
@@ -37,6 +40,8 @@ def main(receiver, *peers):
                          "-o", "StrictHostKeyChecking=yes", "--", peer, remote])
 
     data = sys.stdin.buffer.read()
+    if os.environ.get("MATRIX_COPY_TRIM_NEWLINE") == "1":
+        data = data.removesuffix(b"\n")
     with ThreadPoolExecutor() as pool:
         copied = sum(pool.map(lambda command: deliver(command, data), commands))
     if not copied:

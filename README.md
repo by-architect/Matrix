@@ -165,9 +165,14 @@ Use `matrix-copy` to send the same input to every available clipboard in your gr
 ```sh
 ls | matrix-copy
 matrix-copy < file.md
+ls | xsel --clipboard --input
 ```
 
-The group includes this machine and peers that allow each other access through `matrix.machine.access`. The command never connects to public hosts or machines with only one-way access. Use `wl-copy` for a local copy.
+The group includes this machine and peers that allow each other access through `matrix.machine.access`. The command never connects to public hosts or machines with only one-way access.
+
+On Matrix hosts, ordinary copies through `wl-copy`, `xclip`, `xsel`, `termux-clipboard-set` and `pbcopy` also use `matrix-copy`. This includes **one-time codes** copied by programs such as `gh auth refresh --clipboard`. These commands are on the session's `PATH`, so scripts can find them too. Programs that call a clipboard tool by its absolute path keep using that tool.
+
+Pasting, clearing and special modes such as `wl-copy --paste-once` stay local. For a local Wayland copy of sensitive text, use `wl-copy --sensitive`.
 
 You can run the command on a server without a desktop. It uses the SSH names configured by `matrix/home/ssh` and waits for each peer to find a clipboard tool before sending the input. The receiving machine does not need `matrix-copy` installed.
 

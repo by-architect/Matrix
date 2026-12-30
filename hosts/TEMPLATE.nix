@@ -182,7 +182,8 @@ in
 
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
   # copies here and to available clipboards on trusted machines that allow
-  # each other access through matrix.machine.access.
+  # each other access through matrix.machine.access. Ordinary copies from
+  # tools such as `gh` and `ls | xsel --clipboard --input` use the same group.
   #
   # `matrix build mjolnir --stop` stops any build, update, security update or
   # cleanup on mjolnir. All four commands accept --stop and protect installation.
