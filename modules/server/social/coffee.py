@@ -9,8 +9,6 @@ PAGE = "https://studio.buymeacoffee.com/"
 
 
 async def check(api, state):
-    # The API gives times without a zone.
-    start = state.live_start_ms / 1000 - 86400
     for path, kind, message in (("/supporters", "support", "support_note"),
                                 ("/subscriptions", "subscription", "subscription_message")):
         page = 1
@@ -20,7 +18,9 @@ async def check(api, state):
             recent = False
             for row in rows:
                 created = datetime.fromisoformat(row[kind + "_created_on"])
-                if created.replace(tzinfo=created.tzinfo or timezone.utc).timestamp() < start:
+                # The API omits the time zone. Recover messages back to installation,
+                # even if the live checks or the token were added later.
+                if created.replace(tzinfo=created.tzinfo or timezone.utc).timestamp() < state.start:
                     continue
                 recent = True
                 note = " ".join((row.get(message) or "").split())

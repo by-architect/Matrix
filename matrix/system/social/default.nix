@@ -1,8 +1,8 @@
 # social — give the reply tracker its accounts from the vault.
 # Use it: imports = [ …/matrix/system/social ];
 # The host configures the Nextcloud and Synapse tools and Postmoogle.
-# For Buy Me a Coffee, keep a token from developers.buymeacoffee.com in the
-# "token" field of a vault item named buymeacoffee.com.
+# For Buy Me a Coffee notes, use `matrix vault key add buymeacoffee`.
+# An existing "token" field on buymeacoffee.com also works.
 { config, lib, pkgs, ... }:
 let
   synapse = config.services.synapse;

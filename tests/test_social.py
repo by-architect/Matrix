@@ -318,7 +318,7 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         reader, writer = socket.socketpair(socket.AF_UNIX, socket.SOCK_DGRAM)
         self.enterContext(writer)
         self.enterContext(patch.object(social, "socket", SimpleNamespace(socket=Mock(return_value=reader))))
-        calls, notifications = [], []
+        calls, notifications, supporters = [], [], []
         tokens = {"https://api.github.com/": {"Authorization": "Bearer unused-gh"},
                   "https://gitlab.invalid/api/v4/": {"PRIVATE-TOKEN": "unused-gl"},
                   "https://developers.buymeacoffee.com/api/v1/": {"Authorization": "Bearer unused-bmc"},
@@ -336,7 +336,7 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             if path == "sync" and "since" in kwargs["params"]:
                 await asyncio.sleep(3600)
             data = {"user": ME, "user/repos": [], "notifications": list(notifications),
-                    "account/whoami": {"user_id": MATRIX["me"]}, "supporters": {"data": []},
+                    "account/whoami": {"user_id": MATRIX["me"]}, "supporters": {"data": list(supporters)},
                     "subscriptions": {"error": "No subscriptions"}}.get(path)
             if path == "sync":
                 data = {"next_batch": "one", "rooms": {"join": {ROOM: {
@@ -383,6 +383,10 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(sum("BODY.PEEK[]" in cmd for cmd in server.commands), 1)
                 self.assertEqual(sum("SEARCH SINCE" in cmd for cmd in server.commands), 2)
                 self.assertEqual(len(self.cloud.items), 3)
+                supporters.append(dict(support_id=1, supporter_name="Ada", support_note="Hello!",
+                                       support_created_on=projects.iso(NOW + 3)))
+                writer.send(b'{"site":"all"}')
+                self.assertIn("SUMMARY:Buy Me a Coffee · Ada · Hello!", await self.cloud.writes.get())
         # GitLab failed twice for each kind of check. Each says so once.
         self.assertEqual(len(logs.output), 2)
         self.assertIn("GitLab", str(logs.output))
@@ -681,6 +685,34 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             await self.read_mail(server, skip=False)
         self.assertEqual(len(self.cloud.open()), 8)
 
+    async def test_coffee_message_alerts_survive_the_automatic_mail_filter(self):
+        server = self.server()
+        sender = "Buy Me a Coffee <no-reply@buymeacoffee.com>"
+        subject = "Ada sent you a message"
+        server.add("INBOX", 1, headers("coffee", author=sender, subject=subject,
+                                       Auto_Submitted="auto-generated") + b"Can I use this?")
+        server.add("INBOX", 2, headers("payment", author=sender, subject="Your payout is on its way"))
+        server.add("INBOX", 3, headers("newsletter", author=sender, subject="Try our new message settings",
+                                       List_Unsubscribe="<mailto:x@test>"))
+        server.add("INBOX", 4, headers("unrelated", author="no-reply@buymeacoffee.com.example.invalid",
+                                       subject=subject))
+        # The previous filter already passed over the alert. The Matrix link
+        # arrived before the upgrade, while the message was still ignored.
+        await self.bridge(bridged("coffee", "$coffee"))
+        self.state.save(f"mail/{BOX}/details-since", NOW)
+        self.state.save(f"mail/{BOX}/inbox", "7:4")
+        self.state = social.State(self.db)
+        await self.read_mail(server, matrix=True)
+        self.assertEqual(self.cloud.open(), {"https://matrix.to/#/!mail:test/$coffee"})
+        self.assertEqual(self.cloud.todo().value("DESCRIPTION"), "Can I use this?")
+        self.assertEqual(sum("BODY.PEEK[]" in cmd for cmd in server.commands), 1)
+        server.commands.clear()
+        server.add("INBOX", 5, headers("new", author="notifications@MAIL.buymeacoffee.com",
+                                       subject="New message from Reader", Precedence="bulk"))
+        await self.read_mail(server, matrix=True)
+        self.assertIn("UID SEARCH UID 5:*", server.commands)
+        self.assertEqual(self.cloud.writes.qsize(), 2)
+
     async def test_mail_without_idle_or_with_a_refused_login(self):
         server = self.server()
         server.idle = False
@@ -797,6 +829,26 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
             "Buy Me a Coffee · Someone · Joined"})
         await coffee.check(Site({"/supporters": lambda page: {"error": "No supporters"},
                                  "/subscriptions": lambda **params: {}}), self.state)
+
+    async def test_coffee_catches_up_from_installation_after_upgrade(self):
+        self.state.save("live_start_ms", (NOW + 3 * 86400) * 1000)
+        self.state = social.State(self.db)
+        site = Site({
+            "/supporters": {"data": [
+                dict(support_id=2, support_note="Question", support_created_on=projects.iso(NOW + 1)),
+                dict(support_id=1, support_note="Old", support_created_on=projects.iso(NOW - 1))]},
+            "/subscriptions": {"data": []},
+        })
+        await coffee.check(site, self.state)
+        await self.flush()
+        self.assertEqual(self.cloud.todo().value("SUMMARY"), "Buy Me a Coffee · Someone · Question")
+        (href, (_, ics)), = self.cloud.items.items()
+        self.cloud.items[href] = ('"hand"', ics.replace("NEEDS-ACTION", "COMPLETED"))
+        self.state = social.State(self.db)
+        await coffee.check(site, self.state)
+        await self.flush()
+        self.assertEqual(self.cloud.todo().value("STATUS"), "COMPLETED")
+        self.assertEqual(self.cloud.writes.qsize(), 1)
 
     @staticmethod
     def notification(subject, reason, when=1, kind="Issue", ident=1):
@@ -1121,8 +1173,16 @@ class SocialTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(chosen["spare"], {"address": "desk@example.invalid"})
         self.assertEqual(set(mail.selected(chosen, ["desk"])), {"helpdesk@example.invalid"})
         self.assertIsNone(config["buymeacoffee"])
-        items["buymeacoffee.com"] = {"key": "coffee"}
+        items["buymeacoffee.com"] = {"password": "excluded"}
+        self.assertIsNone(select("work")["buymeacoffee"])
+        items["buymeacoffee.com"]["key"] = "coffee"
         self.assertEqual(select("work")["buymeacoffee"], {"token": "coffee"})
+        items["key-buymeacoffee"] = {"key": "new-coffee", "notes": "excluded"}
+        self.assertEqual(select("work")["buymeacoffee"], {"token": "new-coffee"})
+        del items["buymeacoffee.com"]
+        self.assertEqual(select("work")["buymeacoffee"], {"token": "new-coffee"})
+        items["key-buymeacoffee"]["key"] = "  "
+        self.assertIsNone(select("work")["buymeacoffee"])
         self.assertEqual(config["matrix"]["me"], "@admin:local.example.invalid")
         self.assertEqual(config["nextcloud"]["user"], "owner")
         dav.Nextcloud(None, **config["nextcloud"])

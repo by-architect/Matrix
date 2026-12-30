@@ -494,7 +494,7 @@ async def run(session, accounts, credentials, state, settings, sock):
                      {"Authorization": "Bearer " + accounts["buymeacoffee"]["token"]})
         checks["Buy Me a Coffee"] = partial(coffee.check, bmc, state)
     else:
-        log.info("Buy Me a Coffee is off, because the accounts file has no token for it")
+        log.info("Buy Me a Coffee donation and membership checks are off because the accounts file has no token")
     wakes = [asyncio.Event() for _ in checks]
     mailboxes = accounts["mailboxes"]
     mine = {account["address"].casefold() for account in mailboxes.values()}

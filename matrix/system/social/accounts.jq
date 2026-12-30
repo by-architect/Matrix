@@ -48,6 +48,6 @@ login($accounts.primaryItem) as $cloud |
     host: (pick("key-gitlab", "gitlab.com").host | required),
     token: (pick("key-gitlab", "gitlab.com").key | required)
   },
-  buymeacoffee: ($items["buymeacoffee.com"].key as $token |
-    if $token then {token: $token} else null end)
+  buymeacoffee: ((pick("key-buymeacoffee", "buymeacoffee.com").key |
+    strings | trim | select(length > 0) | {token: .}) // null)
 }

@@ -49,7 +49,8 @@ in
         Leave out newsletters, receipts and other mail sent by programs.
 
         Recognized by mail headers and by senders such as no-reply@. This
-        also leaves out mailing lists.
+        also leaves out mailing lists. Buy Me a Coffee message alerts
+        still get tasks when sent from a no-reply address.
       '';
     };
     listName = lib.mkOption {

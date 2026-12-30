@@ -982,7 +982,7 @@ Fixed rules decide all of this, without AI. Social never sends replies.
 | Mail | A message in the Inbox of a selected mailbox | Your reply in the mailbox's Sent folder, or one sent from its Matrix room |
 | GitHub | Any [notification](https://github.com/notifications) of the account about an issue, pull request, discussion or commit with a new comment, mention, assignment or review request, in any repository | Your comment or review |
 | GitLab | An issue, merge request or comment in a project where you are a member. Elsewhere, your own or assigned ones and mentions | Your comment |
-| Buy Me a Coffee | A message from a supporter or member | You, by hand. Its API doesn't show replies |
+| Buy Me a Coffee | A note on a donation or membership | You, by hand. Buy Me a Coffee doesn't report replies |
 | Failed builds | A failed GitHub Actions run in a repository under `githubOwners`. A failed GitLab pipeline in your projects or for your open merge requests | You, by hand |
 
 Every source is checked each minute (`services.social.interval`). New mail arrives at once when the mail server supports IMAP IDLE, and so do failures the [GitHub and GitLab watcher](modules/server/synapse/github.nix) sees first. To check everything right away:
@@ -999,7 +999,9 @@ Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/
 
 **GitHub.** The notifications need a classic token with the `notifications` or `repo` scope. An empty `githubOwners` list selects the account's own repositories for failed builds. Closing an issue or publishing a release adds nothing.
 
-**Buy Me a Coffee.** Create a token at [developers.buymeacoffee.com](https://developers.buymeacoffee.com/) and save it in the `token` field of a vault item named `buymeacoffee.com`. This source stays off without it.
+**Buy Me a Coffee.** To list notes on donations and memberships, run `matrix vault key add buymeacoffee` and enter your [Buy Me a Coffee access token](https://developers.buymeacoffee.com/) at the hidden prompt. Social looks for `key-buymeacoffee` first. If you already use the `token` field on the `buymeacoffee.com` login, you can keep it there.
+
+The [Buy Me a Coffee feeds](https://developers.buymeacoffee.com/#/apireference) don't include the private Messages inbox. Social also checks the selected mailboxes for English alerts such as “Ada sent you a message” from Buy Me a Coffee, even from a no-reply address. These work without a token. The first check after upgrading recovers matching alerts still in the Inbox.
 
 You can rename the list in Nextcloud, because Social remembers which one it uses. Only messages since the service was installed are listed.
 

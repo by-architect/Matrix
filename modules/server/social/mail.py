@@ -26,6 +26,10 @@ FETCH = ("(INTERNALDATE BODY.PEEK[HEADER.FIELDS (FROM SUBJECT MESSAGE-ID IN-REPL
 BODY = "(BODY.PEEK[]<0.262144>)"
 MONTHS = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split()
 ROBOT = re.compile(r"(^|[-+._])((no|do-?not)[-_.]?reply|mailer-daemon|postmaster|bounces?|notifications?)([-+._]|$)")
+COFFEE_MESSAGE = re.compile(
+    r"\b(?:sent you a|left you a|you have a|you received a) (?:new )?(?:direct |private )?message\b"
+    r"|\b(?:messaged you|replied to your message)\b"
+    r"|\bnew (?:direct |private )?messages?(?:$|[!:.]| (?:from|on|via)\b)", re.I)
 
 
 class MailLoginRefused(Exception):
@@ -55,6 +59,11 @@ def message_ids(*headers):
 
 def automatic(headers, sender):
     """Newsletters, receipts and other mail that no person waits on. Uses headers only."""
+    # Buy Me a Coffee forwards personal messages through an automated sender.
+    # The supporter and membership feeds only include notes on payments.
+    if (sender.endswith(("@buymeacoffee.com", ".buymeacoffee.com"))
+            and COFFEE_MESSAGE.search(text(headers, "Subject"))):
+        return False
     return bool(text(headers, "List-Id") or text(headers, "List-Unsubscribe")
                 or (text(headers, "Auto-Submitted") or "no").casefold() != "no"
                 or text(headers, "Precedence").casefold() in ("bulk", "list", "junk")
@@ -260,8 +269,9 @@ async def receive(state, account, mine, skip_automatic, validity, uid, when, hea
 
 async def check(run, box, state, account, mine, skip_automatic, rescan=False, matrix=False):
     prefix = f"mail/{account['address'].casefold()}/"
-    # Replay both folders once to fill in tasks made by the header-only reader.
-    rescan = rescan or state.cursor(prefix + "details-since") != str(state.start)
+    # Replay both folders once to recover previously filtered message alerts
+    # and fill in tasks made by the old header-only reader.
+    rescan = rescan or state.cursor(prefix + "messages-since") != str(state.start)
     folders = []
     # The Inbox comes last and stays open for wait().
     for folder in filter(None, (box.sent, "INBOX")):
@@ -281,7 +291,7 @@ async def check(run, box, state, account, mine, skip_automatic, rescan=False, ma
         if cursor:
             state.save(key, cursor)
     if rescan:
-        state.save(prefix + "details-since", state.start)
+        state.save(prefix + "messages-since", state.start)
         log.info("Mail recheck since installation found %d incoming and %d sent. Skipped %d automatic and %d from me",
                  counts["incoming"], counts["sent"], counts["automatic"], counts["own"])
 
