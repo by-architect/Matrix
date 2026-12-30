@@ -230,8 +230,7 @@ in
 
     # The popups (notify). `matrix log` reads every machine over SSH, so a
     # disk running low on mjolnir shows here too. Started with the user's
-    # manager and only ordered after the desktop: graphical-session.target
-    # never activates here (see desktop/main/hyprland/general.nix).
+    # manager so notifications can keep running across logins.
     systemd.user.services.matrix-storage-notify = lib.mkIf (cfg.notify && config.services ? matrix) {
       description = "Desktop popups when a disk on any machine runs low";
       after = [ "graphical-session.target" ];

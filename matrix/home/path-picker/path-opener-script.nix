@@ -12,8 +12,8 @@ XDG_OPEN=${lib.escapeShellArg xdgOpen}
 SELF=$(realpath -- "''${BASH_SOURCE[0]}")
 
 # Inside the window: pick, then hand the path to the default app. The app is
-# started by Hyprland itself (as if from the launcher), not by this window,
-# so closing the window cannot take it down; without Hyprland, setsid cuts
+# started by Niri itself (as if from the launcher), not by this window,
+# so closing the window cannot take it down; without Niri, setsid cuts
 # it loose instead. Esc in the picker opens nothing.
 if [ "''${1:-}" = "--inside" ]; then
     if ! picked=$(matrix-path-picker --suggested "$HOME"); then
@@ -23,9 +23,7 @@ if [ "''${1:-}" = "--inside" ]; then
         if [ -z "$path" ]; then
             continue
         fi
-        # Quote the path for the shell, then the whole command for Lua.
-        command=$(printf '%q %q' "$XDG_OPEN" "$path" | jq -Rs .)
-        if ! hyprctl dispatch "hl.dsp.exec_cmd($command)" >/dev/null 2>&1; then
+        if ! niri msg action spawn -- "$XDG_OPEN" "$path" >/dev/null 2>&1; then
             setsid -f "$XDG_OPEN" "$path" </dev/null >/dev/null 2>&1
         fi
     done <<<"$picked"

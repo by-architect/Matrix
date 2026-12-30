@@ -67,7 +67,7 @@ portal() {
         mode=open-many
     fi
 
-    # The portal is a D-Bus-activated user service, which in a Hyprland
+    # The portal is a D-Bus-activated user service, which in a Wayland
     # session started from a TTY can come up before WAYLAND_DISPLAY was pushed
     # into the user environment. The terminal cannot open without it, so
     # find the socket.

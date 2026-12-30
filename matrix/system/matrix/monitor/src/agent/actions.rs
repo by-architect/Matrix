@@ -5,13 +5,13 @@
 // What it has is looked at, not configured: NetworkManager's radios (Wi-Fi,
 // mobile broadband) and its hotspot, a Bluetooth adapter, what logind lets
 // this user do here, whether DankMaterialShell answers (and its
-// ScreenCatcher plugin), a Hyprland session, PipeWire's speakers and
+// ScreenCatcher plugin), a Niri session, PipeWire's speakers and
 // microphone, a backlight, power profiles, the VPN and Tor. Each is one
 // short command, all asked at once.
 //
 // Over SSH the agent has no desktop of its own: the user's is found in their
-// runtime folder (the Wayland socket, Hyprland's instance, the session bus),
-// so dms, hyprctl, wpctl and playerctl reach the desktop the person sees.
+// runtime folder (the Wayland socket, Niri's socket, the session bus),
+// so dms, niri, wpctl and playerctl reach the desktop the person sees.
 // fct's shims are kept out (FCT_DISABLE): a curl run here is no download to
 // log.
 
@@ -42,9 +42,9 @@ pub fn session_env(ctx: &Ctx) -> Vec<(String, String)> {
     }
     // Each the agent's own while it still works, else the one found.
     let wayland = var("WAYLAND_DISPLAY").filter(|w| Path::new(&run).join(w).exists()).or_else(|| wayland_display(&run));
-    let hyprland = var("HYPRLAND_INSTANCE_SIGNATURE").filter(|h| Path::new(&run).join("hypr").join(h).join(".socket.sock").exists()).or_else(|| hyprland_instance(&run));
+    let niri = var("NIRI_SOCKET").filter(|p| Path::new(p).exists()).or_else(|| niri_socket(&run));
     let bus = var("DBUS_SESSION_BUS_ADDRESS").or_else(|| Path::new(&run).join("bus").exists().then(|| format!("unix:path={run}/bus")));
-    for (k, v) in [("WAYLAND_DISPLAY", wayland), ("HYPRLAND_INSTANCE_SIGNATURE", hyprland), ("DBUS_SESSION_BUS_ADDRESS", bus)] {
+    for (k, v) in [("WAYLAND_DISPLAY", wayland), ("NIRI_SOCKET", niri), ("DBUS_SESSION_BUS_ADDRESS", bus)] {
         if let Some(v) = v {
             env.push((k.to_string(), v));
         }
@@ -65,14 +65,18 @@ fn wayland_display(run: &str) -> Option<String> {
     names.into_iter().next()
 }
 
-/// The running Hyprland: the newest of its instances that has a socket.
-fn hyprland_instance(run: &str) -> Option<String> {
-    std::fs::read_dir(Path::new(run).join("hypr"))
+/// Niri names its socket niri.<wayland display>.<pid>.sock.
+fn niri_socket(run: &str) -> Option<String> {
+    std::fs::read_dir(run)
         .ok()?
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().join(".socket.sock").exists())
+        .filter(|e| {
+            let name = e.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with("niri.wayland-") && name.ends_with(".sock")
+        })
         .max_by_key(|e| e.metadata().and_then(|m| m.modified()).ok())
-        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .map(|e| e.path().to_string_lossy().into_owned())
 }
 
 fn value<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
@@ -123,8 +127,12 @@ fn look(ctx: &Ctx, env: &[(String, String)]) -> Found {
             jobs.push((k, format!("dms ipc call {call}")));
         }
     }
-    if value(env, "HYPRLAND_INSTANCE_SIGNATURE").is_some() && have("hyprctl") {
-        jobs.push(("monitors", "hyprctl -j monitors".into()));
+    if value(env, "NIRI_SOCKET").is_some() && have("niri") {
+        jobs.push(("monitors", "niri msg --json outputs".into()));
+        // Niri reports the configured mode even when the display is asleep.
+        jobs.push(("power", r#"for file in /sys/class/drm/card*-*/dpms; do
+            [ -r "$file" ] && [ "$(cat "${file%/*}/status")" = connected ] && cat "$file"
+        done"#.into()));
     }
     if have("wpctl") {
         jobs.push(("sink", "wpctl get-volume @DEFAULT_AUDIO_SINK@".into()));
@@ -229,11 +237,11 @@ pub fn read(out: &HashMap<&str, String>, tools: &Tools) -> Found {
         }
     }
 
-    // Hyprland: a display whose power is off is a screen that is off.
-    if let Ok(Value::Array(monitors)) = serde_json::from_str::<Value>(get("monitors")) {
-        if !monitors.is_empty() {
-            has(&mut f, "hyprland");
-            at(&mut f, "screen", monitors.iter().all(|m| m.get("dpmsStatus").and_then(|d| d.as_bool()) != Some(false)));
+    if let Ok(Value::Object(_)) = serde_json::from_str::<Value>(get("monitors")) {
+        has(&mut f, "niri");
+        // Leave the state unknown if the driver doesn't report power.
+        if !get("power").is_empty() {
+            at(&mut f, "screen", get("power").lines().any(|s| s == "On"));
         }
     }
 
@@ -339,7 +347,8 @@ mod tests {
             ("dnd", "false"),
             ("night", "Night mode: disabled\nCurrent temperature: 6500K\n"),
             ("catcher", "closed\tidle"),
-            ("monitors", r#"[{"id": 0, "name": "eDP-1", "dpmsStatus": true}]"#),
+            ("monitors", r#"{"eDP-1":{"current_mode":0}}"#),
+            ("power", "On\n"),
             ("sink", "Volume: 0.55"),
             ("source", "Volume: 1.00 [MUTED]"),
             ("profile", "performance"),
@@ -364,7 +373,7 @@ mod tests {
         assert_eq!((at("dark"), at("caffeine"), at("dnd"), at("nightlight"), at("record")), ("on", "on", "off", "off", "off"));
         assert_eq!((at("screen"), at("sound"), at("volume"), at("mic")), ("on", "on", "55%", "off"));
         assert_eq!((at("profile"), at("brightness"), at("vpn"), at("tor")), ("performance", "20%", "off", "on"));
-        for what in ["wifi", "bluetooth", "dms", "screencatcher", "hyprland", "audio", "mic", "profiles", "backlight", "vpn", "tor", "player", "curl", "logind:CanReboot", "logind:CanSuspend"] {
+        for what in ["wifi", "bluetooth", "dms", "screencatcher", "niri", "audio", "mic", "profiles", "backlight", "vpn", "tor", "player", "curl", "logind:CanReboot", "logind:CanSuspend"] {
             assert!(f.has.contains(what), "{what}");
         }
         assert!(!f.has.contains("wwan") && !f.has.contains("logind:CanHibernate"), "no modem, and it cannot hibernate");
@@ -372,6 +381,20 @@ mod tests {
         let rows = actions::rows(&actions::listing(LINUX, &|n| f.has.contains(n), &f.now, &f.notes, "sam"));
         assert!(rows.iter().any(|r| r.id == "record-start") && rows.iter().all(|r| r.id != "hibernate" && r.id != "mobile-data-on"));
         assert!(rows.iter().find(|r| r.id == "caffeine-on").unwrap().already());
+    }
+
+    #[test]
+    fn niri_controls_work_without_driver_power_reporting() {
+        let mut out = laptop();
+        out.remove("power");
+        let f = read(&out, &Tools::default());
+        assert!(f.has.contains("niri") && !f.now.contains_key("screen"));
+        out.insert("power", "Off\nOff\n".into());
+        assert_eq!(read(&out, &Tools::default()).now["screen"], "off");
+        for (id, action) in [("screen-on", "power-on-monitors"), ("screen-off", "power-off-monitors")] {
+            let command = LINUX.iter().find(|d| d.id == id).unwrap();
+            assert_eq!(command.run, format!("niri msg action {action}"));
+        }
     }
 
     #[test]
@@ -402,15 +425,15 @@ mod tests {
     #[test]
     fn the_desktop_is_found_from_its_runtime_folder() {
         let run = std::env::temp_dir().join(format!("matrix-monitor-test-{}", std::process::id()));
-        let sig = run.join("hypr").join("abc_123");
-        std::fs::create_dir_all(&sig).unwrap();
+        let socket = run.join("niri.wayland-1.123.sock");
+        std::fs::create_dir_all(&run).unwrap();
         for f in ["wayland-1", "wayland-1.lock", "wayland-1-awww-daemon.sock", "bus"] {
             std::fs::write(run.join(f), "").unwrap();
         }
-        std::fs::write(sig.join(".socket.sock"), "").unwrap();
+        std::fs::write(&socket, "").unwrap();
         let r = run.to_string_lossy().into_owned();
         assert_eq!(wayland_display(&r).as_deref(), Some("wayland-1"));
-        assert_eq!(hyprland_instance(&r).as_deref(), Some("abc_123"));
+        assert_eq!(niri_socket(&r).as_deref(), socket.to_str());
         let _ = std::fs::remove_dir_all(&run);
     }
 }

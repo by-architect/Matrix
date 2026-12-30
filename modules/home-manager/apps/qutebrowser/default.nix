@@ -404,7 +404,7 @@ in
       description = ''
         Make qutebrowser the default browser, and start it at login instead of Zen.
         Web pages and http/https links open in it, BROWSER is qutebrowser, and
-        the desktop starts it on workspace 10 (desktop/main/hyprland/general.nix).
+        the desktop starts it on workspace 10 (desktop/main/niri/general.nix).
       '';
     };
 

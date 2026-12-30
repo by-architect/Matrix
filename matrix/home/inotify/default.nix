@@ -83,8 +83,8 @@ let
         #
         # This unit is WantedBy=default.target and the user lingers, so the
         # watcher is usually older than the session its command needs, and the
-        # `systemctl --user import-environment` in Hyprland's exec-once list
-        # only reaches units started after it. Resolving per event rather than
+        # session environment imported by Niri only reaches new units.
+        # Resolving per event rather than
         # once at startup is also what lets the watch survive a logout and a
         # new session with a different socket.
         resolve_wayland() {
@@ -321,9 +321,7 @@ in
           StartLimitBurst = 5;
           StartLimitIntervalSec = 300;
         } // lib.optionalAttrs watch.graphical {
-          # Ordering only, not WantedBy: this session never reaches
-          # graphical-session.target (see desktop/main/hyprland/general.nix),
-          # so the command finds the Wayland socket itself.
+          # A lingering watcher can start before login and outlive the session.
           After = [ "graphical-session.target" ];
         };
         Service = {

@@ -179,7 +179,7 @@ in
         lt = "lx tree";
         nx-gen = "sudo nix-env --list-generations --profile /nix/var/nix/profiles/system";
         sl-cp-here-from-trash = "cp -rf $(fd . ~/.local/share/Trash | fzf) ./";
-        nx-lock-screen = ''hyprctl --instance 0 eval "hl.config({ misc = { allow_session_lock_restore = true } }) hl.exec_cmd('hyprlock')"'';
+        nx-lock-screen = "dms ipc call lock lock";
       };
 
       oh-my-zsh = {
@@ -216,7 +216,7 @@ in
       initContent = ''
         # Fix stale/missing WAYLAND_DISPLAY, most commonly seen inside tmux
         # panes: tmux's update-environment only syncs into brand-new panes on
-        # attach, and that itself races against Hyprland/systemd's own
+        # attach, and that itself races against Niri/systemd's own
         # import-environment step at login, so it can't be relied on alone.
         # On every new shell, check the socket the current value points to
         # actually exists, and if not, pick it up fresh from XDG_RUNTIME_DIR.

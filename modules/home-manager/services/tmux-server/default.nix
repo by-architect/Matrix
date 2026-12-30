@@ -34,10 +34,7 @@
         # overrides a var via update-environment (which only affects panes
         # created after that attach, not the base itself). `After =
         # graphical-session.target` only orders this unit after that target
-        # is active; it does not wait for Hyprland's own exec-once
-        # `systemctl --user import-environment WAYLAND_DISPLAY ...` to have
-        # actually run, so this used to race and could start the server
-        # before WAYLAND_DISPLAY existed at all, permanently missing it.
+        # is active. A lingering user manager can start before Niri logs in.
         # Wait for systemd's user environment to actually have it first.
         ExecStart = pkgs.writeShellScript "start-tmux-server" ''
           for _ in $(seq 1 50); do

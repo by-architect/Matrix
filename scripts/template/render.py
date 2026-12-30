@@ -368,6 +368,13 @@ def settings(indent, modules):
             continue
         out.append("")
         out.append(module_rule(indent, m["path"]))
+        if m["path"] == "modules/home-manager/desktop/main":
+            out.extend(indent + "# " + line for line in [
+                "Niri example with a scaled laptop and an external display for Super+0.",
+                'programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };',
+                'programs.desktop.primaryMonitor = "eDP-1";',
+                'programs.desktop.workspaces."10" = "DP-2";',
+            ])
         for opt in opts:
             out.extend(option_lines(indent, opt["path"], opt))
     return out

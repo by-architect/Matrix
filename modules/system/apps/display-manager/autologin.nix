@@ -1,7 +1,7 @@
-# autologin — logs the main user straight into Hyprland at boot.
+# autologin — logs the main user straight into Niri at boot.
 #
 # How it works:
-#   1. greetd starts Hyprland for the main user once, at boot, with no password.
+#   1. greetd starts Niri for the main user once, at boot, with no password.
 #   2. After a logout, the text login screen (tuigreet) asks who to log in.
 #
 # Use it:      import it in a host: imports = [ …/modules/system/apps/display-manager/autologin.nix ];
@@ -14,7 +14,7 @@ in
 {
   options.programs.autologin.user = lib.mkOption {
     type = lib.types.str;
-    description = "The user logged straight into Hyprland at boot: the machine's main user.";
+    description = "The user logged straight into Niri at boot: the machine's main user.";
   };
 
   config = {
@@ -25,11 +25,11 @@ in
       enable = true;
       settings = {
         default_session = {
-          command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --cmd Hyprland";
+          command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --cmd ${pkgs.niri}/bin/niri-session";
           user = "greeter";
         };
         initial_session = {
-          command = "start-hyprland";
+          command = "${pkgs.niri}/bin/niri-session";
           user = userName;
         };
       };

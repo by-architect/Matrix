@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Exercise Ctrl + Volume without a desktop, sound devices or phone.
 set -euo pipefail
-script=${1:-"$(dirname "$0")/../modules/home-manager/desktop/main/hyprland/player-volume.sh"}
+script=${1:-"$(dirname "$0")/../modules/home-manager/desktop/main/niri/player-volume.sh"}
 bin=$(mktemp -d)
 trap 'rm -rf "$bin"' EXIT
 export PATH="$bin:$PATH"

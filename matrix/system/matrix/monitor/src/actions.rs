@@ -11,7 +11,7 @@
 //
 //   a NixOS machine   its own agent (agent/actions.rs) looks at what it has
 //                     — NetworkManager, BlueZ, logind, DankMaterialShell and
-//                     its ScreenCatcher plugin, Hyprland, PipeWire, a
+//                     its ScreenCatcher plugin, Niri, PipeWire, a
 //                     backlight, power profiles, the VPN and Tor — answers with the
 //                     commands it has and where each switch is, and runs one
 //                     when asked by its name: sh, as the user the agent runs
@@ -212,8 +212,8 @@ pub static LINUX: &[Def] = &[
     c("lock", "Lock the screen", POWER, "dms", "shell lock lock")
         .words("lock screen")
         .info("Locks the desktop: everything keeps running behind the lock screen."),
-    c("logout", "Log out", POWER, "hyprland", "hyprctl dispatch 'hl.dsp.exit()'")
-        .words("exit sign out session hyprland")
+    c("logout", "Log out", POWER, "niri", "niri msg action quit --skip-confirmation")
+        .words("exit sign out session niri")
         .risk(Risk::Ask)
         .info("Ends the desktop session: every window closes, and what was not saved is lost."),
     // Network
@@ -310,11 +310,11 @@ pub static LINUX: &[Def] = &[
         .sets("caffeine", "off")
         .words("keep awake stay on idle inhibit")
         .info("The screen locks and turns off when idle again."),
-    c("screen-on", "Screen on", SCREEN, "hyprland", "hyprctl dispatch 'hl.dsp.dpms({ action = \"on\" })'")
+    c("screen-on", "Screen on", SCREEN, "niri", "niri msg action power-on-monitors")
         .sets("screen", "on")
         .words("display monitor wake dpms")
         .info("Turns the display back on."),
-    c("screen-off", "Screen off", SCREEN, "hyprland", "hyprctl dispatch 'hl.dsp.dpms({ action = \"off\" })'")
+    c("screen-off", "Screen off", SCREEN, "niri", "niri msg action power-off-monitors")
         .sets("screen", "off")
         .words("display monitor blank dpms")
         .info("Turns the display off: a key or the mouse turns it back on."),

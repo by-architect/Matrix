@@ -61,8 +61,8 @@ in
     # ../../modules/system/hardware/nvidia.nix            # The closed NVIDIA driver, for a machine with an NVIDIA card
 
     # ── System apps ───────────────────────────────────────────────────────
-    # ../../modules/system/apps/desktop                   # The system half of the Hyprland desktop
-    # ../../modules/system/apps/display-manager/autologin.nix  # Logs the main user straight into Hyprland at boot
+    # ../../modules/system/apps/desktop                   # The system half of the Niri desktop
+    # ../../modules/system/apps/display-manager/autologin.nix  # Logs the main user straight into Niri at boot
     # ../../modules/system/apps/display-manager/sddm.nix  # The SDDM graphical login screen
     # ../../modules/system/apps/docker                    # The Docker service and its command line
     # ../../modules/system/apps/earlyoom                  # Closes the biggest memory user before the machine freezes
@@ -496,13 +496,13 @@ in
   # programs.desktop.filePicker = true;                   # Use the terminal file picker for "open file" dialogs
 
   # ---- modules/system/apps/display-manager/autologin.nix ---------------
-  # programs.autologin.user = …;                          # The user logged straight into Hyprland at boot: the machine's main user
+  # programs.autologin.user = …;                          # The user logged straight into Niri at boot: the machine's main user
 
   # ---- modules/system/apps/docker --------------------------------------
   # programs.docker.users = [ ];                          # Users added to the docker group, so docker works for them without sudo
 
   # ---- modules/system/apps/earlyoom ------------------------------------
-  # programs.earlyoom.avoidPattern = "(^|/)(Hyprland|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";  # Programs to close last: a pattern matched on the process name
+  # programs.earlyoom.avoidPattern = "(^|/)(niri|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";  # Programs to close last: a pattern matched on the process name
   # programs.earlyoom.enableNotifications = true;         # Show a desktop notification when a program was closed
   # programs.earlyoom.freeMemThreshold = 10;              # Percent of free memory at which earlyoom starts closing programs
   # programs.earlyoom.freeSwapThreshold = 10;             # Percent of free swap at which earlyoom starts closing programs
@@ -1354,7 +1354,7 @@ in
 
       # ── Desktop and programs ────────────────────────────────────────────
       # ../../modules/home-manager/desktop/dank-material-shell  # The bar, launcher, notifications and lock screen
-      # ../../modules/home-manager/desktop/main           # Hyprland with Ctrl + Volume for the player and Shift + Volume for the phone
+      # ../../modules/home-manager/desktop/main           # Niri with Ctrl + Volume for the player and Shift + Volume for the phone
 
       # ── Package sets (profiles/home) ────────────────────────────────────
       # ../../profiles/home/cli-android.nix               # Build Android apps on a machine with no screen (a server)
@@ -1676,12 +1676,16 @@ in
     # services.mpd-mpris.port = 6600;                     # Port the remote MPD listens on
 
     # ---- modules/home-manager/desktop/main -----------------------------
-    # programs.desktop.monitors = [ "eDP-1,highres,0x0,1.6" "DP-2,highres,auto,1" ",highres,auto,1.6" ];  # Screens, as Hyprland monitor lines: name,size,position,scale
+    # Niri example with a scaled laptop and an external display for Super+0.
+    # programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };
+    # programs.desktop.primaryMonitor = "eDP-1";
+    # programs.desktop.workspaces."10" = "DP-2";
+    # programs.desktop.monitors = { };                     # Display scales by connector name from niri msg outputs, with * for other screens
     # programs.desktop.phone.address = …;                 # The phone's Tailscale address
     # programs.desktop.phone.sshPort = …;                 # The port the phone's SSH server listens on
     # programs.desktop.phone.user = …;                    # Phone login for Shift + Volume over SSH
-    # programs.desktop.touchpadDevice = "asue1209:00-04f3:319f-touchpad";  # The touchpad's device name, so it can be turned on and off
-    # programs.desktop.workspaces = [ "10, monitor:DP-2, default:true" ];  # Which workspace opens on which screen (Hyprland rules)
+    # programs.desktop.primaryMonitor = null;               # Screen to focus at login and place at the origin
+    # programs.desktop.workspaces = { };                   # Screen names for numbered workspaces, from 1 through 10
   };
 
   # The NixOS release first installed on this machine. Never change it.

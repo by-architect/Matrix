@@ -66,7 +66,7 @@ in
     ../../matrix/system/machine.nix             # what kind of machine this is (matrix.machine below)
 
     # ── System apps ─────────────────────────────────────────────────────────
-    ../../modules/system/apps/desktop                    # Hyprland desktop (brings the user half)
+    ../../modules/system/apps/desktop                    # Niri desktop
     ../../modules/system/apps/display-manager/autologin.nix   # log straight into the desktop at boot
     ../../modules/system/apps/docker
     ../../modules/system/apps/earlyoom                   # close the biggest memory hog before the laptop freezes
@@ -427,7 +427,7 @@ in
   programs.wifi.networks = vault.json "config-wifi" "networks";
   programs.wifi.user = user;          # files them into the vault as the main user
 
-  programs.autologin.user = user;     # logged straight into Hyprland at boot
+  programs.autologin.user = user;     # logged straight into Niri at boot
   programs.docker.users = [ user ];   # docker without sudo
 
   services.matrix.cleanAbovePercent = 94;
@@ -638,7 +638,12 @@ in
     services.sync-backup-manager.notify.enable = true;
     services.mpd-mpris.host = "logos";
     services.mpd-mpris.address = vault."host-logos".ip;
-    # The phone the Shift + volume keys press keys on (desktop/main/hyprland/keybinds.nix).
+    # Keep the laptop focused while the browser opens on the external screen.
+    programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };
+    programs.desktop.primaryMonitor = "eDP-1";
+    programs.desktop.workspaces."10" = "DP-2";
+
+    # The phone the Shift + volume keys press keys on (desktop/main/niri/keybinds.nix).
     programs.desktop.phone = let logos = vault."host-logos"; in {
       inherit (logos) user;
       address = logos.ip;

@@ -221,7 +221,7 @@ let
   # super+e: the picker as a launcher, opening what you pick.
   pathOpener = pkgs.writeShellApplication {
     name = "matrix-path-opener";
-    runtimeInputs = [ pathPicker pkgs.util-linux pkgs.coreutils pkgs.jq ];
+    runtimeInputs = [ pathPicker pkgs.util-linux pkgs.coreutils pkgs.niri ];
     text = import ./path-opener-script.nix {
       inherit lib;
       inherit (cfg) terminal;
@@ -337,7 +337,7 @@ in
         # Its own process: otherwise Ghostty hands the window to the
         # running instance and returns at once, and the dialog would end.
         "--gtk-single-instance=false"
-        "--class=matrix.path-picker"   # the Hyprland rule below matches this
+        "--class=matrix.path-picker"   # the Niri rule below matches this
         "--title=Pick a file"
         # Keys the picker uses that Ghostty would otherwise take: ctrl+enter
         # (fullscreen) switches tasks, shift+↑/↓ (selection) scroll the
@@ -353,7 +353,7 @@ in
 
         It must wait until the picker closes, and should speak the kitty
         graphics and keyboard protocols (pictures, ctrl+enter). The window
-        class should stay matrix.path-picker, which Hyprland makes fullscreen.
+        class should stay matrix.path-picker, which Niri makes fullscreen.
       '';
     };
   };
@@ -382,22 +382,11 @@ in
       create_help_file=0
     '';
 
-    wayland.windowManager.hyprland.settings = {
-      # Most apps only use the portal when told to: GTK 3 needs
-      # GTK_USE_PORTAL=1, GTK 4 needs GDK_DEBUG=portals. Set on Hyprland's env
-      # list so every app it starts gets them (joined with hyprland/general.nix).
-      env = [
-        { _args = [ "GTK_USE_PORTAL" "1" ]; }
-        { _args = [ "GDK_DEBUG" "portals" ]; }
-      ];
-
-      # Fullscreen on whichever screen it opens on: the layout fits itself
-      # to the window (side panels, then shortcuts, then the preview give
-      # way on small screens), so a 1920x1080 monitor and the scaled laptop
-      # screen both get every panel.
-      window_rule = [
-        { match.class = "^(matrix\\.path-picker)$"; fullscreen = true; }
-      ];
+    # Route GTK 3 and GTK 4 file dialogs through the portal.
+    home.sessionVariables = { GTK_USE_PORTAL = "1"; GDK_DEBUG = "portals"; };
+    wayland.windowManager.niri.settings.window-rule = {
+      match._props.app-id = "^matrix[.]path-picker$";
+      open-fullscreen = true;
     };
 
     # Qt 6 apps keep the qt6ct theme but hand file dialogs to the portal.

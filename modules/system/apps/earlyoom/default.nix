@@ -54,12 +54,12 @@ in
 
     avoidPattern = lib.mkOption {
       type = lib.types.str;
-      default = "(^|/)(Hyprland|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";
+      default = "(^|/)(niri|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";
       description = ''
         Programs to close last: a pattern matched on the process name.
 
         Passed as earlyoom's `--avoid` (a POSIX extended regex). This is the
-        important half: killing Hyprland closes every window, which is worse
+        important half: killing niri closes every window, which is worse
         than the freeze, and losing tmux or SSH makes the machine unreachable.
         If nothing else is left, earlyoom still closes one of these.
       '';
@@ -94,9 +94,8 @@ in
       enable = true;
       inherit (cfg) freeMemThreshold freeSwapThreshold enableNotifications reportInterval;
 
-      # Never add -g (kill the victim's whole process group): every app
-      # started from Hyprland shares the session's process group, so -g
-      # logs you out. It was tried.
+      # Never add -g (kill the whole process group). An app
+      # can share a group with the desktop. Killing that group can log you out.
       extraArgs =
         lib.optionals (cfg.preferPattern != "") [ "--prefer" cfg.preferPattern ]
         ++ lib.optionals (cfg.avoidPattern != "") [ "--avoid" cfg.avoidPattern ];
