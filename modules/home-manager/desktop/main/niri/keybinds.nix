@@ -70,10 +70,16 @@ in
       Ctrl+Alt+Shift+Delete { spawn "poweroff"; }
       Mod+Delete { spawn "systemctl" "hibernate"; }
 
-      Mod+Ctrl+K { focus-workspace-down; }
-      Mod+Ctrl+J { focus-workspace-up; }
-      Mod+Ctrl+Shift+J { move-window-to-workspace-up; }
-      Mod+Ctrl+Shift+K { move-window-to-workspace-down; }
+      // J/K navigate columns. H/L navigate workspaces. Shift moves the selection.
+      Mod+Ctrl+J { focus-column-right; }
+      Mod+Ctrl+K { focus-column-left; }
+      Mod+Ctrl+H { focus-workspace-up; }
+      Mod+Ctrl+L { focus-workspace-down; }
+      Mod+Ctrl+Shift+J { move-column-right; }
+      Mod+Ctrl+Shift+K { move-column-left; }
+      Mod+Ctrl+Shift+H { move-window-to-workspace-up; }
+      Mod+Ctrl+Shift+L { move-window-to-workspace-down; }
+
       ${lib.concatMapStringsSep "\n" (i: let
         key = if i == 10 then "0" else toString i;
       in ''

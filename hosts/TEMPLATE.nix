@@ -1677,6 +1677,7 @@ in
 
     # ---- modules/home-manager/desktop/main -----------------------------
     # Niri example with a scaled laptop and an external display for Super+0.
+    # Hold Ctrl+Super and press H/L for workspace up/down or J/K for column right/left.
     # programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };
     # programs.desktop.primaryMonitor = "eDP-1";
     # programs.desktop.workspaces."10" = "DP-2";
