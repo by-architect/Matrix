@@ -1064,13 +1064,13 @@ verify_build() {
     [[ $APP_ID =~ \.test(\.v[0-9]+_[0-9]+_[0-9]+)?$ && $VERSION_NAME =~ ^[0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2}-test\.[1-9][0-9]?$ ]] ||
       die "Expected a separate .test application and an X.Y.Z-test.N version."
     local base="${VERSION_NAME%%-test.*}" expected_name="${SET_NAME:-${PMC_ANSWER_VERSION:-}}"
-    if [[ -n $expected_name && $VERSION_NAME != "$expected_name" ]]; then
-      die "Expected test version $expected_name, got $VERSION_NAME."
-    fi
     [[ $VERSION_CODE == "$(test_code "$base" "${VERSION_NAME##*-test.}")" ]] ||
       die "Test version $VERSION_NAME does not match Android code $VERSION_CODE."
+    if [[ -n $expected_name && $VERSION_NAME != "$expected_name" ]]; then
+      die "Expected test version $expected_name, got $VERSION_NAME. Nothing uploaded."
+    fi
     [[ -z $id || $APP_ID == "$id.test" || $APP_ID == "$id.test.v${base//./_}" ]] ||
-      die "Unexpected test ID $APP_ID for $id."
+      die "Unexpected test ID $APP_ID for $id $base. Nothing uploaded."
     [[ -z $REUSED_TEST_ID || $REUSED_TEST_ID == "$APP_ID" ]] || die "Saved test ID differs from its build record."
     if [[ -s $WORK/test.json ]]; then
       if [[ -z $REUSED_TEST_ID ]]; then

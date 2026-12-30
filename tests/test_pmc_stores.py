@@ -1279,6 +1279,47 @@ echo '{"packages":{"org.example.app.test":[{"versionCode":1002000003,"versionNam
         self.assertEqual(self.log.read_text().splitlines(), [
             "test 2.0.0-test.4 1002000004", "tests 2.0.0-test.4 sample-test.apk"])
 
+    def test_test_version_follows_checkout_when_project_builds_in_a_copy(self):
+        self.setup_test_signer()
+        # The main folder has a version branch checked out. Its build script
+        # runs the version helper in a source copy without Git metadata.
+        self.tool("git", '[[ $PWD != "$HOME/copy" ]] || exit 1\n' + (self.home / "git").read_text())
+        builder = self.scripts / "build-apk-test.sh"
+        builder.write_text(builder.read_text().replace("test_version_step", r"""
+enter_branch top
+mkdir -p "$HOME/copy"
+cd "$HOME/copy"
+test_version_step
+echo "answers ${PMC_ANSWER_COMING:-} ${PMC_ANSWER_VERSION:-} ${PMC_ANSWER_CODE:-}" >> "$LOG"
+"""))
+        old, new = APP + ".test.v5_1_0", APP + ".test.v5_2_0"
+        (self.repo / "repo").mkdir()
+        index = self.repo / "repo/index-v1.json"
+        packages = {old: [dict(versionName="5.1.0-test.11", versionCode=1005010011)]}
+        index.write_text(json.dumps(dict(packages=packages)))
+        self.pmc("test", BRANCH="v5.2.0", ACTUAL_ID=new)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            "answers 5.2.0 5.2.0-test.1 1005020001", "build 5.2.0-test.1", f"sent {new} 5.2.0-test.1"])
+        self.assertIn("Skipping the build", self.pmc("test", BRANCH="v5.2.0", ACTUAL_ID=new).stderr)
+        packages[new] = [dict(versionName="5.2.0-test.4", versionCode=1005020004)]
+        index.write_text(json.dumps(dict(packages=packages)))
+        self.pmc("test", BRANCH="v5.2", ACTUAL_ID=new)
+        self.assertIn(f"sent {new} 5.2.0-test.5", self.log.read_text())
+
+    def test_test_upload_rejects_wrong_version_or_versioned_app_id(self):
+        self.setup_test_signer()
+        builder = self.scripts / "build-apk-test.sh"
+        for name, code in [("5.1.0-test.11", 1005010011), ("5.2.0-test.1", 1005020001)]:
+            builder.write_text(SCRIPT + f"""
+# PMC_APP_ID={APP}
+# PMC_TEST_CERT_SHA256={CERT}
+echo "{name} {code}" > "$PMC_OUTPUT/sample-test.apk"
+""")
+            result = self.pmc("test", BRANCH="v5.2.0", ACTUAL_ID=APP + ".test.v5_1_0", success=False)
+            self.assertIn("5.2.0", result.stderr)
+            self.assertFalse((self.builds / "sample-test.apk").exists())
+            self.assertEqual(self.log.read_text(), "")
+
     def test_shared_publisher_uses_app_origin_and_checked_index(self):
         self.setup_test_signer()
         shared = self.project.parent / "Store/scripts"

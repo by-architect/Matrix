@@ -2045,9 +2045,16 @@
   # version it tests and its number, the next one free; then test_switch.
   # PMC_ANSWER_VERSION (2.4.0-test.1) answers it.
   test_version_step() {
+    find_version_source
+    choose_test_version
+    test_switch
+  }
+
+  # Choose the version independently of the project's Gradle configuration.
+  # A build script can work in a temporary copy with no Git branch of its own.
+  choose_test_version() {
     local last coming n highest re='^([0-9]+)\.([0-9]+)(\.([0-9]+))?$'
     step "Test version"
-    find_version_source
     if [[ ''${PMC_ANSWER_VERSION:-} =~ ^([0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2})-test\.([1-9][0-9]?)$ ]]; then
       SET_NAME="$PMC_ANSWER_VERSION"
       SET_CODE="$(test_code "''${BASH_REMATCH[1]}" "''${BASH_REMATCH[2]}")"
@@ -2056,7 +2063,6 @@
         die "Test version $SET_NAME is already used or outdated."
       fi
       ok "Test version $SET_NAME  ''${C_DIM}(code $SET_CODE)''${C_RESET}"
-      test_switch
       return 0
     fi
     if [[ -n ''${PMC_ANSWER_VERSION:-} ]]; then
@@ -2065,7 +2071,7 @@
     last="$(state_get testName)"
     if [[ -n $CUR_NAME ]]; then info "Released:  $CUR_NAME  ''${C_DIM}from $VER_FROM''${C_RESET}"; fi
     if [[ -n $last ]]; then info "Last test: $last"; fi
-    coming="''${PMC_ANSWER_COMING:-$(branch_version)}"
+    coming="''${PMC_ANSWER_COMING:-''${1:-$(branch_version)}}"
     if [[ -z $coming ]]; then
       coming="$(printf '%s\n' "''${last%-test.*}" "$(published_test_version)" | sort -V | tail -1)"
       if [[ -z $coming || ( -n $CUR_NAME && $(printf '%s\n' "$CUR_NAME" "$coming" | sort -V | tail -1) == "$CUR_NAME" ) ]]; then
@@ -2111,7 +2117,6 @@
     SET_NAME="$coming-test.$n"
     SET_CODE="$(test_code "$coming" "$n")"
     ok "Test version $SET_NAME  ''${C_DIM}(code $SET_CODE)''${C_RESET}"
-    test_switch
   }
 
   # ---------------------------------------------------------------- release notes
@@ -4260,7 +4265,7 @@
   # pmc build [variant]  -> the project's build- script for it, else pmc's
   # own build of the kind
   cmd_build() {
-    local variant script f
+    local variant script f coming
     project_kind build
     variant="$(build_variant "''${1:-}")" || exit 1
     script="$(find_script build "$KIND" "$variant")"
@@ -4269,6 +4274,16 @@
       PMC_LOCAL_BUILD_COMMIT="$(android_build_commit || true)"
     fi
     if [[ -n $script ]]; then
+      if [[ $KIND == apk && $variant == test ]]; then
+        # Resolve this after checking for a reusable build, while we are
+        # still in the selected checkout. Keep SET_NAME for verify_build.
+        coming="$(branch_version)"
+        if [[ -n $coming || -n ''${PMC_ANSWER_COMING:-} || -n ''${PMC_ANSWER_VERSION:-} ]]; then
+          choose_test_version "$coming"
+          local -x PMC_ANSWER_VERSION="$SET_NAME" PMC_ANSWER_CODE="$SET_CODE"
+          local -x PMC_ANSWER_COMING="''${SET_NAME%-test.*}" PMC_ANSWER_TEST_NUMBER="''${SET_NAME##*-test.}"
+        fi
+      fi
       if [[ -n $BUILD_PUBLISH ]]; then build_by_script "$script"; else run_script "$script"; fi
       return
     fi
