@@ -99,10 +99,10 @@ in
     # ── Hardware ────────────────────────────────────────────────────────────
     ../../modules/system/hardware/common/laptop.nix   # sound, Bluetooth, touchpad, battery, power
     ../../modules/system/hardware/common/btrfs.nix    # weekly balance of every btrfs disk (none yet: / is ext4)
-    # Builds that outgrow 15 GB of RAM: compressed swap in RAM first, then
-    # the disk (the swap partition and a 48 GB swap file, both in
-    # /etc/nixos/hardware-configuration.nix).
+    # Use compressed swap first, then the 48 GB file. Leave the encrypted
+    # partition for hibernation and overflow if the file fills up.
     ../../modules/system/hardware/common/zram.nix
+    ./hibernation.nix
     ../../modules/system/hardware/gxfp     # the fingerprint reader for sudo and login, with this laptop's Goodix driver
   ];
 

@@ -48,7 +48,7 @@ in
       enable = true;
       algorithm = "zstd";
       inherit (cfg) memoryPercent;
-      # Above every disk swap (those are 0 or below), so it fills first.
+      # Keep zram ahead of the disk swap priorities set by the host.
       priority = 100;
     };
 
