@@ -690,7 +690,7 @@ let
           {
             section = "Destinations";
             items = [
-              { action = "github"; desc = "Create vX.Y.Z at the pushed commit with commit titles and the ARM64 APK or all F-Droid splits"; }
+              { action = "github"; desc = "Create vX.Y.Z with commit titles. Upload one ARM64 APK or the complete ARM32, ARM64 and x86_64 set from the release script or F-Droid"; }
               { action = "myrepo"; desc = "Send the APK and localized fdroid notes directly. Keep the latest two versions of this app"; }
               { action = "fdroid"; desc = "Open a GitLab merge request on fdroiddata. A first submission needs fdroid/<applicationId>.yml or builds/fdroid-<applicationId>.yml"; }
               { action = "reproducible builds"; desc = "Use pmc publish github fdroid together or put all matching signed APKs on the GitHub release first"; }
@@ -713,7 +713,7 @@ let
           section = "Corrections";
           items = [
             { action = "notes"; desc = "Reuse builds/release-X.Y.Z.json. The existing GitHub release text stays unchanged"; }
-            { action = "github"; desc = "Move the tag to the corrected pushed commit and replace the release assets"; }
+            { action = "github"; desc = "Move the tag to the corrected pushed commit and replace the single APK or all three processor builds"; }
             { action = "myrepo"; desc = "Send the new ARM64 APK directly and replace the old build of this version"; }
             { action = "fdroid"; desc = "Update the matching open request. For Flutter splits, push the increased base code and use pmc republish github fdroid"; }
             { action = "all"; desc = "Correct GitHub, myrepo and F-Droid. Google Play is always skipped"; }
@@ -734,7 +734,7 @@ let
       ++ lib.optionals (!sandbox) [ gh glab ];
 
     preamble = ''
-      PMC_VERSION="2.3.2"
+      PMC_VERSION="2.3.3"
       PMC_GITHUB="${storePublishers}/bin/pmc-github"
       PMC_PLAY="${storePublishers}/bin/pmc-play"
       PMC_FDROID="${storePublishers}/bin/pmc-fdroid"

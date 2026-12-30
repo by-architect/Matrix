@@ -17,6 +17,8 @@ FDROID_CODE=""
 FDROID_GITHUB=""
 FDROID_SPLIT=0
 FDROID_REFERENCES=()
+GITHUB_SPLIT_FLOOR=0
+GITHUB_SPLITS=()
 
 selected() { in_list "$1" "${SELECTED[@]}"; }
 
@@ -455,10 +457,13 @@ github_apk_info() {
     code="$VERSION_CODE"
     # Compare the base version from pubspec with the previous base, not
     # the higher, per-processor Android code of the GitHub reference.
-    if (( FDROID_SPLIT )) && [[ $asset == *-arm64-v8a.apk && $code =~ ^[1-9][0-9]*2$ ]] &&
+    if [[ $asset == *-arm64-v8a.apk && $code =~ ^[1-9][0-9]{0,8}2$ && $APK_ABIS == "'arm64-v8a'" ]] &&
         jq -e --arg stem "${asset%-arm64-v8a.apk}" '
           [.assets[].name] | index($stem+"-armeabi-v7a.apk") and index($stem+"-x86_64.apk")' <<< "$record" >/dev/null; then
+      if (( code > GITHUB_SPLIT_FLOOR )); then GITHUB_SPLIT_FLOOR=$((code + 1)); fi
+      GITHUB_SPLITS+=("$APP_ID/$VERSION_NAME/$code")
       code=$((code / 10))
+      info "GitHub $tag ARM64 code $VERSION_CODE, base code $code"
     fi
     remote_build_info "GitHub $tag" "$VERSION_NAME" "$code" "$cert"
   fi
@@ -544,6 +549,24 @@ github_send() {
   ok "Published $RELEASE_TAG on $GH_REPO."
 }
 
+# The repository indexes the ARM64 APK by its actual Android code. Only
+# remove the processor digit for a release we know came from a split set.
+myrepo_latest() {
+  local entry version code key
+  entry="$(jq -c --arg id "$APP_ID" '.packages[$id] // [] | max_by(.versionCode | tonumber) // empty |
+    {versionName, versionCode, signer}' "$WORK/myrepo.json")"
+  [[ -n $entry ]] || return 0
+  version="$(jq -r .versionName <<< "$entry")"
+  code="$(jq -r .versionCode <<< "$entry")"
+  key="$APP_ID/$version/$code"
+  if [[ $code =~ ^[1-9][0-9]{0,8}2$ ]] &&
+      { in_list "$key" "${GITHUB_SPLITS[@]}" || [[ $key == "$(state_get myrepoSplit)" ]]; }; then
+    jq -c '.baseCode = (.versionCode | tonumber / 10 | floor)' <<< "$entry"
+  else
+    printf '%s\n' "$entry"
+  fi
+}
+
 myrepo_prepare() {
   local latest previous sha
   APP_ID="$RELEASE_APP"
@@ -559,11 +582,12 @@ myrepo_prepare() {
   sha="$(own_value "$OWN_CONF" RELEASE_CERT)"
   remote_build_info "myrepo settings" "" "" "$sha"
   if repo_index myrepo; then
-    latest="$(jq -c --arg id "$APP_ID" '.packages[$id] // [] | max_by(.versionCode | tonumber) // empty' "$WORK/myrepo.json")"
+    latest="$(myrepo_latest)"
     previous="$(jq -r --arg id "$APP_ID" --arg v "$REQUESTED_VERSION" \
       '.packages[$id][]? | select(.versionName == $v) | .versionCode' "$WORK/myrepo.json")"
     if [[ -n $latest ]]; then
-      remote_build_info myrepo "$(jq -r .versionName <<< "$latest")" "$(jq -r .versionCode <<< "$latest")" \
+      MYREPO_FLOOR="$(jq -r .versionCode <<< "$latest")"
+      remote_build_info myrepo "$(jq -r .versionName <<< "$latest")" "$(jq -r '.baseCode // .versionCode' <<< "$latest")" \
         "$(jq -r '.signer // empty' <<< "$latest")"
     fi
     if (( ! REPUBLISH )) && [[ -n $previous ]]; then die "myrepo already has $REQUESTED_VERSION. Use pmc republish myrepo."; fi
@@ -577,10 +601,11 @@ myrepo_send() {
   local slug
   slug="$(basename "$OWN_CONF" .conf)"
   step "Uploading $VERSION_NAME directly to myrepo"
-  run_script "$OWN_SCRIPT" PMC_ANSWER_APP="$slug" PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_CODE="$VERSION_CODE" \
+  run_script "$OWN_SCRIPT" PMC_ANSWER_APP="$slug" PMC_ANSWER_VERSION="$VERSION_NAME" PMC_ANSWER_CODE="${MYREPO_CODE:-$VERSION_CODE}" \
     PMC_ANSWER_FILES="$1" PMC_ANSWER_NOTES="$WORK/notes" PMC_ANSWER_SOURCE="$RELEASE_SOURCE" \
     PMC_ANSWER_COMMIT="$RELEASE_COMMIT" PMC_ANSWER_CHECK=n PMC_ANSWER_UPLOAD=y PMC_ANSWER_RESTORE=n PMC_ANSWER_REMOVE_OLD=y \
     PMC_REPUBLISH="$REPUBLISH" || die "Publishing to myrepo failed."
+  if [[ -n $MYREPO_CODE ]]; then state_set myrepoSplit "$APP_ID/$VERSION_NAME/$MYREPO_CODE"; fi
 }
 
 
@@ -604,8 +629,7 @@ release_history() {
   if [[ -s $ledger ]]; then cut -f1,2 "$ledger"; fi
   if [[ -n $APP_ID && -z $FDROID_CODE && ( -z $RELEASE_CODE || $REPUBLISH == 1 ) ]] &&
       ! selected myrepo && repo_index myrepo 2>/dev/null; then
-    jq -r --arg id "$APP_ID" '.packages[$id] // [] | max_by(.versionCode | tonumber) |
-      select(.) | [.versionCode, .versionName] | @tsv' "$WORK/myrepo.json" 2>/dev/null || true
+    myrepo_latest | jq -r '[.baseCode // .versionCode, .versionName] | @tsv' 2>/dev/null || true
   fi
 }
 
@@ -777,14 +801,15 @@ flutter_in_runner() {
 # pinned sources, then let run_flutter expose the path used by the recipe.
 # Never execute shell commands from a downloaded recipe on the host.
 build_fdroid_splits() (
-  local plan="$WORK/fdroid.json" root subdir abi platform apk name
+  local plan="$WORK/fdroid.json" root subdir abi platform apk name explicit
+  local -a version_args=()
   local SCRIPT_HOME PROJECT_TYPE=flutter
   SCRIPT_HOME="$(projects_root)"
   root="$(jq -er .flutterRoot "$plan")"
   subdir="$(jq -er .subdir "$plan")"
   if [[ $root == "/home/runner/work/$PMC_FLUTTER_RUNNER/$PMC_FLUTTER_RUNNER" ]]; then
     root="$WORK/fdroid-source"
-  elif [[ $root != "/tmp/pmc-fdroid-$RELEASE_APP" ]]; then
+  elif [[ $root != "/tmp/pmc-fdroid-$RELEASE_APP" && $root != "/tmp/$RELEASE_APP" ]]; then
     die "Unexpected F-Droid build path."
   fi
   cd "$RELEASE_SOURCE/$subdir"
@@ -803,16 +828,20 @@ build_fdroid_splits() (
       "$PUB_CACHE"/hosted/pub.dev/jni-*/src/CMakeLists.txt || die "Cannot match F-Droid's native library settings."
   fi
   mkdir -p "$OUTPUT"
-  while IFS=$'\t' read -r abi platform; do
+  while IFS=$'\t' read -r abi platform explicit; do
     step "F-Droid $abi"
-    run_flutter build apk --release --split-per-abi --target-platform="$platform" ||
+    version_args=()
+    if [[ $explicit == true ]]; then
+      version_args=(--no-pub --build-name="$SET_NAME" --build-number="$SET_CODE")
+    fi
+    run_flutter build apk --release --split-per-abi --target-platform="$platform" "${version_args[@]}" ||
       die "Flutter could not build the $abi APK."
     apk="build/app/outputs/flutter-apk/app-$abi-release.apk"
     [[ -f $apk ]] || die "Flutter did not produce $apk."
     read_apk_info "$apk"
     name="$(output_name release "$abi" release)"
     sign_apk "$apk" "$OUTPUT/$name.apk"
-  done < <(jq -r '.splits | to_entries[] | [.key, .value.platform] | @tsv' "$plan")
+  done < <(jq -r '.splits | to_entries[] | [.key, .value.platform, .value.explicitVersion] | @tsv' "$plan")
 )
 
 fdroid_split_files() {
@@ -833,6 +862,20 @@ fdroid_split_files() {
 require_arm64() {
   [[ -z $APK_ABIS || $APK_ABIS == "'arm64-v8a'" ]] ||
     die "Expected only arm64-v8a native libraries. Found $APK_ABIS."
+}
+
+# A project release script can make the same three files as F-Droid.
+# Require a complete set with one common name, independent of file order.
+split_apk_set() {
+  local path stem=""
+  local -a apks=()
+  for path in "$@"; do
+    [[ $path == *.apk ]] || continue
+    apks+=("$path")
+    if [[ $path == *-arm64-v8a.apk ]]; then stem="${path%-arm64-v8a.apk}"; fi
+  done
+  [[ ${#apks[@]} == 3 && -n $stem ]] &&
+    in_list "$stem-armeabi-v7a.apk" "${apks[@]}" && in_list "$stem-x86_64.apk" "${apks[@]}"
 }
 
 clean_release_source() {
@@ -931,7 +974,7 @@ reuse_android_build() {
     while IFS=$'\t' read -r digest name; do
       [[ $name != */* && $name != *[[:cntrl:]]* && $digest =~ ^[a-f0-9]{64}$ ]] || return 1
       case "${name,,}" in
-        *.apk) [[ -z $apk || $type == fdroid ]] || return 1; apk="$digest" ;;
+        *.apk) [[ -z $apk || $type != test ]] || return 1; apk="$digest" ;;
         *.aab) (( BUILD_AAB )) || continue; [[ -z $bundle ]] || return 1; bundle="$digest" ;;
         *sha256sums.txt|*.sha256) ;;
         *) return 1 ;;
@@ -986,10 +1029,12 @@ build_for_stores() {
   local -a checked=("${BUILT_FILES[@]}")
   BUILT_FILES=()
   APKS_FOR_GITHUB=()
+  RELEASE_APK=""
   for path in "${checked[@]}"; do
     name="${path##*/}"
     case "${name,,}" in
-      *.apk) RELEASE_APK="$destination/$name" ;;
+      *.apk)
+        if [[ -z $RELEASE_APK || $name == *-arm64-v8a.apk ]]; then RELEASE_APK="$destination/$name"; fi ;;
       *.aab) PLAY_BUNDLE="$destination/$name" ;;
       *sha256sums.txt|*.sha256) ;;
       *) continue ;;
@@ -1005,13 +1050,23 @@ build_for_stores() {
 # Recheck saved files just like freshly built files. Reject an
 # unexpected split, app, signer or version before contacting any uploader.
 verify_build() {
-  local path sha apk="" id="$RELEASE_APP" abi expected signer=""
+  local path sha apk="" id="$RELEASE_APP" abi expected signer="" split=0
   local -a references=()
+  if [[ $1 == fdroid ]]; then
+    split=1
+  elif [[ $1 == release ]] && split_apk_set "${BUILT_FILES[@]}"; then
+    [[ -z $FDROID_GITHUB || $FDROID_SPLIT == 1 || -n $FDROID_APK ]] ||
+      die "F-Droid expects one reference APK for this recipe."
+    (( SET_CODE * 10 + 3 <= 2100000000 )) || die "The split APK version codes exceed Android's limit."
+    split=1
+  elif [[ $1 == release ]] && (( ! FDROID_SPLIT && GITHUB_SPLIT_FLOOR >= SET_CODE )); then
+    die "The previous GitHub release has split APKs. Supply all three or raise the single APK code above $GITHUB_SPLIT_FLOOR."
+  fi
   for path in "${BUILT_FILES[@]}"; do
     [[ -f $path && ! -L $path && $path != *$'\n'* ]] || die "Invalid build output: $path"
     case "${path,,}" in
       *.apk)
-        [[ -z $apk || $1 == fdroid ]] || die "Expected one arm64 APK. Select a single app and flavor."
+        [[ -z $apk || $split == 1 ]] || die "Expected one ARM64 APK or one complete ARM32, ARM64 and x86_64 release set."
         apk="$path" ;;
       *.aab)
         [[ $BUILD_AAB == 1 && -z $PLAY_BUNDLE ]] || die "Unexpected bundle from the project build script."
@@ -1036,15 +1091,25 @@ verify_build() {
       jq -e --arg sha "$sha" '(.allowedSigners // []) | length == 0 or index($sha) != null' "$WORK/fdroid.json" >/dev/null ||
         die "The APK signing certificate is not allowed by F-Droid."
     fi
-    if [[ $1 == fdroid ]]; then
+    if (( split )) && [[ $path == "$apk" ]]; then
       read_apk_info "$apk"
-      abi="$(abi_in_name "$apk")"
-      expected="$(jq -er --arg abi "$abi" '.splits[$abi].code' "$WORK/fdroid.json")" ||
-        die "Unexpected F-Droid APK name: $apk"
+      case "$apk" in
+        *-armeabi-v7a.apk) abi=armeabi-v7a; expected="${SET_CODE}1" ;;
+        *-arm64-v8a.apk) abi=arm64-v8a; expected="${SET_CODE}2" ;;
+        *-x86_64.apk) abi=x86_64; expected="${SET_CODE}3" ;;
+        *) die "Unexpected split APK name: $apk" ;;
+      esac
+      if [[ $1 == fdroid ]]; then
+        expected="$(jq -er --arg abi "$abi" '.splits[$abi].code' "$WORK/fdroid.json")" ||
+          die "Unexpected F-Droid APK name: $apk"
+      fi
+      if [[ -z $id ]]; then id="$APP_ID"; fi
+      valid_app_id "$id" && [[ $id != *.test && $id != *.test.v* ]] || die "Invalid release app ID: $id."
       [[ $APP_ID == "$id" && $VERSION_NAME == "$SET_NAME" && $VERSION_CODE == "$expected" &&
          $APK_DEBUGGABLE == 0 && $APK_ABIS == "'$abi'" && ${signer:-$sha} == "$sha" ]] ||
         die "Expected a signed $id $SET_NAME ($expected) release for $abi with the same key as the other APKs."
       signer="$sha"
+      if [[ $1 == release && $abi == arm64-v8a ]]; then MYREPO_CODE="$VERSION_CODE"; fi
       references+=(--apk "$path")
     fi
   done
@@ -1054,12 +1119,16 @@ verify_build() {
     VERSION_CODE="$SET_CODE"
     return
   fi
-  read_apk_info "$apk"
+  if (( split )); then
+    VERSION_CODE="$SET_CODE"
+  else
+    read_apk_info "$apk"
+    require_arm64
+  fi
   (( ! APK_DEBUGGABLE )) || die "Cannot publish a debuggable APK. Build the release variant."
   if ! valid_app_id "$APP_ID" || [[ ! $VERSION_CODE =~ ^[1-9][0-9]{0,9}$ || -z $VERSION_NAME ]] || (( VERSION_CODE > 2100000000 )); then
     die "Cannot read the package name or version from $apk. Check aapt2."
   fi
-  require_arm64
   if [[ $BUILD_PUBLISH == test ]]; then
     [[ $APP_ID =~ \.test(\.v[0-9]+_[0-9]+_[0-9]+)?$ && $VERSION_NAME =~ ^[0-9]{1,4}\.[0-9]{1,2}\.[0-9]{1,2}-test\.[1-9][0-9]?$ ]] ||
       die "Expected a separate .test application and an X.Y.Z-test.N version."
@@ -1109,7 +1178,7 @@ verify_bundle() {
 }
 
 publish_release() {
-  local f RELEASE_APK=""
+  local f RELEASE_APK="" MYREPO_CODE="" MYREPO_FLOOR=0
   (( ! ${#PASS_ARGS[@]} )) || die "pmc publish takes destinations, not files or program arguments."
   if [[ -n $REQUESTED_VERSION && ! $REQUESTED_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then die "--version needs x.y.z."; fi
   if (( STATUS_ONLY && REPUBLISH )); then die "Use pmc publish --status."; fi
@@ -1197,6 +1266,9 @@ publish_release() {
   if [[ -n $FDROID_GITHUB && $FDROID_SPLIT == 0 ]]; then
     "$PMC_FDROID" check "$WORK" "$VERSION_CODE" --apk "${FDROID_APK:-$RELEASE_APK}" ||
       die "Cannot use this APK as F-Droid's signed reference."
+  fi
+  if selected myrepo && [[ $MYREPO_FLOOR =~ ^[1-9][0-9]{0,9}$ ]] && (( ${MYREPO_CODE:-$SET_CODE} <= MYREPO_FLOOR )); then
+    die "The ARM64 APK code must exceed $MYREPO_FLOOR for myrepo. Nothing uploaded."
   fi
   state_set appId "$APP_ID"
   state_set versionName "$VERSION_NAME"

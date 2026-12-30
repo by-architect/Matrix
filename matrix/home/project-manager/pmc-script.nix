@@ -4192,6 +4192,12 @@
     for f in "''${BUILT_FILES[@]}"; do
       if [[ ''${f,,} == *.apk ]]; then read_apk_info "$f"; break; fi
     done
+    # Keep the release's base code in the summary, state and reuse record.
+    # The first split in the list can be for any of the three processors.
+    if [[ $type == release && $VERSION_CODE =~ ^[1-9][0-9]{0,8}[123]$ ]] &&
+        split_apk_set "''${BUILT_FILES[@]}" && [[ ''${VERSION_CODE%?} == "$SET_CODE" ]]; then
+      VERSION_CODE="$SET_CODE"
+    fi
     if [[ -z $BUILD_PUBLISH && $type == release && $VER_SOURCE == property && -n $VERSION_NAME ]]; then
       state_set versionName "$VERSION_NAME"
       state_set versionCode "$VERSION_CODE"

@@ -893,11 +893,13 @@ For Flutter projects, pmc prefers `<project>/tools/flutter/bin/flutter` when ava
 
 | Destination | What pmc sends |
 |---|---|
-| `github` | The signed ARM64 APK and any checksum files, or the three APKs required by a split F-Droid release. Push the source commit first. GitHub notes come from commit titles. |
+| `github` | One signed ARM64 APK or the complete set of three processor builds, plus any checksum files. Push the source commit first. GitHub notes come from commit titles. |
 | `myrepo` | The new APK and `fdroid` notes go straight to the configured repository. Each app needs its `apps/<app>.conf` and `.yml`. |
 | `fdroid` | A GitLab merge request on `fdroid/fdroiddata` with the build recipe pinned to the pushed commit. Sign in with `glab`. pmc finds or creates a GitLab fork. Set `PMC_FDROID_FORK_ID` to select one by project number. For a new listing, provide `fdroid/<applicationId>.yml` or `builds/fdroid-<applicationId>.yml` with the build recipe. The manual wizard is available with `pmc fdroid --ask`. |
 | `playstore` | A signed Android App Bundle and the `playstore` notes, submitted for review on `production` by default. Set `PMC_PLAY_TRACK` to choose another track. All projects use the shared `key-playstore` vault entry. |
 | `all` | Publish to all four destinations. Only a selection that includes Play builds a bundle. |
+
+A project’s `build-apk-release.sh` can produce three APKs for `pmc publish github` or `pmc republish github` even when F-Droid is omitted. Use one filename prefix followed by `-armeabi-v7a.apk`, `-arm64-v8a.apk` and `-x86_64.apk`. For base code 68, pmc checks for codes 681, 682 and 683 respectively, one app, one version and the same release key. The next correction uses base code 69. When selected, myrepo receives the ARM64 APK with code 682 and Play receives the bundle with base code 68.
 
 **Set up Google Play once on the host**
 

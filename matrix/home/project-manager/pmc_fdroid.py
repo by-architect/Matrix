@@ -156,7 +156,7 @@ def flutter_root(recipe, entries, app):
     if not re.fullmatch(r"[\w.-]+", repo, re.ASCII) or repo in (".", ".."):
         raise SubmissionError("Invalid repository name for the F-Droid Flutter checkout.")
     runner = f"/home/runner/work/{repo}/{repo}"
-    if len(roots) != 1 or not roots <= {runner, f"/tmp/pmc-fdroid-{app}"}:
+    if len(roots) != 1 or not roots <= {runner, f"/tmp/pmc-fdroid-{app}", f"/tmp/{app}"}:
         raise SubmissionError(f"Conflicting or unsupported Flutter checkout paths. Expected {runner}.")
     return roots.pop()
 
@@ -221,14 +221,18 @@ def plan_flutter(plan, recipe, upstream):
             raise SubmissionError(f"Missing or ambiguous F-Droid recipe for {abi}.")
         entry = matches[0]
         command = f"flutter build apk --release --split-per-abi --target-platform={target}"
+        explicit = command + " --no-pub --build-name=$$VERSION$$ --build-number=$(($$VERCODE$$ / 10))"
         commands = entry.get("build", [])
         if isinstance(commands, str):
             commands = [commands]
+        builds = [step for step in commands if "flutter build apk" in step]
         if (entry.get("disable") or entry.get("subdir", ".") != subdir
                 or int(entry["versionCode"]) != int(latest["versionCode"]) // 10 * 10 + n
-                or not any(step.endswith(command) for step in commands)):
+                or len(builds) != 1 or not builds[0].endswith((command, explicit))):
             raise SubmissionError(f"Check the Flutter split build and version code for {abi}.")
         splits[abi] = {"platform": target, "code": code * 10 + n, "entry": split_template(entry, plan["app"], root)}
+        if builds[0].endswith(explicit):
+            splits[abi]["explicitVersion"] = True
     if len(group) != len(splits):
         raise SubmissionError("Unexpected additional F-Droid builds for this release.")
     plan.update(binary_policy(template))
@@ -243,7 +247,12 @@ def find_request(app, version, username):
         if mr.get("author", {}).get("username", username) != username or mr["state"] != "opened":
             continue
         branch = mr["source_branch"]
-        if branch not in (app, f"{app}-{version}", f"{app.split('.')[-1]}-{version}"):
+        # A maintainer may update the open request to a newer release while
+        # keeping the original branch. prepare() verifies the pinned YAML too.
+        slug = app.split(".")[-1]
+        retargeted = (mr.get("title") == f"Update {app} to {version}" and
+                      re.fullmatch(rf"(?:{re.escape(app)}|{re.escape(slug)})-\d+\.\d+\.\d+", branch))
+        if not retargeted and branch not in (app, f"{app}-{version}", f"{slug}-{version}"):
             continue
         if mr["target_branch"] != "master" or not mr.get("source_project_id"):
             continue
