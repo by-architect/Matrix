@@ -6,15 +6,22 @@ let
   pkgs = inputs.nixpkgs.legacyPackages.${system};
   pkgs-unstable = inputs.nixpkgs-unstable.legacyPackages.${system};
   inherit (pkgs) lib;
-  machine = (inputs.nixpkgs.lib.nixosSystem {
+  desktopSystem = ssh: (inputs.nixpkgs.lib.nixosSystem {
     inherit system;
     specialArgs = { inherit pkgs-unstable; };
     modules = [
       ../modules/system/apps/desktop
       ../modules/system/apps/display-manager/autologin.nix
-      { programs.autologin.user = "sample"; system.stateVersion = "25.05"; }
+      {
+        boot.loader.systemd-boot.enable = true;
+        fileSystems."/" = { device = "/dev/disk/by-label/sample"; fsType = "ext4"; };
+        programs.autologin.user = "sample";
+        programs.ssh = ssh;
+        system.stateVersion = "25.05";
+      }
     ];
   }).config;
+  machine = desktopSystem { startAgent = true; };
   home = inputs.home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
     extraSpecialArgs = {
@@ -52,6 +59,10 @@ let
   session = "${machine.programs.hyprland.package}/bin/start-hyprland";
   hyprland = files."hypr/hyprland.lua".text;
 in
+assert machine.programs.ssh.startAgent && !machine.services.gnome.gcr-ssh-agent.enable;
+assert machine.services.gnome.gnome-keyring.enable;
+assert (desktopSystem { }).services.gnome.gcr-ssh-agent.enable;
+assert lib.all (a: a.assertion) machine.assertions;
 assert machine.programs.niri.enable && machine.programs.hyprland.enable;
 assert machine.services.displayManager.defaultSession == "hyprland";
 assert machine.xdg.portal.config.hyprland.default == "hyprland;gtk";

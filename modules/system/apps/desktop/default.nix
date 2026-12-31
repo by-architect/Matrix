@@ -46,6 +46,10 @@ in
     services.xserver.enable = true;
     services.gvfs.enable = true;
 
+    # Niri enables GNOME Keyring. Keep it, but skip its SSH agent when
+    # the host already starts the OpenSSH agent.
+    services.gnome.gcr-ssh-agent.enable = lib.mkIf config.programs.ssh.startAgent (lib.mkDefault false);
+
     # A desktop-specific file replaces the portal package's whole routing table.
     xdg.portal = lib.mkIf cfg.filePicker {
       extraPortals = [ pkgs.xdg-desktop-portal-termfilechooser ];
