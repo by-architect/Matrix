@@ -95,6 +95,84 @@ class TmuxActivity(unittest.TestCase):
         self.tmux("send-keys", "C-l")
         self.wait_for(lambda: not self.status(fmt="#{E:@matrix-agent}"))
 
+    def reload_client(self):
+        config = self.home / ".config/tmux/tmux.conf"
+        config.parent.mkdir(parents=True)
+        config.write_text(self.settings["sharedConfig"] + "\nset -g @reloaded 1\n")
+        keyboard, _, _ = self.attach()
+        return keyboard
+
+    def test_alt_zero_notifies_only_this_server(self):
+        keyboard = self.reload_client()
+        prefix = self.status(fmt="#{socket_path},#{pid}")
+        pipes = []
+        for name in (prefix + ".zsh-1", prefix + ".zsh-2", self.socket + ",other.zsh-3"):
+            os.mkfifo(name)
+            fd = os.open(name, os.O_RDWR | os.O_NONBLOCK)
+            self.addCleanup(os.close, fd)
+            pipes.append(fd)
+        os.mkfifo(prefix + ".zsh-0")  # A shell exited without cleaning up.
+        os.write(keyboard, b"\x1b0")
+        self.wait_for(lambda: self.status(fmt="#{@reloaded}") == "1")
+        self.wait_for(lambda: len(select.select(pipes, [], [], 0)[0]) >= 2)
+        self.assertEqual(select.select(pipes, [], [], 0)[0], pipes[:2])
+        for fd in pipes[:2]:
+            self.assertEqual(os.read(fd, 100), b"reload\n")
+
+    @unittest.skipUnless(shutil.which("zsh"), "requires zsh")
+    def test_alt_zero_reloads_idle_and_busy_zsh(self):
+        keyboard = self.reload_client()
+        dotdir = self.home / "zsh"
+        dotdir.mkdir()
+        rc = dotdir / ".zshrc"
+        hook = (ROOT / "matrix/home/zsh/tmux-reload.zsh").read_text()
+        rc.write_text(hook + '\nPROMPT="before> "\n')
+        shell = ["env", f"ZDOTDIR={dotdir}", "zsh", "-i"]
+        self.tmux("new-window", "-c", self.home, *shell)
+        self.tmux("split-window", "-h", "-c", self.home, *shell)
+
+        def pane(target):
+            return self.tmux("capture-pane", "-pt", target)
+
+        self.wait_for(lambda: all("before>" in pane(p) for p in ("%1", "%2")))
+        self.tmux("send-keys", "-t", "%1", "read answer", "Enter")
+        self.tmux("send-keys", "-t", "%2", "echo unfinished")
+        self.wait_for(lambda: "echo unfinished" in pane("%2") and "read answer" in pane("%1"))
+        rc.write_text(hook + '\nPROMPT="after> "\n')
+        os.write(keyboard, b"\x1b0")
+        self.wait_for(lambda: "after> echo unfinished" in pane("%2"))
+        self.assertNotIn("after>", pane("%1"))
+        self.tmux("send-keys", "-t", "%1", "done", "Enter")
+        self.wait_for(lambda: "after>" in pane("%1"))
+        rc.write_text(hook + '\nPROMPT="again> "\n')
+        os.write(keyboard, b"\x1b0")
+        self.wait_for(lambda: "again> echo unfinished" in pane("%2") and "again>" in pane("%1"))
+
+    def test_focus_arrows_follow_pane_selection(self):
+        screen, _, _ = self.attach()
+        for action, arrow in [
+            (("split-window", "-h"), "→"),
+            (("select-pane", "-L"), "←"),
+            (("split-window", "-v"), "↓"),
+            (("select-pane", "-U"), "↑"),
+        ]:
+            with self.subTest(arrow=arrow):
+                self.tmux(*action)
+                output = bytearray()
+
+                def drawn():
+                    if select.select([screen], [], [], 0)[0]:
+                        output.extend(os.read(screen, 65536))
+                    return arrow.encode() in output
+
+                self.wait_for(drawn)
+
+    def test_hostname_before_clock(self):
+        right = self.status(fmt="#{T:status-right}")
+        hostname, _, clock = right.partition(f" {self.status(fmt='#h')} ")
+        self.assertRegex(hostname, r"^#\[[^]]*bg=[^]]+\]$")
+        self.assertRegex(clock, r"^#\[[^]]+\] \d{2}:\d{2} #\[[^]]+\] \d{2}-\d{2}-\d{4}$")
+
     def test_codex_command_center_keys(self):
         # Show each prompt through a real tmux client. The foreground process
         # can be a shell bridge, so only the visible mode should matter.

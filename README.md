@@ -1382,7 +1382,7 @@ Syncthing follows the same Data Saver switch as scheduled file copies and checks
 
 Tabs that match the session's project use the default white text. Orange dots spin while Codex or Claude is working, including in OpenShell. A split window shows the dots if either pane has a working assistant. Codex keeps its usual white completion alert.
 
-The rotating circle marks a foreground command on the host. Leaving a shell, editor, or assistant open keeps the tab quiet. Press **Alt+0** to reload the settings in a running tmux server.
+The rotating circle marks a foreground command on the host. Leaving a shell, editor, or assistant open keeps the tab quiet.
 
 </details>
 
@@ -2366,6 +2366,10 @@ Commands: `:ws-tab-route tor|vpn:NAME|dns|off`, `:ws-route tor|vpn:NAME|dns|off`
 
 <details>
 <summary><h3>tmux</h3></summary>
+
+Press **Alt+0** to reload tmux and reread `.zshrc` in every Matrix zsh shell on that tmux server. A shell running a command waits until you return to the prompt. Unfinished input stays in place.
+
+After installing this shortcut for the first time, press **Alt+0** to load the new binding. In zsh shells that were already open, run `source "${ZDOTDIR:-$HOME}/.zshrc"` once to enable future reloads.
 
 </details>
 

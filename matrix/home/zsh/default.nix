@@ -265,8 +265,8 @@ in
         # Set-up FZF key bindings (CTRL R for fuzzy history finder)
         source <(fzf --zsh)
 
-        # Clear on shell start
-        clear
+        # Keep scrollback and unfinished input when Alt+0 reloads this file.
+        [[ -n ''${_matrix_reloading:-} ]] || clear
 
         # Fix tab completion for ls alias
         compdef _path_files ls
@@ -455,9 +455,11 @@ in
           cd -- "$target"
         }
 
-        # PATH exports
-        export PATH="$HOME/.local/bin/:$PATH"
-        export PATH="${config.home.projectsDirectory}/Common/scripts:$PATH"
+        # Keep these entries first without duplicating them on every reload.
+        typeset -gU path
+        path=( "${config.home.projectsDirectory}/Common/scripts" "$HOME/.local/bin/" $path )
+
+        ${builtins.readFile ./tmux-reload.zsh}
       '';
     };
 
