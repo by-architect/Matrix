@@ -1136,6 +1136,7 @@ def main(config, argv):
         epilog="""One shell per project. Run inside a project or select one explicitly with --pick.
 Codex and Claude default to max effort. Local builds and checks work with builds off.
 Paste an image with Ctrl+V in pm shell codex or Alt+V in pm shell.
+Paste a Clipboard Runner image path alone with Ctrl+Shift+V and press Y to send it.
 Over SSH, the host needs a configured clipboard desktop and a single client on the tmux pane.
 Project settings on the selected host (use --project NAME outside a project)
   pm shell config                            show all defaults and changes

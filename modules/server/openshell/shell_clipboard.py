@@ -6,6 +6,7 @@ from pathlib import Path
 import pty
 import re
 import select
+import shlex
 import signal
 import subprocess as sp
 import sys
@@ -14,6 +15,11 @@ import termios
 import tty
 from urllib.parse import unquote, urlsplit
 import uuid
+
+
+PASTE_START = b"\033[200~"
+PASTE_END = b"\033[201~"
+MAX_PATH_BYTES = 4096
 
 
 def enabled(action, clients=None):
@@ -60,21 +66,28 @@ def ssh_desktop(clients):
     return matches[0]
 
 
+def desktop_command(clients, command):
+    return ["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
+            "-o", "StrictHostKeyChecking=yes", "--", ssh_desktop(clients), command]
+
+
 def ssh_image(host, sandbox, clients):
-    desktop = ssh_desktop(clients)
     # The desktop's user service manager has the current Wayland environment.
     # Request only image bytes. File URIs on a client must never select host files.
     command = ('systemd-run --user --quiet --pipe --wait --collect -p RuntimeMaxSec=15s '
                '-- "$(command -v wl-paste)" --no-newline --type image')
+    return bracketed(upload_image(host, sandbox, desktop_command(clients, command),
+                                  "Copy an image and check SSH access back to the desktop."))
+
+
+def upload_image(host, sandbox, command, failure):
     with tempfile.TemporaryDirectory() as folder:
         image = Path(folder) / "clipboard"
         with image.open("w+b") as stream:
             try:
-                sp.run(["ssh", "-T", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5",
-                        "-o", "StrictHostKeyChecking=yes", "--", desktop, command],
-                       timeout=20, stdin=sp.DEVNULL, stdout=stream, stderr=sp.DEVNULL, check=True)
+                sp.run(command, timeout=20, stdin=sp.DEVNULL, stdout=stream, stderr=sp.DEVNULL, check=True)
             except sp.SubprocessError as exc:
-                raise PasteError("Copy an image and check SSH access back to the desktop.") from exc
+                raise PasteError(failure) from exc
             stream.seek(0)
             header = stream.read(12)
         if header.startswith(b"\x89PNG\r\n\x1a\n"):
@@ -86,7 +99,37 @@ def ssh_image(host, sandbox, clients):
         else:
             raise PasteError("Copy a PNG, JPEG or WebP image on the desktop.")
         image = image.rename(image.with_suffix(suffix))
-        return bracketed(upload(host, sandbox(), image))
+        return upload(host, sandbox(), image)
+
+
+def cached_image_path(data):
+    # Clipboard Runner's "Copy the path as text" names one cached image.
+    # Never interpret a path embedded in a message or a pasted command.
+    if len(data) > MAX_PATH_BYTES or not re.fullmatch(
+            rb"/.+/dms-clipboard-runner/clipboard-[0-9]+\.(?:png|jpe?g|webp)", data):
+        return None
+    text = os.fsdecode(data)
+    path = Path(text)
+    if text.isprintable() and str(path) == text and ".." not in path.parts:
+        return path
+    return None
+
+
+def cached_image(host, sandbox, clients, path, confirm):
+    name = sandbox()
+    if not confirm([path], name):
+        return ""
+    # Check the path on the desktop that owns it, including over SSH. Only
+    # read a regular file in that user's cache, and never follow a file link.
+    command = ["sh", "-c", '''
+        cache=${XDG_CACHE_HOME:-$HOME/.cache}/dms-clipboard-runner
+        [ "$1" = "$cache/${1##*/}" ] && [ ! -L "$cache" ] && [ -f "$1" ] &&
+            exec dd if="$1" iflag=nofollow,nonblock status=none
+    ''', "clipboard", str(path)]
+    if clients:
+        command = desktop_command(clients, shlex.join(command))
+    return upload_image(host, lambda: name, command,
+                        "Could not read the cached image. Copy the image again and use Ctrl+V or Alt+V.")
 
 
 def file_list(raw):
@@ -117,7 +160,7 @@ def upload(host, name, path):
 def bracketed(text):
     # Never let clipboard content end a bracketed paste or inject terminal commands.
     clean = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]", "", text)
-    return b"\033[200~" + clean.encode() + b"\033[201~"
+    return PASTE_START + clean.encode() + PASTE_END
 
 
 def paste(host, sandbox, confirm):
@@ -136,13 +179,64 @@ def paste(host, sandbox, confirm):
                 image = Path(folder) / ("clipboard." + mime.partition("/")[2])
                 image.write_bytes(clipboard("--type", mime))
                 return bracketed(upload(host, sandbox(), image))
-    return bracketed(clipboard("--type", "text").decode())
+    data = clipboard("--type", "text")
+    if path := cached_image_path(data):
+        dest = cached_image(host, sandbox, None, path, confirm)
+        return bracketed(dest) if dest else b""
+    return bracketed(data.decode())
 
 
 def confirm_files(paths, name):
+    # A prompt written over Codex's full-screen display can outlive the
+    # paste. tmux clears its status message on the answering keystroke.
+    pane = os.environ.get("TMUX_PANE")
+    if pane and len(paths) == 1 and paths[0].parent.name == "dms-clipboard-runner":
+        message = f"Send to {name}? [y/N] {paths[0]}"
+        result = sp.run(["tmux", "display-message", "-t", pane, "-d", "0", "-l", message],
+                        timeout=3, stdin=sp.DEVNULL, stderr=sp.DEVNULL)
+        if result.returncode == 0:
+            return os.read(0, 1).lower() == b"y"
     print(f"\r\nSend to {name}?\r\n" + "\r\n".join(map(str, paths)) + "\r\n[y/N] ",
           end="", file=sys.stderr, flush=True)
     return os.read(0, 1).lower() == b"y"
+
+
+class TerminalPaste:
+    """Recognize short bracketed pastes even when a terminal splits the markers."""
+
+    def __init__(self):
+        self.in_paste = False
+        self.tail = b""
+        self.pending = None
+
+    def feed(self, data, replace):
+        out = bytearray()
+        while data:
+            marker = PASTE_END if self.in_paste else PASTE_START
+            before, found, data = (self.tail + data).partition(marker)
+            # The last few bytes were already handled. Keep them only to
+            # recognize a marker across reads, without delaying Esc.
+            chunk = (before + found)[len(self.tail):]
+            self.tail = b"" if found else before[1 - len(marker):]
+            if self.pending is None:
+                out.extend(chunk)
+            else:
+                self.pending.extend(chunk)
+                if found:
+                    body = bytes(self.pending[:-len(marker)])
+                    path = cached_image_path(body)
+                    out.extend(replace(path) if path else body)
+                    out.extend(marker)
+                    self.pending = None
+                elif len(self.pending) >= MAX_PATH_BYTES + len(PASTE_END):
+                    # Stream long text without treating embedded keys as shortcuts.
+                    out.extend(self.pending)
+                    self.pending = None
+            if found:
+                self.in_paste = not self.in_paste
+                if self.in_paste:
+                    self.pending = bytearray()
+        return bytes(out)
 
 
 class TerminalCopy:
@@ -191,8 +285,26 @@ def terminal(command, host, sandbox, action, clients=None):
     shortcut = {b"\033v", b"\033[118;3u"}
     if action == "codex":
         shortcut.update((b"\x16", b"\033[118;5u", b"\033[27;5;118~"))
-    in_paste = False
-    tail = b""
+    incoming = TerminalPaste()
+    remote = clients if not os.environ.get("WAYLAND_DISPLAY") else None
+
+    def read_paste(path=None):
+        try:
+            if path is not None:
+                return cached_image(host, sandbox, remote, path, confirm_files).encode()
+            if remote:
+                return ssh_image(host, sandbox, remote)
+            return paste(host, sandbox, confirm_files)
+        except PasteError as exc:
+            print(f"\r\nOpenShell paste failed. {exc}\r", file=sys.stderr)
+        except (ValueError, OSError, sp.SubprocessError) as exc:
+            print(f"\r\nOpenShell paste failed ({type(exc).__name__}). "
+                  "Check the clipboard and selected shell.\r", file=sys.stderr)
+        finally:
+            resize()
+            os.kill(pid, signal.SIGWINCH)
+        return b""
+
     try:
         resize()
         tty.setraw(0)
@@ -212,25 +324,10 @@ def terminal(command, host, sandbox, action, clients=None):
                 data = os.read(0, 65536)
                 if not data:
                     break
-                if not in_paste and data in shortcut:
-                    try:
-                        if clients and not os.environ.get("WAYLAND_DISPLAY"):
-                            data = ssh_image(host, sandbox, clients)
-                        else:
-                            data = paste(host, sandbox, confirm_files)
-                    except PasteError as exc:
-                        print(f"\r\nOpenShell paste failed. {exc}\r", file=sys.stderr)
-                        data = b""
-                    except (ValueError, OSError, sp.SubprocessError) as exc:
-                        print(f"\r\nOpenShell paste failed ({type(exc).__name__}). "
-                              "Check the clipboard and selected shell.\r", file=sys.stderr)
-                        data = b""
-                    resize()
-                    os.kill(pid, signal.SIGWINCH)
+                if not incoming.in_paste and data in shortcut:
+                    data = read_paste()
                 else:
-                    for marker in re.findall(rb"\x1b\[(20[01])~", tail + data):
-                        in_paste = marker == b"200"
-                    tail = (tail + data)[-5:]
+                    data = incoming.feed(data, read_paste)
                 write_all(master, data)
     finally:
         signal.signal(signal.SIGWINCH, old)

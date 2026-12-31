@@ -37,6 +37,8 @@
 #
 # Both `matrix shell notes codex` and `pm shell codex` paste images with
 # Ctrl+V in tmux. Use Alt+V after starting Codex inside the shell.
+# For a Clipboard Runner path like ~/.cache/dms-clipboard-runner/clipboard-42.png,
+# paste the full path alone with Ctrl+Shift+V and press Y to send that image.
 # Both use the desktop Codex shortcuts. Press Ctrl+G to open the draft
 # in Neovim, then Vj"+y to copy two lines to the desktop clipboard.
 # For remote tmux, map the desktop's SSH name to its incoming address.

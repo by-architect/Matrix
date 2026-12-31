@@ -551,12 +551,15 @@ Read `journalctl -u matrix-server-openshell-check -n 50` on the gateway host. If
 | --- | --- |
 | Paste a screenshot in `matrix shells project-manager codex` or `pm shell codex` | **Ctrl+V** |
 | Paste after starting Codex inside `matrix shell project-manager` or `pm shell` | **Alt+V** |
+| Attach a cached image after choosing **Copy the path as text** in Clipboard Runner | **Ctrl+Shift+V**, then **Y** |
 | Copy part of the Codex prompt to the desktop clipboard | Press **Ctrl+G**, select text in Neovim and type `"+y` |
 | Copy the latest Codex reply | **Alt+Y** or `/copy` |
 | Copy selected text in Ghostty | Hold **Shift** while selecting, then press **Ctrl+Shift+C** |
 | Paste text in Ghostty, including over SSH | **Ctrl+Shift+V** |
 
 On a local Wayland desktop, the image shortcuts also paste text and copied files. Confirm a file list with **Y**. The host reads the clipboard only on the shortcut. It uploads files to unique paths in the selected sandbox's `/tmp`. Codex attaches images and receives other files as paths.
+
+When pasting from clipboard history, paste the Clipboard Runner path by itself. For example, if the entry ends in `dms-clipboard-runner/clipboard-42.png`, check the destination in the tmux status line. **Y** sends that one image from the desktop cache and **N** cancels. A path inside a longer message stays text. If the file has expired, copy the image again and use **Ctrl+V** or **Alt+V**.
 
 Over SSH, image paste supports PNG, JPEG and WebP. Connect from nebuchadnezzar to mjolnir and attach to tmux. Only one client can be attached to the pane when you paste. The host checks the attached client each time and uses SSH back to that desktop to read just the image. The sandbox never gets access to the desktop clipboard.
 
