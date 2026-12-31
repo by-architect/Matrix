@@ -58,6 +58,29 @@
   # dumped afterward) on failure - so a real problem is still fully
   # visible.
   _pm_report() {
+    # In quiet mode this wrapper also reports the nested pm invocation.
+    # In verbose mode the child prints its own summary.
+    if [[ $cmd == pm && ( $verbose == false || $3 == _pm_do_pm ) ]]; then
+      local dir="$1" label="$2" before count unit=commits
+      before="$(git -C "$dir" rev-parse --verify --quiet HEAD)" || before=""
+      _pm_run "$@" || return $?
+      # Count only the incoming history, excluding any new merge commit.
+      # On an unborn branch the entire fetched history is new.
+      if count="$(git -C "$dir" rev-list --count "''${before:+$before..}FETCH_HEAD" --)"; then
+        if [[ $count == 1 ]]; then unit=commit; fi
+        _pm_color green "$dir: $label success ($count $unit merged)"
+      else
+        _pm_color green "$dir: $label success (commit count unavailable)"
+      fi
+      return 0
+    fi
+    _pm_run "$@" || return $?
+    if [ "$verbose" = false ]; then
+      _pm_color green "$1: $2 success"
+    fi
+  }
+
+  _pm_run() {
     local dir="$1" label="$2"
     shift 2
     if [ "$verbose" = true ]; then
@@ -76,9 +99,7 @@
     wait $! || ec=$?
     out="$(cat "$outfile")"
     rm -f "$outfile"
-    if [ "$ec" -eq 0 ]; then
-      _pm_color green "$dir: $label success"
-    else
+    if [ "$ec" -ne 0 ]; then
       _pm_color red "$dir: $label failed"
       printf '%s\n' "$out"
     fi

@@ -125,7 +125,7 @@ let
         items = [
           { action = "pl [<branch>]"; desc = "Pull"; }
           { action = "pr [<branch>]"; desc = "Rebase the current branch onto <branch>, fetched fresh from origin"; }
-          { action = "pm [<branch>]"; desc = "Merge <branch> into current, fetched fresh; ignores pull.rebase"; }
+          { action = "pm [<branch>]"; desc = "Fetch from origin, merge into the current branch and show how many commits came in. Ignores pull.rebase"; }
           { action = "fm [<branch>]"; desc = "Fetch and merge from the upstream remote (fork sync)"; }
           { action = "fr [<branch>]"; desc = "Fetch and rebase onto the upstream remote (fork sync)"; }
         ];

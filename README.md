@@ -774,6 +774,10 @@ Only the configured Postmoogle mailboxes are available through the mail connecti
 <details>
 <summary><h3>project-manager</h3></summary>
 
+#### Merge a branch with pm
+
+Run `pm pm main` to fetch and merge `main` from `origin`. Omit the branch to use the current branch's name. A successful merge prints a summary such as `.: merge main success (3 commits merged)`. The count includes only commits the fetched branch added to your history. It excludes the new merge commit and shows zero when you are already up to date. Use `--verbose` to see Git's output too.
+
 #### Prepare and commit changes with pm
 
 Codex and Claude share [the issue and commit rules](matrix/home/project-manager/agent-workflow.md). If you give no issue, they skip the tracker and write an unnumbered title. They never create an issue. For each issue you name, they reopen it if closed, mark it `working on` and switch it to `test waiting` when the work is ready to test. They leave the issue open and preserve its other labels.
