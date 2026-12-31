@@ -61,8 +61,8 @@ in
     # ../../modules/system/hardware/nvidia.nix            # The closed NVIDIA driver, for a machine with an NVIDIA card
 
     # ── System apps ───────────────────────────────────────────────────────
-    # ../../modules/system/apps/desktop                   # The system half of the Niri desktop
-    # ../../modules/system/apps/display-manager/autologin.nix  # Logs the main user straight into Niri at boot
+    # ../../modules/system/apps/desktop                   # Hyprland by default, with Niri and Umbriel available at login
+    # ../../modules/system/apps/display-manager/autologin.nix  # Logs the main user straight into Hyprland at boot
     # ../../modules/system/apps/display-manager/sddm.nix  # The SDDM graphical login screen
     # ../../modules/system/apps/docker                    # The Docker service and its command line
     # ../../modules/system/apps/earlyoom                  # Closes the biggest memory user before the machine freezes
@@ -498,13 +498,13 @@ in
   # programs.desktop.filePicker = true;                   # Use the terminal file picker for "open file" dialogs
 
   # ---- modules/system/apps/display-manager/autologin.nix ---------------
-  # programs.autologin.user = …;                          # The user logged straight into Niri at boot: the machine's main user
+  # programs.autologin.user = …;                          # The user logged straight into Hyprland at boot: the machine's main user
 
   # ---- modules/system/apps/docker --------------------------------------
   # programs.docker.users = [ ];                          # Users added to the docker group, so docker works for them without sudo
 
   # ---- modules/system/apps/earlyoom ------------------------------------
-  # programs.earlyoom.avoidPattern = "(^|/)(niri|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";  # Programs to close last: a pattern matched on the process name
+  # programs.earlyoom.avoidPattern = "(^|/)(Hyprland|niri|umbriel|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";  # Programs to close last: a pattern matched on the process name
   # programs.earlyoom.enableNotifications = true;         # Show a desktop notification when a program was closed
   # programs.earlyoom.freeMemThreshold = 10;              # Percent of free memory at which earlyoom starts closing programs
   # programs.earlyoom.freeSwapThreshold = 10;             # Percent of free swap at which earlyoom starts closing programs
@@ -1357,7 +1357,7 @@ in
 
       # ── Desktop and programs ────────────────────────────────────────────
       # ../../modules/home-manager/desktop/dank-material-shell  # The bar, launcher, notifications and lock screen
-      # ../../modules/home-manager/desktop/main           # Niri with Ctrl + Volume for the player and Shift + Volume for the phone
+      # ../../modules/home-manager/desktop/main           # Hyprland, Niri and Umbriel with shared app and volume shortcuts
 
       # ── Package sets (profiles/home) ────────────────────────────────────
       # ../../profiles/home/cli-android.nix               # Build Android apps on a machine with no screen (a server)
@@ -1679,16 +1679,19 @@ in
     # services.mpd-mpris.port = 6600;                     # Port the remote MPD listens on
 
     # ---- modules/home-manager/desktop/main -----------------------------
-    # Niri example with a scaled laptop and an external display for Super+0.
-    # Hold Ctrl+Super and press H/L for workspace up/down or J/K for column right/left.
+    # Hyprland starts by default. After logout press F3 for Umbriel or Niri.
+    # All three use these screen scales and Super+0 for the external display.
+    # Hyprland and Umbriel use Super+Ctrl+J/K for the previous/next workspace.
+    # In Niri, Super+Ctrl+H/L changes workspaces and Super+Ctrl+J/K changes columns.
     # programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };
     # programs.desktop.primaryMonitor = "eDP-1";
     # programs.desktop.workspaces."10" = "DP-2";
-    # programs.desktop.monitors = { };                     # Display scales by connector name from niri msg outputs, with * for other screens
+    # programs.desktop.monitors = { };                     # Display scales by connector name, with * for other screens
     # programs.desktop.phone.address = …;                 # The phone's Tailscale address
     # programs.desktop.phone.sshPort = …;                 # The port the phone's SSH server listens on
     # programs.desktop.phone.user = …;                    # Phone login for Shift + Volume over SSH
     # programs.desktop.primaryMonitor = null;               # Screen to focus at login and place at the origin
+    # programs.desktop.touchpadDevice = "asue1209:00-04f3:319f-touchpad";  # Hyprland touchpad name from hyprctl devices for the touchpad key
     # programs.desktop.workspaces = { };                   # Screen names for numbered workspaces, from 1 through 10
   };
 

@@ -4,9 +4,11 @@ let
   inputs = (builtins.getFlake (toString ../.)).inputs;
   system = builtins.currentSystem;
   pkgs = inputs.nixpkgs.legacyPackages.${system};
+  pkgs-unstable = inputs.nixpkgs-unstable.legacyPackages.${system};
   inherit (pkgs) lib;
   machine = (inputs.nixpkgs.lib.nixosSystem {
     inherit system;
+    specialArgs = { inherit pkgs-unstable; };
     modules = [
       ../modules/system/apps/desktop
       ../modules/system/apps/display-manager/autologin.nix
@@ -16,9 +18,8 @@ let
   home = inputs.home-manager.lib.homeManagerConfiguration {
     inherit pkgs;
     extraSpecialArgs = {
-      inherit inputs system;
-      pkgs-unstable = pkgs;
-      osConfig = { };
+      inherit inputs system pkgs-unstable;
+      osConfig = machine;
     };
     modules = [
       ../modules/home-manager/desktop/main
@@ -42,17 +43,45 @@ let
     ];
   };
   files = home.config.xdg.configFile;
+  umbriel = files."umbriel/config.toml".source;
+  settings = umbriel.value;
   desktop = home.config.wayland.windowManager.niri.extraConfig;
   bound = keys: command: lib.any (line:
     lib.hasPrefix "${keys} " (lib.trim line) && lib.hasInfix command line
   ) (lib.splitString "\n" desktop);
-  session = "${pkgs.niri}/bin/niri-session";
+  session = "${machine.programs.hyprland.package}/bin/start-hyprland";
+  hyprland = files."hypr/hyprland.lua".text;
 in
-assert machine.programs.niri.enable && !machine.programs.hyprland.enable;
+assert machine.programs.niri.enable && machine.programs.hyprland.enable;
+assert machine.services.displayManager.defaultSession == "hyprland";
+assert machine.xdg.portal.config.hyprland.default == "hyprland;gtk";
+assert lib.hasInfix ''run("SUPER + T", "ghostty")'' hyprland;
+assert lib.hasInfix ''hl.dsp.window.pseudo()'' hyprland;
+assert lib.hasInfix ''hl.exec_cmd("qutebrowser"'' hyprland;
+assert lib.hasInfix ''hyprland-session.target'' hyprland;
+assert machine.programs.umbriel.enable && machine.programs.umbriel.package == pkgs-unstable.umbriel;
+assert machine.programs.umbriel.portalPackage == pkgs-unstable.xdg-desktop-portal-umbriel;
+assert lib.elem "umbriel" machine.services.displayManager.sessionData.sessionNames;
+assert lib.hasInfix "--sessions " machine.services.greetd.settings.default_session.command;
+assert machine.xdg.portal.config.umbriel.default == "umbriel;gtk";
+assert machine.xdg.portal.config.umbriel."org.freedesktop.impl.portal.FileChooser" == "termfilechooser;gtk";
+assert settings.layout.mode == "dwindle" && settings.layout.gap == 0;
+assert settings.input.keyboard.layout == "tr" && settings.input.keyboard.options == "caps:escape";
+assert settings.output.eDP-1.scale == 1.6 && settings.output.eDP-1.focus_at_startup;
+assert (lib.last settings.workspace).home_output == "DP-2";
+assert settings.keybinds."Mod+0".action == "workspace-switch 10";
+assert settings.keybinds."Mod+Shift+0".action == "window-move-to-workspace 10";
+assert settings.keybinds."Mod+Ctrl+J" == "workspace-previous";
+assert settings.keybinds."Mod+Ctrl+K" == "workspace-next";
+assert settings.keybinds."Mod+T".action == "spawn ghostty";
+assert lib.hasInfix "volume --stream 3" settings.keybinds."Shift+XF86AudioRaiseVolume".action;
+assert lib.hasInfix "player-volume down" settings.keybinds."Ctrl+XF86AudioLowerVolume".action;
+assert lib.elem "sleep 6 && qutebrowser" settings.general.autostart;
+assert (lib.last settings.window_rule).default_workspace == "10";
 assert machine.services.greetd.settings.initial_session.command == session;
 assert lib.hasSuffix "--cmd ${session}" machine.services.greetd.settings.default_session.command;
 assert machine.xdg.portal.config.niri."org.freedesktop.impl.portal.FileChooser" == "termfilechooser;gtk";
-assert files ? "niri/config.kdl" && !(files ? "hypr/hyprland.lua") && !(files ? "hypr/hyprland.conf");
+assert files ? "niri/config.kdl" && !(files ? "hypr/hyprland.conf");
 assert home.config.wayland.windowManager.niri.package == pkgs.niri;
 assert home.config.services.swayidle.enable;
 assert lib.hasInfix "dms ipc call lock lock" home.config.services.swayidle.events.before-sleep;
@@ -82,12 +111,19 @@ assert bound "Shift+XF86AudioMute" "input keyevent 164";
 assert bound "Ctrl+XF86AudioRaiseVolume" "/bin/player-volume up";
 assert bound "Ctrl+XF86AudioLowerVolume" "/bin/player-volume down";
 pkgs.runCommand "niri-config-test" {
-  nativeBuildInputs = [ pkgs.niri pkgs.jq ];
-  inherit desktop;
-  passAsFile = [ "desktop" ];
+  nativeBuildInputs = [ pkgs.niri pkgs.jq pkgs-unstable.umbriel pkgs.hyprland ];
+  inherit desktop umbriel hyprland;
+  passAsFile = [ "desktop" "hyprland" ];
 } ''
+  export HOME="$TMPDIR/home" XDG_CONFIG_HOME="$TMPDIR/config" XDG_RUNTIME_DIR="$TMPDIR/run"
+  mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CONFIG_HOME"/{hypr,umbriel}
+  ln -s "$hyprlandPath" "$XDG_CONFIG_HOME/hypr/hyprland.lua"
+  Hyprland --verify-config
   niri validate --config "$desktopPath"
+  ln -s "$umbriel" "$XDG_CONFIG_HOME/umbriel/config.toml"
+  umbriel config validate
   bash ${./player-volume-test.sh} ${../modules/home-manager/desktop/main/niri/player-volume.sh}
   bash ${./niri-outputs-test.sh} ${../modules/home-manager/desktop/main/niri/outputs.sh}
+  bash ${./umbriel-outputs-test.sh} ${../modules/home-manager/desktop/main/umbriel/outputs.sh}
   touch "$out"
 ''

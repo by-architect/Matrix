@@ -1,8 +1,8 @@
-# autologin — logs the main user straight into Niri at boot.
+# autologin — logs the main user straight into Hyprland at boot.
 #
 # How it works:
-#   1. greetd starts Niri for the main user once, at boot, with no password.
-#   2. After a logout, the text login screen (tuigreet) asks who to log in.
+#   1. greetd starts Hyprland for the main user once, at boot, with no password.
+#   2. After logout, F3 in tuigreet lists the installed Wayland sessions.
 #
 # Use it:      import it in a host: imports = [ …/modules/system/apps/display-manager/autologin.nix ];
 # Settings:    user (the machine's main user), in the host file
@@ -10,11 +10,13 @@
 let
   cfg = config.programs.autologin;
   userName = cfg.user;
+  sessions = "${config.services.displayManager.sessionData.desktops}/share/wayland-sessions";
+  session = "${config.programs.hyprland.package}/bin/start-hyprland";
 in
 {
   options.programs.autologin.user = lib.mkOption {
     type = lib.types.str;
-    description = "The user logged straight into Niri at boot: the machine's main user.";
+    description = "The user logged straight into Hyprland at boot: the machine's main user.";
   };
 
   config = {
@@ -25,11 +27,11 @@ in
       enable = true;
       settings = {
         default_session = {
-          command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --cmd ${pkgs.niri}/bin/niri-session";
+          command = "${pkgs.tuigreet}/bin/tuigreet --time --remember --sessions ${sessions} --cmd ${session}";
           user = "greeter";
         };
         initial_session = {
-          command = "${pkgs.niri}/bin/niri-session";
+          command = session;
           user = userName;
         };
       };
