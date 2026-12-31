@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import select
 import shutil
 import socket
 import socketserver
@@ -17,7 +18,9 @@ import time
 
 
 MIB = 1024**2
+VIEW_SOCKET = "/run/matrixtest-view.sock"
 NAME = re.compile(r"[a-z][a-z0-9_-]{0,39}")
+AGENT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")
 
 
 def check(ok, text):
@@ -105,6 +108,17 @@ class Pool:
         return {p.name: (p / "profile").read_text() for p in self.instances.iterdir()
                 if (p / "profile").is_file()}
 
+    def next_session(self, profile):
+        # Allocate under the reservation lock. A saved disk can have many
+        # successive owners, so never use a disk name as a session ID.
+        counter = self.root / ("serial-" + profile)
+        index = int(counter.read_text()) if counter.exists() else 0
+        pending = counter.with_suffix(".new")
+        pending.write_text(str(index + 1))
+        pending.replace(counter)
+        suffix = f"-{index}" if index else ""
+        return f"{self.cfg['host']}-{profile}{suffix}"
+
     def capacity(self, profile):
         check(profile in self.profiles, "Unknown profile")
         values = resources(self.root)
@@ -153,6 +167,8 @@ class Pool:
 
     def reserve(self, request):
         profile, name = request["profile"], request.get("name")
+        agent = request.get("agent")
+        check(agent is None or isinstance(agent, str) and AGENT.fullmatch(agent), "Invalid agent name")
         check(isinstance(profile, str) and profile in self.profiles, "Unknown profile")
         check(name is None or isinstance(name, str) and NAME.fullmatch(name), "Invalid environment name")
         key = request["key"]
@@ -179,28 +195,37 @@ class Pool:
             folder.mkdir(exist_ok=True)
             (folder / "profile").write_text(profile)
             job = Guest(self, name, profile, key)
+            job.session = self.next_session(profile)
+            job.agent = agent
             self.active[name] = job
             return job
 
-    def lookup(self, request):
+    def lookup(self, request, viewer=False):
         with self.lock:
             job = self.active.get(request.get("name"))
+            if viewer:
+                check(request["op"] == "view" and job and job.image["graphical"]
+                      and job.session == request.get("session"), "Desktop session is no longer available")
+                return job
             check(job is not None and (job.token == request.get("token")
                   or (request["op"] == "view" and job.ticket and job.ticket == request.get("ticket"))),
                   "No matching reservation")
             return job
 
-    def handle(self, conn, request):
+    def handle(self, conn, request, viewer=False):
         check(request["target"] == self.cfg["host"], "Wrong destination")
         op = request["op"]
+        if viewer:
+            return self.lookup(request, viewer=True).command(conn, request)
         if op == "probe":
             with self.lock:
                 reply(conn, **self.capacity(request["profile"]), profiles=self.profiles,
-                      guests=self.inventory(), busy={k: j.phase for k, j in self.active.items()})
+                      guests=self.inventory(), busy={k: j.phase for k, j in self.active.items()},
+                      sessions={k: dict(session=j.session, agent=j.agent) for k, j in self.active.items()})
         elif op == "acquire":
             job = self.reserve(request)
             try:
-                reply(conn, name=job.name, token=job.token)
+                reply(conn, name=job.name, token=job.token, session=job.session, agent=job.agent)
                 job.hold(conn)
             finally:
                 job.release()
@@ -469,28 +494,30 @@ class Request(socketserver.BaseRequestHandler):
                 request = json.loads(source.readline(2048))
             check(isinstance(request, dict), "Expected a request")
             conn.settimeout(None)
-            self.server.pool.handle(conn, request)
+            # Trust the listening socket alone, never a flag in the request.
+            self.server.pool.handle(conn, request, viewer=conn.getsockname() == VIEW_SOCKET)
         except (KeyError, ValueError, TypeError, OSError, subprocess.SubprocessError) as error:
             with contextlib.suppress(OSError):
                 reply(conn, error=str(error))
 
 
-class Server(socketserver.ThreadingUnixStreamServer):
-    # Let systemd keep only the listening socket when the pool is unused.
-    timeout = 60
-    idle = False
-
-    def handle_timeout(self):
-        with self.pool.lock:
-            self.idle = not self.pool.active
-
-
 if __name__ == "__main__":
     with open(sys.argv[1]) as stream:
         settings = json.load(stream)
-    with Server("", Request, bind_and_activate=False) as server:
-        server.socket.close()
-        server.socket = socket.socket(fileno=3)
-        server.pool = Pool(settings, Path(os.environ["STATE_DIRECTORY"]), Path(os.environ["RUNTIME_DIRECTORY"]))
-        while not server.idle:
-            server.handle_request()
+    pool = Pool(settings, Path(os.environ["STATE_DIRECTORY"]), Path(os.environ["RUNTIME_DIRECTORY"]))
+    with contextlib.ExitStack() as stack:
+        servers = []
+        for fd in range(3, 3 + int(os.environ.get("LISTEN_FDS", "1"))):
+            server = stack.enter_context(socketserver.ThreadingUnixStreamServer("", Request, bind_and_activate=False))
+            server.socket.close()
+            server.socket = socket.socket(fileno=fd)
+            server.pool = pool
+            servers.append(server)
+        while True:
+            ready, _, _ = select.select(servers, [], [], 60)
+            if not ready:
+                with pool.lock:
+                    if not pool.active:
+                        break
+            for server in ready:
+                server.handle_request()

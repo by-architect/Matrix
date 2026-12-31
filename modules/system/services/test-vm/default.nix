@@ -65,11 +65,11 @@ in
     users.groups.matrix-test = { };
     users.users.matrix-test = { isSystemUser = true; group = "matrix-test"; };
     systemd.tmpfiles.rules = [ "d ${access} 0711 root root -" ];
-    # The shell sees just this socket. The relay may only contact a configured
-    # peer's local receiver. It has neither QEMU access nor the VM state.
+    # Only the first directory is mounted in OpenShell. The second socket
+    # lets the host account attach to a desktop owned by another shell.
     systemd.sockets.matrix-test = {
       wantedBy = [ "sockets.target" ];
-      listenStreams = [ "${access}/control.sock" ];
+      listenStreams = [ "${access}/control.sock" "/var/lib/matrix-test-view/control.sock" ];
       socketConfig = {
         Accept = true;
         SocketUser = cfg.user;
@@ -100,10 +100,13 @@ in
       (pkgs.writeShellScriptBin "matrix-test-local" ''
         exec ${pkgs.socat}/bin/socat STDIO UNIX-CONNECT:/run/matrixtest.sock
       '')
+      (pkgs.writeShellScriptBin "matrix-test-view-local" ''
+        exec ${pkgs.socat}/bin/socat STDIO UNIX-CONNECT:/run/matrixtest-view.sock
+      '')
     ];
     systemd.sockets.matrix-test-vm = {
       wantedBy = [ "sockets.target" ];
-      listenStreams = [ "/run/matrixtest.sock" ];
+      listenStreams = [ "/run/matrixtest.sock" "/run/matrixtest-view.sock" ];
       socketConfig = { SocketUser = cfg.user; SocketMode = "0600"; };
     };
     systemd.services.matrix-test-vm = {

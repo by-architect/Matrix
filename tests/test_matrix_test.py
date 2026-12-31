@@ -105,7 +105,7 @@ let
 in import ./matrix/system/matrix-test/client.nix {
   inherit pkgs;
   inherit (p) lib;
-  access = builtins.getEnv "ACCESS";
+  access = builtins.getEnv "ACCESS" + "/matrix-test-control";
 }
 """
 SSH = r"""
@@ -134,7 +134,8 @@ class MatrixTest(unittest.TestCase):
         self.checkout = self.base / "checkout"
         self.checkout.mkdir()
         (self.base / "work").mkdir()
-        self.server = socketserver.ThreadingUnixStreamServer(str(self.base / "control.sock"), Relay)
+        (self.base / "matrix-test-control").mkdir()
+        self.server = socketserver.ThreadingUnixStreamServer(str(self.base / "matrix-test-control/control.sock"), Relay)
         self.server.daemon_threads = True
         self.server.pools = {name: Host(self.base, name) for name in ("small", "large")}
         self.large = self.server.pools["large"].pool
@@ -159,6 +160,13 @@ class MatrixTest(unittest.TestCase):
         body = subprocess.check_output(["nix", "eval", "--impure", "--raw", "--expr", RENDER],
                                        env=self.env, cwd=ROOT, text=True)
         self.write("matrix-test", "set -euo pipefail\n" + body)
+        self.write("fzf", r'''
+cat > "$ACCESS/choices"
+while IFS= read -r line; do
+  if [[ $line == *"$PICK"* ]]; then printf '%s\n' "$line"; exit 0; fi
+done < "$ACCESS/choices"
+exit 130
+''')
         self.write("ssh", SSH)
         self.write("git", r'''
 case "$1" in
@@ -210,6 +218,7 @@ esac
         self.launch.assert_not_called()
         self.cli("start")
         self.assertIn("large/minimal", self.cli("status"))
+        self.assertIn("large-minimal ", self.cli("status"))
         self.assertNotIn("-spice", self.launch.call_args.args[0])
         self.assertIn("hostfwd=unix:/", self.launch.call_args.kwargs["env"]["QEMU_NET_OPTS"])
         old = self.large.active["minimal"]
@@ -220,6 +229,7 @@ esac
         self.cli("stop", code=1)
         self.cli("start")
         self.assertIn("minimal-2", self.cli("status"))
+        self.assertIn("large-minimal-1 ", self.cli("status"))
         self.assertIn("large/minimal-2", self.cli("status", "large/minimal-2"))
         self.owner.terminate()
         self.owner.wait()
@@ -229,6 +239,114 @@ esac
         self.assertIn("minimal", self.large.inventory())
         self.cli("destroy", "large/minimal")
         self.assertNotIn("minimal", self.large.inventory())
+
+    def test_session_ids_and_picker_preserve_ownership_and_arguments(self):
+        self.env["PICK"] = "minimal"
+        self.cli("start", "--pick")
+        self.assertEqual("ok", self.cli("run", "large-minimal", "printf", "%s", "ok"))
+        self.assertEqual("--pick", self.cli("--pick", "run", "printf", "%s", "--pick"))
+        self.assertEqual("--no-pager\n-u\nfoo\n", self.cli("logs", "--pick", "-u", "foo"))
+        self.cli("snapshot", "--pick", "clean")
+        self.cli("restore", "--pick", "clean")
+        self.cli("screenshot", "--pick", code=1)
+        self.env["PICK"] = "cancel"
+        self.cli("stop", "--pick", code=130)
+        self.assertIn("large-minimal", self.cli("status"))
+        self.env["PICK"] = "large-minimal"
+        self.cli("stop", "--pick")
+        self.env["PICK"] = "large/minimal"
+        self.cli("shell", "--pick")
+        self.assertIn("large-minimal-1", self.cli("status"))
+        self.cli("stop", "large-minimal", code=1)
+        self.cli("stop", "large-minimal-1")
+        self.cli("destroy", "--pick")
+        self.assertFalse(self.large.inventory())
+
+    def test_choose_profile_and_filter_visible_sessions(self):
+        self.env["PICK"] = "desktop"
+        self.cli("create", "ui-test", "--pick", "--agent", "alice")
+        self.cli("start", "small/minimal")
+        self.assertIn("agent=alice", self.cli("list"))
+        self.cli("key", "--pick", "ctrl", "alt", "t")
+        self.assertNotIn("minimal", (self.base / "choices").read_text())
+        self.env["MATRIX_TEST_OWNER"] = str(self.new_owner().pid)
+        self.assertIn("large-desktop", self.cli("status", "alice"))
+        self.assertIn("large-desktop", self.cli("status", "--pick"))
+        self.cli("stop", "--pick", code=1)
+        self.cli("logs", "--pick", code=1)
+        self.cli("run", "large-desktop", "true", code=1)
+        self.cli("stop", "large-desktop", code=1)
+        self.cli("view", "--pick", code=1)
+        self.assertNotIn("minimal", (self.base / "choices").read_text())
+        self.assertEqual(self.launch.call_count, 2)
+        second = self.env["MATRIX_TEST_OWNER"]
+        self.env["MATRIX_TEST_OWNER"] = str(self.owner.pid)
+        self.cli("stop", "small/minimal")
+        self.env["MATRIX_TEST_OWNER"] = second
+        self.cli("start", "small/desktop", "--agent", "alice")
+        self.cli("view", "alice", code=1)
+        self.cli("status", "alice", code=1)
+        self.assertIn("small-desktop", self.cli("status", "small-desktop"))
+        self.assertIn("large-desktop", self.cli("status", "large-desktop"))
+        self.env["PICK"] = "small"
+        self.assertNotIn("large-desktop", self.cli("list", "--pick"))
+
+    def test_host_viewer_uses_only_the_selected_remote_session(self):
+        self.cli("create", "ui-test", "desktop", "--agent", "alice")
+        job = self.large.active["ui-test"]
+        self.env.update(MATRIX_TEST_OWNER=str(self.new_owner().pid), DISPLAY=":test", PICK="alice")
+        view = self.base / "matrix-test-view/control.sock"
+        view.parent.mkdir()
+        self.enterContext(patch.object(manager, "VIEW_SOCKET", str(view)))
+        relay = self.enterContext(socketserver.ThreadingUnixStreamServer(str(view), Relay))
+        relay.pools = self.server.pools
+        threading.Thread(target=relay.serve_forever, daemon=True).start()
+        self.addCleanup(relay.shutdown)
+        request = dict(op="view", target="large", name="ui-test", session="large-desktop", viewer=True)
+        with self.assertRaises(ValueError):
+            self.large.lookup(request)
+        for op in ("ssh", "stop", "share", "destroy"):
+            with self.assertRaises(ValueError):
+                self.large.handle(None, dict(request, op=op), viewer=True)
+        self.assertIs(job, self.large.lookup(request, viewer=True))
+        self.assertNotIn(job.token, self.cli("list"))
+        # The viewer connects to a real Unix socket. The stub relays a byte
+        # from the stand-in SPICE socket across the two actual fd pairs.
+        listener = self.enterContext(socket.socket(socket.AF_UNIX))
+        listener.bind(str(job.path(1, "spice")))
+        listener.listen()
+        listener.settimeout(4)
+        def bridge(args, pass_fds):
+            with listener.accept()[0] as spice:
+                spice.sendall(b"V")
+                os.write(pass_fds[0], os.read(pass_fds[1], 1))
+        manager.subprocess.run.side_effect = bridge
+        self.write("remote-viewer", r'''
+exec python3 -c '
+import socket, sys
+with socket.socket(socket.AF_UNIX) as s:
+    s.settimeout(4)
+    s.connect(sys.argv[1].removeprefix("spice+unix://"))
+    assert s.recv(1) == b"V"
+' "$1"
+''')
+        self.write("socat", r'''
+exec python3 -c '
+import os, sys
+a,b = [int(s.split(":")[1]) for s in sys.argv[1:]]
+os.write(a,os.read(b,1))
+' "$@"
+''')
+        for selector in ("alice", "large-desktop", "ui-test", "--pick"):
+            self.cli("view", selector)
+        self.assertIsNone(job.ticket)
+        self.assertEqual(self.launch.call_count, 1)
+        self.env["MATRIX_TEST_OWNER"] = str(self.owner.pid)
+        self.cli("stop", "ui-test")
+        self.cli("start", "ui-test")
+        with self.assertRaises(ValueError):
+            self.large.lookup(request, viewer=True)
+        self.assertIn("large-desktop-1", self.cli("status"))
 
     def test_capacity_and_exclusive_claims(self):
         request = dict(profile="minimal", key="ssh-ed25519 " + "A" * 68, name="example")
@@ -321,6 +439,8 @@ esac
             self.large.reserve(dict(profile="minimal", name="../outside", key="invalid"))
         routes = {"host": "local", "peers": {"peer": dict(ip="192.0.2.4", sshPort=2222, user="owner")}}
         self.assertEqual(route.route(routes, "peer")[-1], "/run/current-system/sw/bin/matrix-test-local")
+        self.assertEqual(route.route(routes, "peer", viewer=True)[-1], "/run/current-system/sw/bin/matrix-test-view-local")
+        self.assertEqual(route.route(routes, "local", viewer=True)[-1], "UNIX-CONNECT:/run/matrixtest-view.sock")
         with self.assertRaises(KeyError):
             route.route(routes, "peer;id")
 
@@ -376,8 +496,7 @@ fi
 
 class Startup(unittest.TestCase):
     def test_socket_activation_and_routing_keep_the_first_request_intact(self):
-        # Supply a real listening socket at fd 3 as systemd does. Stand in
-        # for socat only to redirect its fixed destination to the test socket.
+        # Supply both listening sockets at fd 3 and 4 as systemd does.
         with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
             base = Path(tmp)
             pool = Host(base, "large").pool
@@ -385,7 +504,10 @@ class Startup(unittest.TestCase):
             settings.write_text(json.dumps(dict(pool.cfg, peers={}), default=str))
             listener.bind(str(base / "pool"))
             listener.listen()
-            env = dict(os.environ, PATH=tmp, STATE_DIRECTORY=str(pool.root), RUNTIME_DIRECTORY=tmp)
+            second = self.enterContext(socket.socket(socket.AF_UNIX))
+            second.bind(str(base / "second"))
+            second.listen()
+            env = dict(os.environ, PATH=tmp, STATE_DIRECTORY=str(pool.root), RUNTIME_DIRECTORY=tmp, LISTEN_FDS="2")
             socat = base / "socat"
             socat.write_text(f"#!{sys.executable} -I\n" + """
 import os, socket, sys
@@ -396,10 +518,10 @@ with socket.socket(socket.AF_UNIX) as dest:
     sys.stdout.buffer.write(dest.makefile("rb").readline())
 """)
             socat.chmod(0o700)
-            fd = listener.fileno()
-            args = [shutil.which("bash"), "-c", 'exec 3<&"$1"; shift; exec "$@"', "service",
-                    str(fd), sys.executable, "-I", manager.__file__, settings]
-            with subprocess.Popen(args, env=env, pass_fds=(fd,)) as worker:
+            fds = listener.fileno(), second.fileno()
+            args = [shutil.which("bash"), "-c", 'exec 3<&"$1" 4<&"$2"; shift 2; exec "$@"', "service",
+                    *map(str, fds), sys.executable, "-I", manager.__file__, settings]
+            with subprocess.Popen(args, env=env, pass_fds=fds) as worker:
                 try:
                     with self.relay(settings, env) as client:
                         client.settimeout(5)
@@ -407,6 +529,11 @@ with socket.socket(socket.AF_UNIX) as dest:
                         result = json.loads(client.makefile("rb").readline())
                         self.assertEqual(result["busy"], {})
                         self.assertIn("network", result["profiles"])
+                    with socket.socket(socket.AF_UNIX) as client:
+                        client.settimeout(5)
+                        client.connect(str(base / "second"))
+                        client.sendall(b'{"target":"large","op":"probe","profile":"minimal"}\n')
+                        self.assertEqual(json.loads(client.makefile("rb").readline())["sessions"], {})
                 finally:
                     worker.terminate()
 

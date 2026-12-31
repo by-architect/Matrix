@@ -124,6 +124,7 @@ def main(registry, argv):
         epilog="Use matrix shell NAME [COMMAND ...] or pm shell NAME [COMMAND ...] on the host. "
                "Reopen a saved conversation with matrix shell NAME codex resume or matrix shell NAME claude --resume. "
                "Paste with Ctrl+V in matrix shell NAME codex or Alt+V inside matrix shell NAME. "
+               "Paste a Clipboard Runner image path alone with Ctrl+Shift+V and press Y to send it. "
                "Over SSH, use Ctrl+Shift+V for text and a configured desktop for images. "
                "Copy a Codex reply with Alt+Y or /copy.")
     parser.add_argument("--pick", nargs=argparse.REMAINDER, metavar="COMMAND",

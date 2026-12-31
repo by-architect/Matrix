@@ -144,7 +144,7 @@ class TmuxActivity(unittest.TestCase):
 
     def matrix_shell(self, *command, clients=None):
         # Run the launcher and tmux for real. Stand in for the gateway and desktop.
-        spec = dict(name="sample", gateway="host", environment={})
+        spec = dict(name="sample", gateway="host", environment={}, paths=[])
         (self.home / "spec").write_text(json.dumps(spec))
         (self.home / "registry").write_text(json.dumps({"sample": {
             "spec": "spec", "sshClipboardClients": clients or {}}}))
@@ -154,6 +154,7 @@ class TmuxActivity(unittest.TestCase):
         ]}))
         for tool, script in {
             "ssh": r"""printf '%s' "${@: -2:1}" >> desktop
+if [[ ${!#} == *dms-clipboard-runner* ]]; then exec bash -c "${!#}"; fi
 printf '\211PNG\r\n\032\nimage'""",
             "wl-paste": """echo "$@" >> desktop
 case "${*:2}" in
@@ -175,8 +176,11 @@ esac""",
         (self.home / "receiver.py").write_text(r"""
 import os, tty, pathlib
 tty.setraw(0)
-print('ready', flush=True)
-pathlib.Path('received').write_bytes(os.read(0, 4096))
+print('\x1b[?2004hready', flush=True)
+data = b''
+while b'\x1b[201~' not in data and (chunk := os.read(0, 4096)):
+    data += chunk
+pathlib.Path('received').write_bytes(data)
 os.write(1, b'\x1b]52;c;SGVsbG8=\x07')
 os.read(0, 1)
 """)
@@ -203,12 +207,44 @@ os.read(0, 1)
 
     def check_image_paste(self, keyboard, image):
         os.write(keyboard, b"\x16")
+        self.check_uploaded_image(image)
+
+    def check_uploaded_image(self, image):
         received = self.home / "received"
         self.wait_for(lambda: received.exists() and received.stat().st_size)
         self.assertEqual((self.home / "uploaded").read_bytes(), image)
         dest = (self.home / "destination").read_bytes()
         self.assertRegex(dest, rb"^/tmp/pm-[a-f0-9]{32}-clipboard\.png$")
         self.assertEqual(received.read_bytes(), b"\x1b[200~" + dest + b"\x1b[201~")
+
+    def test_terminal_pastes_local_clipboard_runner_image_after_confirmation(self):
+        self.check_cached_image(remote=False)
+
+    def test_terminal_pastes_clipboard_runner_image_from_attached_desktop(self):
+        self.check_cached_image(remote=True)
+
+    def check_cached_image(self, remote):
+        image = self.home / ".cache/dms-clipboard-runner/clipboard-42.png"
+        image.parent.mkdir(parents=True)
+        image.write_bytes(b"\x89PNG\r\n\x1a\ncached screenshot")
+        self.matrix_shell("codex", clients={"laptop": "192.0.2.1"} if remote else None)
+        keyboard, _, _ = self.attach("192.0.2.1" if remote else None)
+        os.write(keyboard, b"\x1b[200~" + bytes(image) + b"\x1b[201~")
+        output = bytearray()
+
+        def prompted():
+            if select.select([keyboard], [], [], 0)[0]:
+                output.extend(os.read(keyboard, 65536))
+            return b"Send to sample? [y/N]" in output and bytes(image) in output
+
+        self.wait_for(prompted)
+        self.assertFalse((self.home / "uploaded").exists())
+        self.assertFalse((self.home / "desktop").exists())
+        os.write(keyboard, b"y")
+        self.check_uploaded_image(image.read_bytes())
+        self.assertNotIn("Send to sample?", self.tmux("capture-pane", "-p"))
+        if remote:
+            self.assertEqual((self.home / "desktop").read_text(), "laptop")
 
     def test_matrix_shell_pastes_local_image_with_ctrl_v_in_codex(self):
         image = b"\x89PNG\r\n\x1a\n" + bytes(range(256))

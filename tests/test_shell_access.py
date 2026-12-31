@@ -738,6 +738,68 @@ class ClipboardTest(unittest.TestCase):
         upload.assert_not_called()
         self.assertEqual(data, b"\x1b[200~/etc/hosts[201~\nhello\x1b[201~")
 
+    def test_terminal_paste_handles_split_markers_and_keeps_other_text_literal(self):
+        path = "/home/owner/.cache/dms-clipboard-runner/clipboard-42.png"
+        pasted = clip.bracketed(path)
+        expected = clip.bracketed("/tmp/selected.png")
+        for offset in range(len(pasted) + 1):
+            reader = clip.TerminalPaste()
+            calls = []
+
+            def replace(file):
+                calls.append(file)
+                return b"/tmp/selected.png"
+
+            result = reader.feed(b"before" + pasted[:offset], replace)
+            result += reader.feed(pasted[offset:] + clip.bracketed("text") + b"after", replace)
+            self.assertEqual(result, b"before" + expected + clip.bracketed("text") + b"after")
+            self.assertEqual(calls, [Path(path)])
+            self.assertFalse(reader.in_paste)
+
+        for text in ("/tmp/clipboard-42.png", path + "\nhello", "cat " + path, "file://" + path,
+                     path.replace("42", "../other"), path.replace(".cache", "../.cache"), path + ".txt"):
+            self.assertEqual(reader.feed(clip.bracketed(text), self.fail), clip.bracketed(text))
+        self.assertEqual(reader.feed(path.encode(), self.fail), path.encode())
+        large = clip.PASTE_START + b"x" * 8192
+        self.assertEqual(reader.feed(large, self.fail), large)
+        self.assertTrue(reader.in_paste)
+        self.assertEqual(reader.feed(b"\x16" + clip.PASTE_END, self.fail), b"\x16" + clip.PASTE_END)
+        self.assertFalse(reader.in_paste)
+
+    def test_cached_image_requires_confirmation_and_a_regular_image_in_the_desktop_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"XDG_CACHE_HOME": tmp}), \
+                patch.object(clip, "upload", return_value="/tmp/selected.jpeg") as upload:
+            folder = Path(tmp) / "dms-clipboard-runner"
+            folder.mkdir()
+            image = folder / "clipboard-7.jpg"
+
+            def paste(path, allow=True):
+                with patch.object(clip, "clipboard", side_effect=[b"text/plain", bytes(path)]):
+                    return clip.paste("host", lambda: "selected",
+                                      lambda files, name: allow and files == [path] and name == "selected")
+
+            with patch.object(clip.sp, "run") as read:
+                self.assertEqual(paste(image, allow=False), b"")
+                read.assert_not_called()
+            outside = Path(tmp) / "other/dms-clipboard-runner/clipboard-7.jpg"
+            outside.parent.mkdir(parents=True)
+            outside.write_bytes(b"\xff\xd8\xffimage")
+            with self.assertRaises(clip.PasteError):
+                paste(outside)
+            with self.assertRaises(clip.PasteError):
+                paste(image)
+            image.symlink_to(outside)
+            with self.assertRaises(clip.PasteError):
+                paste(image)
+            image.unlink()
+            image.write_bytes(b"not an image")
+            with self.assertRaises(clip.PasteError):
+                paste(image)
+            upload.assert_not_called()
+            image.write_bytes(outside.read_bytes())
+            self.assertEqual(paste(image), clip.bracketed("/tmp/selected.jpeg"))
+            self.assertFalse(upload.call_args.args[2].exists())
+
     def test_tmux_copy_is_forwarded_even_when_split_at_any_byte(self):
         for end in (b"\a", b"\x1b\\"):
             seq = b"\x1b]52;c;SGVsbG8=" + end
