@@ -2005,7 +2005,7 @@ Run the [one-time migration script](scripts/migrate-hosts.py) from a trusted che
 ./scripts/migrate-hosts.py --all
 ```
 
-To move only selected hosts, pass their names instead of `--all`, for example `./scripts/migrate-hosts.py workstation server`. The script signs in once for the whole batch and verifies each write. If interrupted, rerun the same command. It skips completed hosts. If Vaultwarden reports too many login requests, wait for the limit to clear before retrying.
+To move only selected hosts, pass their names instead of `--all`, for example `./scripts/migrate-hosts.py workstation server`. The script signs in once for the whole batch and verifies each write. If interrupted, rerun the same command. It skips completed hosts and can move an inline ADB public key on an already migrated host without replacing its Nix or module settings. Use `./scripts/migrate-hosts.py workstation --disable server` to migrate both machines and leave the server disabled. This only needs the checkout and Vaultwarden. Neither machine needs to be online. If Vaultwarden reports too many login requests, wait for the limit to clear before retrying.
 
 Migration preserves saved overrides and comments. It copies an existing password or hash to `key-workstation-password` or `key-workstation-hashed-password` and verifies the key before the host starts using it. A conflicting key stops migration. Explicit key choices stay in place. The old login fields remain for rollback. Change the dedicated key for future password updates.
 
@@ -2026,11 +2026,21 @@ matrix config workstation earlyoom
 
 Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
 
+The top-level `"enabled": true` applies to the whole host. Older notes default to enabled. Set it to `false` in `matrix config server main/matrix` to keep the configuration while excluding the host from Matrix. You can still edit it and set it back to `true`. The `enabled` flag inside a module only controls that import.
+
+Rebuild the active peers after a change. Their installed commands use the host list from their last build. Disabled hosts disappear from monitor, health checks, logs, remote build targets, SSH links, ADB trust lists and sync jobs. Saved links return when the host is enabled again and peers rebuild. Check any custom Nix that directly names the disabled host or its address. Matrix cannot rewrite arbitrary commands or URLs.
+
 After migration the editor shows `"password-vault": "key-workstation-password"` under `user` for a stored login password. A hash uses `hashedPassword-vault`. An unused field stays `null`. Before migration the same fields may refer to `host-workstation`.
 
 To supply a separate password, run `matrix vault key add workstation-password` and enter it at the hidden prompt. Set `user.password-vault` to `"key-workstation-password"` in `matrix config workstation main/matrix`. For a host that uses `hashedPassword`, store the hash and set `user.hashedPassword-vault` instead. Explicit key references take precedence. Prefer names when using a backup vault, since its item IDs can differ.
 
-`host.adbKey` holds the public key from `~/.android/adbkey.pub` that Android devices trust. Keep the private `adbkey` file on the computer.
+For Android debugging, set `"adbKey-vault": "key-workstation-adb"` under `host`. Matrix reads only the item's `pub` field. Use `null` for a machine without an ADB public key. The migration script moves an existing public key into this item and verifies it before switching the reference. Before that move the editor shows `host-workstation` for an existing key. Keep the private `adbkey` file on the computer.
+
+To add a new public key, run the following on the computer whose key Android should trust. Use `item edit` in place of `item add` for a replacement. Rebuild the affected Android devices to update their trust lists.
+
+```sh
+matrix vault item add key-workstation-adb pub < ~/.android/adbkey.pub
+```
 
 Paths can start with `${home}`, `${homeOf:server}` (replace `server` with another host’s name), or `${cardRoot}` for the phone’s SD card. Matrix resolves these at build time. A saved list or Syncthing folder map replaces the whole corresponding value. Use `[]` or `{}` to clear it. Rebuild peers that read changed shared settings.
 

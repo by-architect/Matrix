@@ -62,12 +62,13 @@ let
       {
         section = "Editing";
         items = [
-          { action = "enabled"; desc = "Set false to stop importing the module and keep its options"; }
+          { action = "host enabled"; desc = "Set top-level enabled to false to exclude a host from Matrix. Rebuild active peers."; }
+          { action = "module enabled"; desc = "Set false to stop importing the module and keep its options"; }
           { action = "options"; desc = "The next build adds new defaults and comments out removed options"; }
           { action = "null"; desc = "Leave the value to the native Nix module or the option default"; }
           { action = "-vault"; desc = "Use a key- item name or its vault ID. Never type a secret here."; }
           { action = "password-vault"; desc = "Use key-<host>-password or key-<host>-hashed-password for a hash"; }
-          { action = "adbKey"; desc = "Use only the public key from ~/.android/adbkey.pub"; }
+          { action = "adbKey-vault"; desc = "Use key-<host>-adb with the public key from ~/.android/adbkey.pub in pub"; }
           { action = ":wq"; desc = "Save and quit. Use :q! to abandon unsaved changes."; }
           { action = "MATRIX_CONFIG_REPO"; desc = "Matrix checkout to scan, normally ~/Matrix"; }
         ];

@@ -64,9 +64,9 @@ class ConfigText:
     def modules(self):
         return self.members(self.skip(0))["modules"][1]
 
-    def pop_field(self, name):
-        """Hide one top-level section while editing another, keeping its source."""
-        fields = self.members(self.skip(0))
+    def pop_field(self, name, start=None):
+        """Hide one section while editing another, keeping its source."""
+        fields = self.members(self.skip(0) if start is None else start)
         if name not in fields:
             return self, None
         pos, start, end = fields[name]
@@ -91,6 +91,18 @@ class ConfigText:
         field = json.dumps(name) + ": " + raw
         return ConfigText(self.text[:start] + "\n  " + field + ("," if self.data else "") + self.text[start:])
 
+    def host_field(self, name, value, replace=None):
+        """Insert or rename a host field, retaining surrounding JSONC."""
+        start = self.members(self.skip(0))["host"][1]
+        fields = self.members(start)
+        if replace in fields:
+            pos, first, last = fields[replace]
+            _, end = self.decoder.raw_decode(self.clean, pos)
+            return ConfigText(self.text[:pos] + json.dumps(name) + self.text[end:first]
+                              + json.dumps(value) + self.text[last:])
+        first, last, text = self.insert(start, 1, {name: json.dumps(value)}, fields)
+        return ConfigText(self.text[:first] + text + self.text[last:])
+
     def complete_host(self, defaults, login):
         # Older host documents contain just the first four machine settings.
         # A saved folder map or list is authoritative, including an empty one.
@@ -107,6 +119,8 @@ class ConfigText:
 
         edits = []
         root = self.members(self.skip(0))
+        if "enabled" not in root:
+            edits.append(self.insert(self.skip(0), 0, {"enabled": "true"}, root))
         fill(root["machine"][1], 1, defaults)
         # Older editors wrote null even for an existing login. Replace only
         # that token so comments and explicit key references survive.

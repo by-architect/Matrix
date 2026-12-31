@@ -14,8 +14,8 @@ If a verified fix or a user correction reveals a gap in this skill, improve the 
 - Make one import work from another repository. Import required modules directly and reuse helpers as needed. Guard optional integrations and document any required inputs. Avoid assumptions about Matrix's flake, host list, checkout location or private vault.
 - In Matrix, importing a module turns it on. Avoid a second top-level enable switch. Keep the header's `Use it:` import example accurate so the template generator can find the module.
 - Give each module a small set of clearly named, typed options under its own namespace. Reuse existing NixOS or Home Manager options. Give each setting a short, plain first sentence and a safe default when possible.
-- Read those options in the implementation and set the values in each relevant `hosts/<name>/default.nix`. Keep machine choices there. For example, declare a port with `lib.types.port`, use `cfg.port` in the service and set `services.example.port = 8020;` in the host.
-- Use the host's Home Manager imports for user apps and user services. Derive paths from Home Manager or the configured projects root. For a new host, set `matrix.machine` in its host file. The flake discovers host folders through `matrix/helpers/machines.nix`.
+- Keep machine choices in the host configuration. On migrated hosts use `matrix config <host> main/matrix` for shared settings, the module editor for options and `main/host` for computed Nix. Only legacy hosts read `hosts/<name>/default.nix`. Use the host's Home Manager imports for user apps and derive paths from Home Manager or the configured projects root.
+- Get active hosts from `matrix/helpers/machines.nix` and permitted peers from `network-helper.nix`. A host with top-level `enabled: false` stays editable. Test that a checkout file cannot restore it to monitor or build targets. Resolve `host.adbKey-vault` only from the key item's `pub` field.
 
 ## Keep files reproducible and private
 

@@ -238,7 +238,7 @@ def login_keys(vault, host, doc, item, opened):
                     or (value is not None and material != value)):
                 raise MigrationError(f"Check {name} before migrating. No existing key was overwritten.")
         elif isinstance(value, str) and value:
-            pending[name] = value
+            pending[name] = ("key", value)
         elif ref:
             raise MigrationError(f"Missing login field {field} for {host}.")
         else:
@@ -256,7 +256,28 @@ def login_keys(vault, host, doc, item, opened):
     return vault.ConfigText(text).complete_host({}, refs), pending
 
 
-def migrate_host(vault, repo, host, session):
+def adb_key(vault, host, doc, item, opened, pending):
+    # Also upgrade existing v2 notes, without regenerating their main/host.
+    address = doc.data["host"]
+    if "adbKey-vault" in address:
+        return doc
+    value = address.get("adbKey", item.get("adbKey"))
+    if not value:
+        return doc
+    if not isinstance(value, str) or "PRIVATE KEY" in value or len(value.strip().splitlines()) != 1:
+        raise MigrationError("Expected a single ADB public key. Check the host note.")
+    name = f"key-{host}-adb"
+    _, found = vault.named_items(opened, name)
+    if found:
+        target = found[0][1]
+        if not vault.in_matrix_folder(target) or target.get("_archived") or target.get("pub") != value:
+            raise MigrationError(f"Check {name} before migrating. No existing key was overwritten.")
+    else:
+        pending[name] = ("pub", value)
+    return doc.host_field("adbKey-vault", name, "adbKey")
+
+
+def migrate_host(vault, repo, host, session, disable):
     server, entry, device, opened, token, user_key = session
     _, found = vault.named_items(opened, "host-" + host)
     if not found:
@@ -264,33 +285,61 @@ def migrate_host(vault, repo, host, session):
     item_id, item = found[0]
     vault.check_note(item_id, item)
     doc = vault.host_document(item, vault.host_login(host, item, opened))
-    if doc.data.get("version") == 2:
+    migrated = doc.data.get("version") == 2
+    original = doc
+    pending = {}
+    if not migrated:
+        doc = migrate_source(vault, repo, host, doc, opened)
+        doc, pending = login_keys(vault, host, doc, item, opened)
+    address = doc.data["host"]
+    doc = adb_key(vault, host, doc, item, opened, pending)
+    moved_flat_adb = (item.get("adbKey") and "adbKey-vault" not in address
+                      and address.get("adbKey", item["adbKey"]) == item["adbKey"])
+    if not migrated and "adbKey-vault" not in doc.data["host"]:
+        doc = doc.host_field("adbKey-vault", None, "adbKey")
+    if disable and doc.data.get("enabled", True):
+        doc, _ = doc.pop_field("enabled")
+        doc = doc.add_field("enabled", "false")
+    if doc is original:
         vault.say(f"Skipping {host}, already migrated.")
         return
-    doc = migrate_source(vault, repo, host, doc, opened)
-    doc, pending = login_keys(vault, host, doc, item, opened)
     vault.check_host(doc.data)
-    vault.config_options(repo, host, check=doc.data["modules"], machine=doc.data["machine"])
-    planned = [(None, {"name": name, "key": value}) for name, value in pending.items()]
+    if not migrated:
+        vault.config_options(repo, host, check=doc.data["modules"], machine=doc.data["machine"])
+    planned = [(None, {"name": name, field: value}) for name, (field, value) in pending.items()]
     vault.check_references(doc.data, opened + planned, {})
     if pending:
         folder = vault.folder_id(server, entry, token, user_key, "Matrix")
         made = {}
-        for name, value in pending.items():
+        for name, (field, value) in pending.items():
             made[name] = vault.create_item(server, entry, token, user_key, {
-                "name": name, "fields": [("key", value, True), ("expiry", "never", False),
+                "name": name, "fields": [(field, value, field == "key"), ("expiry", "never", False),
                                          ("generate", "manual", False)]}, folder)
         # Verify the actual values and uniqueness before linking the note.
         # A failed or interrupted attempt can reuse matching keys on retry.
         latest, left, _, _ = vault.fetch(server, entry, device, token=token)
-        for name, expected in pending.items():
+        for name, (field, expected) in pending.items():
             _, found = vault.named_items(latest, name)
             if (left["unreadable"] or not found or found[0][0] != made[name]
-                    or found[0][1].get("key") != expected or not vault.in_matrix_folder(found[0][1])):
+                    or found[0][1].get(field) != expected or not vault.in_matrix_folder(found[0][1])):
                 raise MigrationError(f"Could not verify {name}. The host note has not changed.")
         vault.check_references(doc.data, latest, {})
-    vault.save_config(server, entry, device, token, user_key, item_id, item, doc)
-    vault.say(f"Migrated {host} with {len(doc.data['modules'])} modules. The old host files are no longer used.")
+    if moved_flat_adb:
+        # Retire the original only in the same revision-checked write that
+        # links the verified copy. Keep unrelated fields and login backups.
+        def update(cipher, key, set_field):
+            set_field("settings", doc.text, True)
+            set_field("adbKey", "", False)
+            cipher["fields"].remove(vault.field_for(cipher, key, "adbkey"))
+
+        name = item["name"]
+        vault.edit_item(server, entry, token, user_key, item_id, name, update, expected=item)
+        expected = {"name": name, "settings": doc.text, "adbKey": None}
+        vault.verify_changes(server, entry, device, [(item_id, name, expected)], token=token)
+    else:
+        vault.save_config(server, entry, device, token, user_key, item_id, item, doc)
+    state = "enabled" if doc.data.get("enabled", True) else "disabled"
+    vault.say(f"Migrated {host} with {len(doc.data['modules'])} modules ({state}). The old host files are no longer used.")
 
 
 def load_vault(repo):
@@ -306,7 +355,7 @@ def load_vault(repo):
     return vault
 
 
-def migrate(vault, repo, hosts):
+def migrate(vault, repo, hosts, disabled):
     for host in hosts:
         if not re.fullmatch(r"[\w][\w.-]*", host) or not (repo / "hosts" / host / "default.nix").is_file():
             raise MigrationError(f"Expected a checkout host, got {host!r}.")
@@ -317,7 +366,7 @@ def migrate(vault, repo, hosts):
     session = vault.primary("config")
     for host in dict.fromkeys(hosts):
         try:
-            migrate_host(vault, repo, host, session)
+            migrate_host(vault, repo, host, session, host in disabled)
         except (vault.Failure, MigrationError) as error:
             raise MigrationError(f"{host}: {error}") from None
 
@@ -326,8 +375,10 @@ def main(argv=None, *, vault=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("hosts", nargs="*", help="One or more host names from this checkout")
     parser.add_argument("--all", action="store_true", help="Migrate all checkout hosts, skipping completed ones")
+    parser.add_argument("--disable", action="append", default=[], metavar="HOST",
+                        help="Include this host and mark it disabled, even if already migrated")
     args = parser.parse_args(argv)
-    if args.all == bool(args.hosts):
+    if (args.all and args.hosts) or not (args.all or args.hosts or args.disable):
         parser.error("Give one or more hosts or use --all.")
     repo = Path(__file__).resolve().parents[1]
     try:
@@ -348,7 +399,7 @@ def main(argv=None, *, vault=None):
             vault = load_vault(repo)
         hosts = sorted(p.parent.name for p in (repo / "hosts").glob("*/default.nix")) if args.all else args.hosts
         try:
-            migrate(vault, repo, hosts)
+            migrate(vault, repo, hosts + args.disable, args.disable)
         except vault.Failure as error:
             raise MigrationError(str(error)) from None
     except (MigrationError, OSError, subprocess.CalledProcessError) as error:

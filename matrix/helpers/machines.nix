@@ -27,7 +27,10 @@ let
     (name: entries.${name} == "directory" && builtins.pathExists (hostsDir + "/${name}/default.nix"))
     (builtins.attrNames entries);
   migrated = if forEditor then [ ] else vault.hostNames;
-  names = migrated ++ builtins.filter (n: !(builtins.elem n migrated)) legacy;
+  # A checkout file must never bring back a disabled vault host. The
+  # editor still needs legacy defaults to let the user turn it back on.
+  names = migrated ++ builtins.filter
+    (n: !(builtins.elem n migrated) && (forEditor || vault.hostEnabled n)) legacy;
 
   defaults = {
     system = "nixos";
@@ -65,8 +68,8 @@ let
       # These choices are also read before module evaluation (routing,
       # access and sync), so apply the same overrides as the host module.
       apply = import ./machine-settings.nix { inherit vault; hostName = name; };
-      given = apply (if builtins.elem name migrated then { } else body.matrix.machine or { })
-        (if forEditor then { } else (vault.hostSettings name).machine or { });
+      base = if builtins.elem name migrated then { } else body.matrix.machine or { };
+      given = if forEditor then base else apply base ((vault.hostSettings name).machine or { });
     in
     defaults // given // {
       sync = defaults.sync // (given.sync or { });

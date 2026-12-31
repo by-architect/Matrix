@@ -4,7 +4,7 @@
 from pathlib import Path
 
 
-HOST_FIELDS = ("description", "ip", "sshPort", "public", "adbKey", "adbPort", "hostKeyPub",
+HOST_FIELDS = ("description", "ip", "sshPort", "public", "adbPort", "hostKeyPub",
                "interface", "ipv4", "ipv6")
 USER_FIELDS = ("name", "fullName", "password-vault", "hashedPassword-vault")
 HOST_NIX = """{ config, lib, pkgs, ... }:
@@ -110,6 +110,7 @@ def host_document(item, login):
         check_host(doc.data)
         return doc
     return ConfigText(json.dumps({
+        "enabled": True,
         "host": {k: item[k] for k in HOST_FIELDS if k in item},
         "user": login,
         # Editing one module must not pin the checkout's current sync and
@@ -130,6 +131,8 @@ def host_copy(item):
     host, user = doc.data.get("host"), doc.data.get("user")
     if isinstance(host, dict):
         copy.update({name: host[name] for name in HOST_FIELDS if name in host})
+        if "adbKey-vault" in host:
+            copy.pop("adbKey", None)
     if isinstance(user, dict):
         for field, target in (("name", "user"), ("fullName", "fullName")):
             if field in user:
@@ -155,10 +158,12 @@ def write_host_modules(copy):
 
 
 def check_host(doc):
-    for group, fields in (("host", HOST_FIELDS), ("user", USER_FIELDS)):
+    if not isinstance(doc.get("enabled", True), bool):
+        raise Failure("Host enabled must be true or false.")
+    for group, fields in (("host", HOST_FIELDS + ("adbKey", "adbKey-vault")), ("user", USER_FIELDS)):
         if not isinstance(doc.get(group), dict) or doc[group].keys() - set(fields):
             raise Failure(f"Check the {group} settings. Nothing changed.")
-    if (set(doc) - {"hostNix", "version"} != {"host", "user", "machine", "modules"}
+    if (set(doc) - {"hostNix", "version", "enabled"} != {"host", "user", "machine", "modules"}
             or not isinstance(doc["modules"], dict) or not isinstance(doc["machine"], dict)
             or not isinstance(doc.get("hostNix", ""), str)):
         raise Failure("Expected host, user, machine and modules objects. Nothing changed.")
@@ -170,7 +175,11 @@ def check_host(doc):
         raise Failure("Check the login name. Nothing changed.")
     if not isinstance(user.get("fullName", ""), str):
         raise Failure("The user's fullName must be a string.")
+    if "adbKey" in doc["host"] and "adbKey-vault" in doc["host"]:
+        raise Failure("Use only host.adbKey-vault for the ADB public key.")
     for key, value in doc["host"].items():
+        if key == "adbKey-vault" and value is None:
+            continue
         if key in ("sshPort", "adbPort"):
             if type(value) is not int or not 1 <= value <= 65535:
                 raise Failure("Host ports must be integers between 1 and 65535.")
@@ -229,7 +238,7 @@ def check_references(doc, opened, login):
                 if len(groups) == 1 and len(groups[0]) == 1:
                     item = groups[0][0][1]
                     if not item.get("_archived"):
-                        if key in ("publicKey-vault", "allowedSigningKey-vault"):
+                        if key in ("publicKey-vault", "allowedSigningKey-vault", "adbKey-vault"):
                             if not item.get("pub"):
                                 raise Failure("For public keys, choose a key- item with a public key field.")
                             material = item["pub"]
@@ -238,6 +247,7 @@ def check_references(doc, opened, login):
                         if isinstance(material, str) and material:
                             continue
             raise Failure("Use a unique, active key- item name or its vault ID in each -vault field.")
+    visit(doc["host"])
     visit(doc["user"])
     for spec in doc["modules"].values():
         visit(spec["options"])
@@ -270,6 +280,7 @@ def configure_host(host, module, pick=False):
     check_note(item_id, item)
     login = host_login(host, item, opened)
     doc = host_document(item, login)
+    was_enabled = doc.data.get("enabled", True)
     migrated = doc.data.get("version") == 2
     if not migrated and not (repo / "hosts" / host / "default.nix").is_file():
         raise Failure("No migrated configuration or host file. Check the name or MATRIX_CONFIG_REPO.")
@@ -304,6 +315,12 @@ def configure_host(host, module, pick=False):
             view, modules = view.pop_field("modules")
         defaults = config_options(repo, host, machine=machine if migrated else None)["machine"]
         complete = view.complete_host(defaults, {} if migrated else login)
+        # Hide old ADB material even before the standalone migration. Keep
+        # the old field intact when the user edits an unrelated setting.
+        old_host = doc.data["host"]
+        legacy_adb = old_host.get("adbKey", item.get("adbKey"))
+        if "adbKey-vault" not in old_host:
+            complete = complete.host_field("adbKey-vault", "host-" + host if legacy_adb else None, "adbKey")
         edited = edit_config(complete.text)
         if edited is None or ("settings" in item and edited.strip() == view.text.strip()):
             say("The settings are unchanged.")
@@ -311,6 +328,16 @@ def configure_host(host, module, pick=False):
         doc = ConfigText(edited)
         if "hostNix" in doc.data or "version" in doc.data or (modules is not None and "modules" in doc.data):
             raise Failure("Use main/host for Nix and a module path for module settings.")
+        address = doc.data.get("host")
+        if isinstance(address, dict):
+            if "adbKey" in address:
+                raise Failure("Use host.adbKey-vault with a public key item.")
+            if (legacy_adb and "adbKey-vault" not in old_host
+                    and address.get("adbKey-vault") == "host-" + host):
+                if "adbKey" in old_host:
+                    doc = doc.host_field("adbKey", legacy_adb, "adbKey-vault")
+                else:
+                    doc, _ = doc.pop_field("adbKey-vault", doc.members(doc.skip(0))["host"][1])
         doc = doc.add_field("modules", modules).add_field("hostNix", nix).add_field("version", version)
         selected = doc.data.get("modules", {})
     else:
@@ -333,7 +360,12 @@ def configure_host(host, module, pick=False):
     check_references(doc.data, opened, login)
     config_options(repo, host, check=selected, machine=doc.data["machine"])
     save_config(server, entry, device, token, user_key, item_id, item, doc)
-    say(f"Saved for the next build of {host}.")
+    if not doc.data.get("enabled", True):
+        say(f"{host} is disabled. Rebuild its peers to remove it from their targets.")
+    elif not was_enabled:
+        say(f"{host} is enabled. Rebuild its peers to restore their links.")
+    else:
+        say(f"Saved for the next build of {host}.")
     return 0
 
 
@@ -357,6 +389,8 @@ def changed_settings(host, item):
         return None
     doc = ConfigText(item["settings"])
     check_host(doc.data)
+    if not doc.data.get("enabled", True):
+        raise Failure(f"{host} is disabled. Enable it with matrix config {host} main/matrix before building.")
     modules = doc.data["modules"]
     if not modules:
         return None

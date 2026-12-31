@@ -55,8 +55,12 @@ let
     homeDirectory = config.home.homeDirectory;
   };
 
-  # Pairs this host is responsible for running.
-  myPairs = cfg.pairs;
+  # Explicit Home Manager overrides can also name a disabled peer.
+  # Keep unknown names for the access assertions below.
+  inherit (import ../../helpers/vault.nix { optional = true; }) hostEnabled;
+  myPairs = builtins.filter (pair:
+    builtins.all (side: !(side ? host) || hostEnabled side.host) [ pair.source pair.target ]
+  ) cfg.pairs;
 
   # The primary group of whoever owns this machine, for --chown below. Read
   # from the account rather than hardcoded to "users", since a host is free
