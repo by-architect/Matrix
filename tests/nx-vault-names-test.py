@@ -618,6 +618,8 @@ class VaultNames(unittest.TestCase):
             doc = json.loads(path.read_text())
             if len(editor) == 1:
                 self.assertEqual(doc["user"]["name"], "old")
+                self.assertEqual(doc["user"]["password-vault"], "host-samsung")
+                self.assertIsNone(doc["user"]["hashedPassword-vault"])
                 self.assertEqual(doc["host"], {"ip": "192.0.2.1"})
                 self.assertEqual(doc["machine"]["access"], "none")
                 doc["user"].update(name="riley", **{"password-vault": "key-demo"})
@@ -667,6 +669,98 @@ class VaultNames(unittest.TestCase):
         in builtins.toJSON [data.user.name data.ssh.port machine.consumableNetwork
           (v.host-samsung.password == v.key-demo.key) (v.matrix-host-samsung.user == "riley")]""", self.cache)
         self.assertEqual(json.loads(result), ["riley", 2222, True, True, True])
+
+    def test_host_login_reference_survives_organize_and_new_backup_ids(self):
+        self.mixed_vault()
+        with patch.object(v, "edit_config", side_effect=lambda text: text):
+            self.config("mjolnir", "main/matrix")
+        settings = self.saved("matrix-host-mjolnir")["settings"]
+        self.assertNotIn("machine-secret", settings)
+        self.assertEqual(json.loads(settings)["user"]["password-vault"], "host-mjolnir")
+        expr = """let v = import ./matrix/helpers/vault.nix {};
+          in assert v.host-mjolnir.password == "machine-secret";
+             assert v.matrix-host-mjolnir.password == v.host-mjolnir.password; "ok" """
+        self.assertEqual(evaluate(expr, self.cache), "ok")
+        self.cli("organize", "--apply", self.preview())
+        self.check_mixed_vault()
+        data = json.loads(self.cache.read_text())
+        data["items"]["host-mjolnir"]["_id"] = "backup-id"
+        v.write_private(v.COPY_FILE, data)
+        self.assertEqual(evaluate(expr, self.cache), "ok")
+
+    def test_host_login_backfills_null_and_missing_references_only_on_save(self):
+        source = """{
+          "host": {}, "machine": {}, "modules": {},
+          "user": {"name": "example", "password-vault": /* keep */ null}
+        }"""
+        host = self.add("host-nebuchadnezzar", fields=self.fields(
+            password="hidden sample", settings=source))
+        with patch.object(v, "edit_config", return_value=None) as edit:
+            self.config("nebuchadnezzar")
+            self.assertIn('/* keep */ "host-nebuchadnezzar"', edit.call_args.args[0])
+            self.assertNotIn("hidden sample", edit.call_args.args[0])
+        self.assertFalse(self.writes)
+        with patch.object(v, "edit_config", side_effect=lambda text: text):
+            self.config("nebuchadnezzar", "main/matrix")
+            self.config("nebuchadnezzar")
+        self.assertEqual(self.writes, [host])
+        stored = v.open_item(self.ciphers[host], self.key, {})["settings"]
+        self.assertIn('/* keep */ "host-nebuchadnezzar"', stored)
+        self.assertNotIn("hidden sample", stored)
+        self.assertIsNone(v.ConfigText(stored).data["user"]["hashedPassword-vault"])
+        self.assertEqual(evaluate("""let
+          f = import ./hosts/nebuchadnezzar/default.nix;
+          host = f (builtins.mapAttrs (_: _: {}) (builtins.functionArgs f));
+        in assert host.users.users.example.password == "hidden sample"; "ok" """, self.cache), "ok")
+
+    def test_host_hash_and_explicit_key_override_remain_separate(self):
+        source = json.dumps({"host": {}, "machine": {}, "modules": {},
+                             "user": {"name": "example", "password-vault": "key-demo"}})
+        self.add("host-osiris", fields=self.fields(password="old", hashedPassword="hidden sample", settings=source))
+        self.add("key-demo", fields=self.fields(key="replacement"))
+        with patch.object(v, "edit_config", side_effect=lambda text: text):
+            self.config("osiris")
+        saved = self.saved("host-osiris")["settings"]
+        self.assertNotIn("hidden sample", saved)
+        user = json.loads(saved)["user"]
+        self.assertEqual(user["password-vault"], "key-demo")
+        self.assertEqual(user["hashedPassword-vault"], "host-osiris")
+        self.assertEqual(evaluate("""let h = (import ./matrix/helpers/vault.nix {}).host-osiris;
+          in assert h.hashedPassword == "hidden sample" && h.password == "replacement"; "ok" """,
+                                  self.cache), "ok")
+
+    def test_host_note_is_not_a_general_key(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="example", password="hidden sample"))
+        other = self.add("host-mjolnir", fields=self.fields(password="hidden sample"))
+        for field, ref in [("password-vault", "host-mjolnir"), ("password-vault", other),
+                           ("hashedPassword-vault", "host-nebuchadnezzar")]:
+            self.config("nebuchadnezzar", "main/matrix", fail=True, stdin=json.dumps({
+                "host": {}, "machine": {}, "user": {"name": "example", field: ref}}))
+        self.config("nebuchadnezzar", "glab", fail=True, stdin=json.dumps({
+            "enabled": True, "options": {"programs": {"glab": {"token-vault": "host-nebuchadnezzar"}}}}))
+        self.assertFalse(self.writes)
+
+    def test_host_without_a_password_can_use_a_key_id_and_keeps_its_public_adb_key(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="example", adbKey="example-public"))
+        key = self.add_login("key-demo", "example", "hidden sample")
+        retired = self.add_login("login-nebuchadnezzar", "example", "retired")
+        self.ciphers[retired]["archivedDate"] = "2026-02-01T00:00:00Z"
+
+        def editor(text):
+            doc = json.loads(text)
+            self.assertEqual(doc["host"]["adbKey"], "example-public")
+            self.assertIsNone(doc["user"]["password-vault"])
+            doc["user"]["password-vault"] = key
+            return json.dumps(doc)
+
+        with patch.object(v, "edit_config", side_effect=editor):
+            self.config("nebuchadnezzar", "main/matrix")
+        self.assertNotIn("hidden sample", self.saved("host-nebuchadnezzar")["settings"])
+        self.assertEqual(evaluate("""let
+          v = import ./matrix/helpers/vault.nix {};
+          data = (import ./matrix/helpers/host-data.nix {}).nebuchadnezzar;
+        in assert data.adb.publicKey == "example-public";
+           assert v.host-nebuchadnezzar.password == "hidden sample"; "ok" """, self.cache), "ok")
 
     def test_main_matrix_combines_legacy_settings_with_real_host_lists_and_preserves_modules(self):
         source = """{
@@ -971,7 +1065,7 @@ class VaultNames(unittest.TestCase):
         source = r'''{
           // Each host stays independent
           "host": {"description": "https://example.invalid/a/*b*/?q=\"//\",}",},
-          "user": {"name": "riley"},
+          "user": {"name": "riley", "password-vault": "host-samsung"},
           "machine": {},
           "modules": {
             "modules/android/services/daily-reboot": {
@@ -985,7 +1079,7 @@ class VaultNames(unittest.TestCase):
             "modules/android/apps/amaze": {"enabled": true, "options": {}}
           }
         }'''
-        host = self.add("host-samsung", fields=self.fields(settings=source, other="unchanged"))
+        host = self.add("host-samsung", fields=self.fields(settings=source, password="hidden sample", other="unchanged"))
         other = self.add("host-logos", fields=self.fields(settings=source))
 
         def stored(item_id):

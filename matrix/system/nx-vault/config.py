@@ -92,21 +92,26 @@ def module_path(requested, paths):
     return matches[0]
 
 
-def host_document(host, item, opened):
+def host_login(host, item, opened):
+    # Like vault.nix's withLogin, prefer the host note for each field.
+    # Its canonical name survives both organize and a backup's change of IDs.
+    logins = [it for _, it in opened if it["name"] in ("login-" + host, "matrix-login-" + host)]
+    legacy = logins[0] if len(logins) == 1 and not logins[0].get("_archived") else {}
+    user = {"name": item.get("user") or legacy.get("user"), "fullName": item.get("fullName", "")}
+    for field in ("password", "hashedPassword"):
+        value = item.get(field, legacy.get(field))
+        user[field + "-vault"] = "host-" + host if isinstance(value, str) and value else None
+    return user
+
+
+def host_document(item, login):
     if "settings" in item:
         doc = ConfigText(item["settings"])
         check_host(doc.data)
         return doc
-    # Older installations may still keep the username on a separate login.
-    user = item.get("user")
-    if not user:
-        logins = [it for _, it in opened if it["name"] in ("login-" + host, "matrix-login-" + host)]
-        if len(logins) == 1:
-            user = logins[0].get("user")
     return ConfigText(json.dumps({
         "host": {k: item[k] for k in HOST_FIELDS if k in item},
-        "user": {"name": user, "fullName": item.get("fullName", ""),
-                 "password-vault": None, "hashedPassword-vault": None},
+        "user": login,
         # Editing one module must not pin the checkout's current sync and
         # log lists. The host and main/matrix views fill them on demand.
         "machine": {},
@@ -185,7 +190,7 @@ def check_host(doc):
             raise Failure("Each module needs an enabled boolean and an options object.")
 
 
-def check_references(doc, opened):
+def check_references(doc, opened, login):
     names = matrix_names(opened)
     keys = {}
     for item_id, item in opened:
@@ -205,6 +210,11 @@ def check_references(doc, opened):
                 continue
             if child is None:
                 continue
+            # Only the user's own matching login field may use the host note.
+            if value is doc["user"] and isinstance(child, str) and child.startswith("host-"):
+                if child == login.get(key):
+                    continue
+                raise Failure(f"Use this host's own stored {key.removesuffix('-vault')} or a key- item for user.{key}.")
             if isinstance(child, str) and child:
                 # Only cipher IDs, never arbitrary custom id fields.
                 groups = [found for name, found in keys.items()
@@ -237,7 +247,8 @@ def configure_host(host, module):
         raise Failure("This host has no host- note in the primary vault.")
     item_id, item = found[0]
     check_note(item_id, item)
-    doc = host_document(host, item, opened)
+    login = host_login(host, item, opened)
+    doc = host_document(item, login)
     machine = doc.data["machine"]
     selected = {}
     if module == "main/host":
@@ -258,7 +269,7 @@ def configure_host(host, module):
         modules = None
         if module == "main/matrix":
             view, modules = view.pop_field("modules")
-        complete = view.complete_machine(config_options(repo, host)["machine"])
+        complete = view.complete_host(config_options(repo, host)["machine"], login)
         edited = edit_config(complete.text)
         if edited is None or ("settings" in item and edited.strip() == view.text.strip()):
             say("The settings are unchanged.")
@@ -285,7 +296,7 @@ def configure_host(host, module):
         doc = doc.replace_module(path, updated)
         selected = {path: updated.data}
     check_host(doc.data)
-    check_references(doc.data, opened)
+    check_references(doc.data, opened, login)
     config_options(repo, host, check=selected, machine=doc.data["machine"])
     save_config(server, entry, device, token, user_key, item_id, item, doc)
     say(f"Saved for the next build of {host}.")
@@ -356,7 +367,7 @@ def sync_host_config(host, server, entry, device, opened, left, token, user_key)
     if left["unreadable"]:
         raise Failure("Some items could not be read. Cannot safely update the host configuration.")
     check_note(item_id, item)
-    check_references(updated.data, opened)
+    check_references(updated.data, opened, host_login(host, item, opened))
     say(f"Updating changed module options for {host}.")
     save_config(server, entry, device, token, user_key, item_id, item, updated)
     return True

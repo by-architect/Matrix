@@ -5,15 +5,23 @@ in
 printer.mkApp {
   name = "matrix-test";
   description = "Reserve a NixOS environment for this shell. The default is headless.";
-  usage = "matrix-test [--node 1|2] ACTION [PROFILE | --env NAME] [ARGS...]";
+  usage = "matrix-test [--node 1|2] ACTION [--pick | PROFILE | ID | --env NAME] [ARGS...]";
   help = [
+    {
+      section = "Selecting a guest";
+      items = [
+        { action = "--pick"; desc = "Choose a target for any action, e.g. view --pick, run --pick id or stop --pick."; }
+        { action = "start --agent NAME PROFILE"; desc = "Label this session for view NAME. IDs look like mjolnir-desktop-1."; }
+        { action = "create NAME --pick"; desc = "Choose the profile for a new named environment."; }
+      ];
+    }
     {
       section = "Profiles: minimal, server, desktop, hyprland, niri, network";
       items = [
-        { action = "list"; desc = "Show available hosts, resources and environments without booting guests."; }
+        { action = "list"; desc = "Show hosts, resources, disks, session IDs and agent names without booting guests."; }
         { action = "create NAME [PROFILE]"; desc = "Create a named disk and start it for this shell."; }
         { action = "start [PROFILE]"; desc = "Reserve a free instance on the best available host and wait for SSH."; }
-        { action = "status [PROFILE]"; desc = "Show one reservation or all guests owned by this shell."; }
+        { action = "status [ID | NAME]"; desc = "Inspect a session across hosts. The default shows this shell's reservations."; }
         { action = "shell [PROFILE]"; desc = "Open a root terminal in /work. The default action is shell."; }
         { action = "sync [PROFILE]"; desc = "Replace /work with the checkout including non-ignored new files."; }
         { action = "run [PROFILE] COMMAND ..."; desc = "Run in /work. Use run -- COMMAND to escape a profile name."; }
@@ -28,8 +36,8 @@ printer.mkApp {
         { action = "screenshot PROFILE [FILE]"; desc = "Save a PNG, default PROFILE.png."; }
         { action = "key PROFILE KEY..."; desc = "Press QEMU key codes together, e.g. ctrl alt t."; }
         { action = "click PROFILE X Y"; desc = "Left-click at screen percentages from 0 to 100."; }
-        { action = "view PROFILE"; desc = "Open this shell's desktop with remote-viewer on a graphical host."; }
-        { action = "share PROFILE"; desc = "Issue a private SPICE ticket for another terminal using view --ticket."; }
+        { action = "view ID | NAME | --pick"; desc = "Watch and control a running desktop on any configured host by ID, agent or disk name."; }
+        { action = "share PROFILE"; desc = "Issue an optional private desktop ticket for view --ticket."; }
       ];
     }
     {
@@ -42,7 +50,7 @@ printer.mkApp {
       ];
     }
   ];
-  runtimeInputs = with pkgs; [ gitMinimal gnutar openssh socat python3 bash ]
+  runtimeInputs = with pkgs; [ gitMinimal gnutar openssh socat python3 bash fzf ]
     ++ lib.optional (access != "/sandbox/.matrix-test") pkgs.virt-viewer;
   text = ''
     case "''${1:-}" in

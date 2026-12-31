@@ -68,6 +68,7 @@ in
       '' + lib.optionalString testVM ''
         Start test guests only at the user's request. Use matrix-test for guest root access.
         Default to minimal for builds and CLI work. Only request graphical profiles for UI tests.
+        For a live desktop, give the user matrix-test view ID from status or matrix-test view --pick on the host.
         Keep guests until the owning shell exits or the user asks to stop them. Stop preserves disks and snapshots.
         Run matrix-test --help for builds, checkout copies, commands and logs.
         Keep host secrets out of the guest. Leave host activation to the user.
