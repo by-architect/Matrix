@@ -144,11 +144,12 @@ in
 
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
-  # Once this host has a vault note, run matrix config <name> to edit its JSONC in Vim.
+  # Once the host file and vault note are ready, run matrix config <name> --migrate.
+  # Later builds use the vault. Run matrix config <name> --pick to choose a section with fzf.
   # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
-  # Under user, "password-vault": "host-<name>" uses this host's stored password.
-  # Set it to "key-demo" to use a separate key. Use hashedPassword-vault for a stored hash.
-  # Run matrix config <name> main/host for a root Nix module, e.g. { services.printing.enable = true; }
+  # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
+  # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
+  # Run matrix config <name> main/host to edit the root Nix module.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
   # The next matrix build adds new options and comments out removed ones.

@@ -91,7 +91,7 @@ class ConfigText:
         field = json.dumps(name) + ": " + raw
         return ConfigText(self.text[:start] + "\n  " + field + ("," if self.data else "") + self.text[start:])
 
-    def complete_host(self, defaults, login):
+    def complete_host(self, defaults, login, *, replace_login=None):
         # Older host documents contain just the first four machine settings.
         # A saved folder map or list is authoritative, including an empty one.
         def fill(start, depth, template):
@@ -102,7 +102,7 @@ class ConfigText:
                 edits.append(self.insert(start, depth, missing, fields))
             if depth == 1:
                 for key in ("sync", "logs"):
-                    if key in fields:
+                    if key in fields and key in template:
                         fill(fields[key][1], depth + 1, template[key])
 
         edits = []
@@ -114,7 +114,7 @@ class ConfigText:
         fields = self.members(start)
         missing = {}
         for key, ref in login.items():
-            if not key.endswith("-vault") or self.data["user"].get(key) is not None:
+            if not key.endswith("-vault") or self.data["user"].get(key) not in (None, replace_login):
                 continue
             if key not in fields:
                 missing[key] = json.dumps(ref)

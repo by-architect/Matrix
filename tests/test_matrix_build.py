@@ -314,6 +314,7 @@ case "$tool" in
   nx-vault)
     [[ $(cat "$NX_VAULT_TOOL") == fixture && $MATRIX_CONFIG_REPO == "$HOME/Matrix" ]]
     echo "sync-config $MATRIX_CONFIG_BUILD_HOST" >> "$HOME/calls"
+    echo "config-action $MATRIX_CONFIG_ACTION" >> "$HOME/calls"
     exit "${CONFIG_RC:-0}"
     ;;
   nixos-rebuild)
@@ -457,11 +458,14 @@ class MatrixBuild(unittest.TestCase):
         launcher.chmod(0o700)
         for args, expected in [(["config", "phone"], ["phone"]),
                                (["config", "mjolnir", "ntfy"], ["mjolnir", "ntfy"]),
+                               (["config", "nebuchadnezzar", "--pick"], ["nebuchadnezzar", "--pick"]),
+                               (["config", "--migrate"], ["--migrate"]),
                                (["help", "config"], ["--help"])]:
             self.assertEqual(self.call(*args, CONFIG_CLI=str(launcher)).splitlines(), expected)
         self.call("build", CONFIG_RC="17", code=17)
         calls = (self.local / "calls").read_text()
         self.assertIn("sync-config nebuchadnezzar", calls)
+        self.assertIn("config-action build", calls)
         self.assertNotIn("nixos-rebuild", calls)
 
     def test_mjolnir_shell_commands_use_the_local_launcher(self):
@@ -587,6 +591,7 @@ class MatrixBuild(unittest.TestCase):
         output = self.call("security-update", SCAN_RC="0", VERSION="1.10")
         self.assertIn("sample 1.0 -> 1.10  CVE-2026-22222", output)
         calls = (self.local / "calls").read_text()
+        self.assertIn("config-action security-update", calls)
         self.assertIn("git push https://example.invalid/Matrix main", calls)
         self.assertEqual(calls.count("nixos-rebuild switch"), 1)
         self.assertEqual((self.local / "Matrix/flake.lock").read_bytes(), (self.root / "candidate").read_bytes())
@@ -1037,6 +1042,7 @@ class MatrixBuild(unittest.TestCase):
     def test_update_only_pushes_lock_then_switches_on_target(self):
         self.call("update", "mjolnir")
         calls = (self.remote / "calls").read_text()
+        self.assertIn("config-action update", calls)
         steps = ["merge --ff-only", "nix flake update", "git commit --only", "git push", "nx-vault pull", "sync-config mjolnir",
                  f"nixos-rebuild build --flake {self.remote}/Matrix#mjolnir --impure", "nixos-rebuild switch"]
         positions = [calls.index(step) for step in steps]

@@ -1,9 +1,9 @@
 # machines — every machine's matrix.machine (what it runs, its processor, its battery and its network, who it may
-# reach, its Syncthing folders, its sync pairs and backups, its named logs), read straight out of its host file,
+# reach, its Syncthing folders, its sync pairs and backups, its named logs), read from its vault settings,
 # without building it.
 #
 # How it works:
-#   1. Every folder in hosts/ with a default.nix is a machine. Its host file is a function; it is called with
+#   1. A migrated host is complete in Vaultwarden. For older hosts only, default.nix is called with
 #      stand-ins for its arguments (config, pkgs, lib, …) that stop with an error when used, and only its
 #      matrix.machine is read. Nix reads lazily, so the rest of the file is never looked at.
 #   2. So matrix.machine is written in plain values in the host file (matrix/system/machine.nix declares it,
@@ -17,15 +17,17 @@
 #
 # Use it:      machines = import …/matrix/helpers/machines.nix { };   then machines.<name>.system
 # It needs nothing passed in (not even lib), so any file can import it.
-{ forEditor ? false }:
+{ forEditor ? false, defaultsOnly ? false }:
 
 let
   hostsDir = ../../hosts;
   vault = import ./vault.nix { optional = true; };
-  entries = builtins.readDir hostsDir;
-  names = builtins.filter
+  entries = if builtins.pathExists hostsDir then builtins.readDir hostsDir else { };
+  legacy = builtins.filter
     (name: entries.${name} == "directory" && builtins.pathExists (hostsDir + "/${name}/default.nix"))
     (builtins.attrNames entries);
+  migrated = if forEditor then [ ] else vault.hostNames;
+  names = migrated ++ builtins.filter (n: !(builtins.elem n migrated)) legacy;
 
   defaults = {
     system = "nixos";
@@ -63,7 +65,7 @@ let
       # These choices are also read before module evaluation (routing,
       # access and sync), so apply the same overrides as the host module.
       apply = import ./machine-settings.nix { inherit vault; hostName = name; };
-      given = apply (body.matrix.machine or { })
+      given = apply (if builtins.elem name migrated then { } else body.matrix.machine or { })
         (if forEditor then { } else (vault.hostSettings name).machine or { });
     in
     defaults // given // {
@@ -73,4 +75,4 @@ let
         (given.syncthing or { });
     };
 in
-builtins.listToAttrs (map (name: { inherit name; value = read name; }) names)
+if defaultsOnly then defaults else builtins.listToAttrs (map (name: { inherit name; value = read name; }) names)

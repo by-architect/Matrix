@@ -47,7 +47,6 @@ let
     "/run/current-system/sw"
   ];
 
-  hostsDir = ../../../hosts;
   # Every machine's data, from its vault note host-<name> (../../helpers/host-data.nix).
   hostData = import ../../helpers/host-data.nix { };
   # What kind of machine each one is: matrix.machine in its host file (../../helpers/machines.nix).
@@ -84,18 +83,8 @@ let
       reaches = lib.filter (other: net.canReach deviceConfig.hostName other) (lib.attrNames net.hosts);
     };
 
-  # Only hosts with both a default.nix and a vault note whose
-  # matrix.machine.system is not "android" (an actual NixOS host this flake builds) are
-  # queryable for systemd services — this excludes logos, the phone, which
-  # Seraph configures instead.
-  allHosts = builtins.filter (h: h != null) (map
-    (hn:
-      let
-        system = (machines.${hn} or { system = "nixos"; }).system;
-        hostModule = hostsDir + "/${hn}/default.nix";
-      in
-      if builtins.pathExists hostModule && system != "android" then readDevice hn else null)
-    watchedHosts);
+  # Systemd queries skip phones. Use the same inventory as the flake.
+  allHosts = map readDevice (builtins.filter (hn: machines.${hn}.system != "android") watchedHosts);
 
   # Every device with a vault note, NixOS-managed or not — used for the
   # plain SSH-reachability check, which works identically for logos.
@@ -658,7 +647,8 @@ let
           { action = "shells"; desc = "Same as shell. Use matrix shells list to see the sandboxes on this machine"; }
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
-          { action = "config <host> [module]"; desc = "Edit main/host Nix, main/matrix JSONC or a module in Vim for the next build"; }
+          { action = "config <host> [module | --pick]"; desc = "Edit main/host Nix, main/matrix JSONC or a module. Choose with fzf using --pick"; }
+          { action = "config [host] --migrate"; desc = "Move one or all existing host configurations into Vaultwarden"; }
           { action = "vault"; desc = "Manage Vaultwarden items, refresh keys and update the local copy"; }
           { action = "miracast"; desc = "Miracast: send this screen to a TV, receive a phone's screen here, status"; }
         ];

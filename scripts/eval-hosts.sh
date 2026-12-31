@@ -27,7 +27,7 @@
 # at a time: a full evaluation takes ~500 MB of memory and copies the repo
 # into /nix/store, so several at once make the laptop crawl.
 #
-#   scripts/eval-hosts.sh                       (every host in hosts/)
+#   scripts/eval-hosts.sh                       (every configured host)
 #   scripts/eval-hosts.sh mjolnir               (only the hosts you name)
 #   scripts/eval-hosts.sh --build nebuchadnezzar
 set -uo pipefail
@@ -66,7 +66,9 @@ nice -n 19 ionice -c3 tar -C "$REPO" --exclude=.git --exclude=./secrets --exclud
 if [ $# -gt 0 ]; then
   HOSTS=("$@")
 else
-  mapfile -t HOSTS < <(find "$REPO/hosts" -mindepth 2 -maxdepth 2 -name default.nix -printf '%h\n' | xargs -n1 basename | sort -u)
+  source "$REPO/scripts/lib-host-data.sh"
+  mapfile -t HOSTS < <(matrix_host_names "$REPO")
+  [ "${#HOSTS[@]}" -gt 0 ] || { echo "No configured hosts found" >&2; exit 1; }
 fi
 
 # A phone, as the flake tells: matrix.machine.system = "android" in its host file

@@ -47,13 +47,15 @@ let
     name = "matrix-config";
     displayName = "matrix config";
     description = "Edit an existing host in Vaultwarden. Changes take effect on the next build.";
-    usage = "matrix config <host> [main/host | main/matrix | module]";
+    usage = "matrix config <host> [main/host | main/matrix | module | --pick] or matrix config [host] --migrate";
     help = [
       {
         section = "Commands";
         items = [
           { action = "<host>"; desc = "Open the combined host, user, machine and module JSONC in Vim"; }
-          { action = "<host> main/host"; desc = "Edit a trusted root Nix module. Clear the buffer to remove it"; }
+          { action = "<host> --pick"; desc = "Choose main/host, main/matrix or any compatible module with fzf"; }
+          { action = "[host] --migrate"; desc = "Copy one or all checkout hosts to Vaultwarden once, keeping existing settings"; }
+          { action = "<host> main/host"; desc = "Edit the trusted root Nix module. Migrated hosts require this module"; }
           { action = "<host> main/matrix"; desc = "Edit host, user and machine JSONC, including sync, Syncthing and logs"; }
           { action = "<host> <module>"; desc = "Edit one module by name or path, such as modules/home-manager/apps/glab"; }
         ];
@@ -63,16 +65,16 @@ let
         items = [
           { action = "enabled"; desc = "Set false to stop importing the module and keep its options"; }
           { action = "options"; desc = "The next build adds new defaults and comments out removed options"; }
-          { action = "null"; desc = "Leave the value to the host file or the Nix default"; }
+          { action = "null"; desc = "Leave the value to the native Nix module or the option default"; }
           { action = "-vault"; desc = "Use a key- item name or its vault ID. Never type a secret here."; }
-          { action = "password-vault"; desc = "An existing login shows host-<host> here or in hashedPassword-vault"; }
+          { action = "password-vault"; desc = "Migration uses key-<host>-password or key-<host>-hashed-password for a hash"; }
           { action = "adbKey"; desc = "Use only the public key from ~/.android/adbkey.pub"; }
           { action = ":wq"; desc = "Save and quit. Use :q! to abandon unsaved changes."; }
           { action = "MATRIX_CONFIG_REPO"; desc = "Matrix checkout to scan, normally ~/Matrix"; }
         ];
       }
     ];
-    runtimeInputs = [ pkgs.vim pkgs.nix ];
+    runtimeInputs = [ pkgs.vim pkgs.nix pkgs.fzf ];
     text = ''
       if [ "$#" -eq 0 ] || help_wanted "$@"; then help_output; exit 0; fi
       export NIX_PATH="nixpkgs=${pkgs.path}"
