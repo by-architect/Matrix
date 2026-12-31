@@ -1890,18 +1890,47 @@ This module backs up a manually installed debug copy of DicioAndroid. Logos now 
 
 Run `matrix vault pull` before using a server script or a manual build. The rebuild commands do this automatically. On a machine without the Matrix command, use `nx-vault pull`. Use `matrix vault status` to check the local copy without displaying passwords.
 
-#### Manage settings and keys
+#### Edit a host or one module
 
-`matrix vault` groups commands by task. Lists show names from the local copy without revealing values. Run `matrix vault pull` to see changes made elsewhere. Edits use the primary Vaultwarden and check the item's revision before saving. The commands read back the result and refresh the local copy. You can use current names even when `config list` shows an older stored name such as `matrix-system-services`.
+Run `matrix config <host>` to open the host’s JSONC in Vim. The host needs a checkout entry in `hosts/<host>/default.nix` and an existing `host-<host>` note in the Matrix folder on Vaultwarden. The first edit starts from its user, network details and machine settings. Saving writes one hidden `settings` field on that note. Existing credentials and shared `config-*` notes stay in place.
+
+```sh
+matrix config workstation
+matrix config workstation earlyoom
+matrix config workstation glab
+```
+
+The module command opens only that module. When you first open it, Matrix reads its editable options from the Nix declarations in `~/Matrix`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
+
+For example, run `matrix vault key add demo` to store a token privately. In `matrix config workstation glab`, use the key’s name or its Vaultwarden item ID in the `-vault` field.
+
+```jsonc
+{
+  "enabled": true,
+  "options": {
+    "programs": {
+      "glab": {
+        "host": "gitlab.com",
+        "package": null,
+        "token-vault": "key-demo" // The build reads this key.
+      }
+    }
+  }
+}
+```
+
+- Use `:wq` to save for the next build or `:q!` to discard unsaved changes. The editor accepts line and block comments and trailing commas. You can also pipe in a complete JSONC object for the selected host or module.
+- Set `enabled` to `false` to drop the host’s import and its settings while keeping the saved options. Other modules can still require that import. Home Manager modules apply to the main user.
+- A `null` placeholder leaves the host file or Nix default in control. Fill in required options that have neither. Package values and defaults that need a running configuration stay in Nix.
+- Use key references for credentials, including nested fields such as `pass-vault` in an rclone section’s `settings`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
+- Before evaluating the selected host, `matrix build` and `matrix update` compare each saved module with the checkout. They add new options with their defaults and comment out removed options for recovery. They preserve existing values, comments and disabled modules. Only changes trigger a write to the primary Vaultwarden. With a backup or offline cache, Matrix adjusts the local copy and defers the vault update until a build can reach the primary.
+
+#### Manage items and keys
+
+Lists show names from the local copy without revealing values. Run `matrix vault pull` to see changes made elsewhere. Edits check the item revision on the primary Vaultwarden, verify the saved result and refresh the local copy.
 
 | Command | Result |
 | --- | --- |
-| `matrix vault config list` | Find configuration notes and the names of their settings. |
-| `matrix vault config add demo` | Create `config-demo` with a hidden JSON settings object. |
-| `matrix vault config edit services feedGroups` | Open just the feed groups in Vim. |
-| `matrix vault config edit services roomIds` | Edit just the room list used by the Karakeep collector. |
-| `matrix vault config edit wifi --field networks` | Edit a different JSON field. |
-| `matrix vault config remove demo` | Move the entire note to the trash after confirmation. |
 | `matrix vault key list` | See keys and their refresh methods. |
 | `matrix vault key add demo --generate hex:64` | Generate a key and save it as `key-demo` with its generation rule. |
 | `matrix vault key edit demo --expiry never` | Change the expiry and keep the current key. |
@@ -1911,9 +1940,7 @@ Run `matrix vault pull` before using a server script or a manual build. The rebu
 | `matrix vault item add service-demo key` | Create a note with a hidden field. Use `item edit service-demo key` to change it. |
 | `matrix vault item remove service-demo` | Move the item to the trash after confirmation. |
 
-In a terminal, `matrix vault config add` and `matrix vault config edit` always open Vim, even if `VISUAL` or `EDITOR` names another editor. The private temporary file contains only the selected JSON. Use `:wq` to save and quit. You can also pipe in JSON with a command like `printf 'true' | matrix vault config add demo enabled`. Keep secrets out of your command history.
-
-For one property, use `config add demo enabled`, `config edit demo enabled` or `config remove demo enabled`. The last command removes just that property. Each removal asks first unless you pass `--yes`.
+Removing an item asks for confirmation unless you pass `--yes`.
 
 The room list on mjolnir stores the local part of each Matrix room ID, including the leading `!`. The host appends the server name. **An empty list collects from every room.** Rebuild mjolnir after changing this list.
 
