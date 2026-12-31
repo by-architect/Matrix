@@ -65,6 +65,8 @@ let
           { action = "options"; desc = "The next build adds new defaults and comments out removed options"; }
           { action = "null"; desc = "Leave the value to the host file or the Nix default"; }
           { action = "-vault"; desc = "Use a key- item name or its vault ID. Never type a secret here."; }
+          { action = "password-vault"; desc = "An existing login shows host-<host> here or in hashedPassword-vault"; }
+          { action = "adbKey"; desc = "Use only the public key from ~/.android/adbkey.pub"; }
           { action = ":wq"; desc = "Save and quit. Use :q! to abandon unsaved changes."; }
           { action = "MATRIX_CONFIG_REPO"; desc = "Matrix checkout to scan, normally ~/Matrix"; }
         ];

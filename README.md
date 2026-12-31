@@ -1951,6 +1951,12 @@ matrix config workstation earlyoom
 
 Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. Both JSONC views start with the host file’s `matrix.machine` values and keep existing vault overrides. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
 
+If the workstation already has a login password, the editor shows `"password-vault": "host-workstation"` under `user`. A stored hash appears under `hashedPassword-vault` the same way. Only these two fields can refer to the host’s own note. Each reads its corresponding field, including a login still stored in a legacy item. Save with `:wq` to fill in older blank references. This does not change the password. A field with no stored value stays `null`.
+
+To supply a separate password, run `matrix vault key add workstation-password` and enter it at the hidden prompt. Set `user.password-vault` to `"key-workstation-password"` in `matrix config workstation main/matrix`. For a host that uses `hashedPassword`, store the hash and set `user.hashedPassword-vault` instead. Explicit key references take precedence. Prefer names when using a backup vault, since its item IDs can differ.
+
+`host.adbKey` holds the public key from `~/.android/adbkey.pub` that Android devices trust. Keep the private `adbkey` file on the computer.
+
 Paths can start with `${home}`, `${homeOf:server}` (replace `server` with another host’s name), or `${cardRoot}` for the phone’s SD card. Matrix resolves these at build time. A saved list or Syncthing folder map replaces the whole corresponding value. Use `[]` or `{}` to clear it. Rebuild peers that read changed shared settings.
 
 Use `main/host` to add root options in a separate Nix module. For example, to override the time zone in the checkout, save this in Vim.

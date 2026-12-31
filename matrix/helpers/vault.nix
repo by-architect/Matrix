@@ -112,11 +112,16 @@ let
     else if value ? password then value // { key = value.password; }
     else value;
   # A machine's own login is in its item host-<name>. Until it is moved there it is the item login-<name>.
+  legacyLogin = raw: machine:
+    let
+      names = builtins.filter (n: raw ? ${n}) [ "matrix-login-${machine}" "login-${machine}" ];
+      login = if builtins.length names == 1 then raw.${builtins.head names} else { };
+    in if login._archived or false then { } else login;
   withLogin = raw: name: value:
     let
       host = builtins.match "host-(.+)" (canonical name);
       machine = builtins.head host;
-      login = raw."matrix-login-${machine}" or raw."login-${machine}" or { };
+      login = legacyLogin raw machine;
       moved = builtins.listToAttrs (map (n: { name = n; value = login.${n}; })
         (builtins.filter (n: login ? ${n}) [ "user" "password" "hashedPassword" ]));
     in
@@ -178,6 +183,18 @@ let
       match = builtins.match "host-(.+)" (canonical name);
       settings = hostSettings (builtins.head match);
       user = settings.user or { };
+      # Resolve the host's own reference before applying settings, including
+      # any inherited login. Never let a module read a host note as a key.
+      credential = field:
+        let
+          ref = user."${field}-vault" or null;
+          value = item.${field} or "";
+        in if ref == null then { } else {
+          ${field} = if ref != canonical name then configKey field ref
+            else if item._archived or false || !builtins.isString value || value == "" then
+              throw "matrix config: the host login field ${field} is missing, empty or archived"
+            else value;
+        };
       pick = attrs: keys: builtins.intersectAttrs
         (builtins.listToAttrs (map (n: { name = n; value = null; }) keys)) attrs;
     in if match == null then item else item
@@ -186,8 +203,8 @@ let
       ]
       // pick user [ "fullName" ]
       // (if user ? name then { user = user.name; } else { })
-      // (if user.password-vault or null == null then { } else { password = configKey "password" user.password-vault; })
-      // (if user.hashedPassword-vault or null == null then { } else { hashedPassword = configKey "hashedPassword" user.hashedPassword-vault; });
+      // credential "password"
+      // credential "hashedPassword";
   items = builtins.mapAttrs configured named;
 
   helpers = {

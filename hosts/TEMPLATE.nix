@@ -146,6 +146,8 @@ in
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
   # Once this host has a vault note, run matrix config <name> to edit its JSONC in Vim.
   # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
+  # Under user, "password-vault": "host-<name>" uses this host's stored password.
+  # Set it to "key-demo" to use a separate key. Use hashedPassword-vault for a stored hash.
   # Run matrix config <name> main/host for a root Nix module, e.g. { services.printing.enable = true; }
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
