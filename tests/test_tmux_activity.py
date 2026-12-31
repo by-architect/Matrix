@@ -95,6 +95,31 @@ class TmuxActivity(unittest.TestCase):
         self.tmux("send-keys", "C-l")
         self.wait_for(lambda: not self.status(fmt="#{E:@matrix-agent}"))
 
+    def test_focus_arrows_follow_pane_selection(self):
+        screen, _, _ = self.attach()
+        for action, arrow in [
+            (("split-window", "-h"), "→"),
+            (("select-pane", "-L"), "←"),
+            (("split-window", "-v"), "↓"),
+            (("select-pane", "-U"), "↑"),
+        ]:
+            with self.subTest(arrow=arrow):
+                self.tmux(*action)
+                output = bytearray()
+
+                def drawn():
+                    if select.select([screen], [], [], 0)[0]:
+                        output.extend(os.read(screen, 65536))
+                    return arrow.encode() in output
+
+                self.wait_for(drawn)
+
+    def test_hostname_before_clock(self):
+        right = self.status(fmt="#{T:status-right}")
+        hostname, _, clock = right.partition(f" {self.status(fmt='#h')} ")
+        self.assertRegex(hostname, r"^#\[[^]]*bg=[^]]+\]$")
+        self.assertRegex(clock, r"^#\[[^]]+\] \d{2}:\d{2} #\[[^]]+\] \d{2}-\d{2}-\d{4}$")
+
     def test_codex_command_center_keys(self):
         # Show each prompt through a real tmux client. The foreground process
         # can be a shell bridge, so only the visible mode should matter.
