@@ -17,6 +17,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 MODULE = ROOT / "matrix/system/matrix"
+TRUNCATED = "cannot read file from tarball: Truncated tar archive detected while reading data"
 SCRIPT = """
 builtins.concatStringsSep "\\n" (map (file: import file {}) [
   ./common-script.nix ./build-script.nix ./matrix-script.nix
@@ -258,6 +259,12 @@ case "$tool" in
     exit "${VERIFY_RC:-0}"
     ;;
   nix)
+    if [[ $1 == flake && -s $HOME/flake-errors ]]; then
+      read -r code message < "$HOME/flake-errors"
+      sed -i '1d' "$HOME/flake-errors"
+      echo "       error: $message" >&2
+      exit "$code"
+    fi
     if [[ $1 == path-info ]]; then
       version=1.0
       if [[ ${!#} != "$HOME/current-system" ]]; then version=${VERSION:-2.0}; fi
@@ -1009,6 +1016,45 @@ class MatrixBuild(unittest.TestCase):
         self.assertEqual(positions, sorted(positions))
         self.assertIn("git push\n", calls)
         self.assertNotIn("git ", (self.local / "calls").read_text())
+
+    def test_truncated_archive_retries_only_the_flake_update(self):
+        self.security_fixture()
+        for home, args, inputs in [(self.local, ["security-update"], " nixpkgs nixpkgs-unstable"),
+                                   (self.remote, ["update", "mjolnir"], "")]:
+            with self.subTest(action=args[0]):
+                (home / "flake-errors").write_text(f"1 {TRUNCATED}\n")
+                output = self.call(*args)
+                self.assertIn(TRUNCATED, output)
+                self.assertIn("Retrying", output)
+                calls = (home / "calls").read_text().splitlines()
+                self.assertEqual(calls.count("pmc limited nix flake update" + inputs), 2)
+                for step in ("git commit", "git push", "nx-vault pull", "nixos-rebuild switch"):
+                    self.assertEqual(sum(line.startswith(step) for line in calls), 1, step)
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    def test_failed_retry_and_other_flake_errors_stop_before_building(self):
+        self.security_fixture()
+        for errors, code, attempts in [(f"1 {TRUNCATED}\n29 {TRUNCATED}\n", 29, 2),
+                                       ("31 hash mismatch\n", 31, 1)]:
+            with self.subTest(errors=errors):
+                calls = self.local / "calls"
+                calls.write_text("")
+                (self.local / "flake-errors").write_text(errors)
+                self.call("security-update", code=code)
+                self.assertEqual(calls.read_text().count("pmc limited nix flake update"), attempts)
+                for step in ("nx-vault", "nix build", "git commit", "git push", "sudo "):
+                    self.assertNotIn(step, calls.read_text())
+                self.assertEqual(list((self.root / "tmp").iterdir()), [])
+
+    def test_stop_cancels_pending_flake_retry(self):
+        self.security_fixture()
+        (self.local / "flake-errors").write_text(f"1 {TRUNCATED}\n")
+        job = self.start(self.local, "Retrying", "security-update")
+        self.assertIn("Stopped.", self.call("security-update", "--stop"))
+        self.assertEqual(job.wait(timeout=5), 130)
+        self.assertEqual((self.local / "calls").read_text().count("pmc limited nix flake update"), 1)
+        self.assert_unlocked(self.local)
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
 
     def test_managed_checkout_uses_the_timer_source_for_clone_pull_and_push(self):
         source = "https://example.invalid/Matrix"

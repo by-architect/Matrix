@@ -227,6 +227,27 @@ pull_main() {
   git -c submodule.recurse=false fetch "${remote[@]}"
   without_stopping git -c submodule.recurse=false merge --ff-only "$target"
 }
+
+# Nix can discover a short download only when unpacking it, after its
+# transfer retries have ended. Check just this command's part of the log.
+update_flake() {
+  local offset rc=0
+  stop_if_asked
+  offset=$(stat -c %s "$log")
+  pmc limited nix flake update "$@" || rc=$?
+  stop_if_asked
+  if (( rc == 0 || rc >= 128 )); then return "$rc"; fi
+  if ! tail -c "+$((offset + 1))" "$log" | grep -F 'Truncated tar archive detected' >/dev/null; then
+    return "$rc"
+  fi
+
+  echo "Nix received an incomplete archive. Retrying the flake update once in 2 seconds."
+  sleep 2
+  stop_if_asked
+  pmc limited nix flake update "$@"
+  stop_if_asked
+}
+
 check_checkout
 echo "Pulling main in $repo"
 pull_main
@@ -235,9 +256,8 @@ if [[ $action == update ]]; then
     echo "Save the existing changes to $repo/flake.lock before updating." >&2
     exit 1
   fi
-  stop_if_asked
   updating_lock=1
-  pmc limited nix flake update
+  update_flake
   if git diff --quiet HEAD -- flake.lock; then
     echo "The flake is already up to date."
   else
@@ -281,7 +301,7 @@ elif [[ $action == security-update ]]; then
     echo "Main changed before the trial. Will retry on the next check." >&2
     exit 1
   fi
-  pmc limited nix flake update nixpkgs nixpkgs-unstable
+  update_flake nixpkgs nixpkgs-unstable
   if ! jq -es 'map(del(.nodes.nixpkgs.locked, .nodes["nixpkgs-unstable"].locked)) | .[0] == .[1]' \
     "$repo/flake.lock" flake.lock >/dev/null; then
     echo "Refusing changes outside the two Nixpkgs inputs." >&2

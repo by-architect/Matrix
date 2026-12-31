@@ -257,7 +257,7 @@ let
     null (homeCfg.git-sync.repos or [ ]);
   buildWorker = pkgs.writeShellApplication {
     name = "matrix-build-worker";
-    runtimeInputs = with pkgs; [ coreutils findutils git openssh util-linux jq ];
+    runtimeInputs = with pkgs; [ coreutils findutils git gnugrep openssh util-linux jq ];
     runtimeEnv.MATRIX_SYSTEM_JOB = "${systemJob}";
     runtimeEnv.MATRIX_BUILD_LOCK = buildLock;
     runtimeEnv.MATRIX_MIN_BUILD_GIB = toString cfg.minBuildFreeGiB;
@@ -731,7 +731,10 @@ let
           { action = "--openshell"; desc = "Review obsolete, stopped OpenShell environments. Select names and confirm to remove their private files. No other cleanup runs."; }
           { action = "--dry-run"; desc = "Preview candidates without deleting anything. Combine with --deep or --openshell to preview those modes."; }
           { action = "--report"; desc = "Show disk usage for the system, Nix store, temporary files, journals, Docker and local home Trash."; }
-        ] ++ lib.optional (name == "clean" && cfg.cleanAbovePercent != null) {
+        ] ++ lib.optional (name == "update" || name == "security-update") {
+          action = "downloads";
+          desc = "If Nix reports a truncated archive, Matrix waits two seconds and retries the flake update once.";
+        } ++ lib.optional (name == "clean" && cfg.cleanAbovePercent != null) {
           action = "automatic";
           desc = "Run routine cleanup once when / exceeds ${toString cfg.cleanAbovePercent}% used. If busy, check again next minute. Keep the home Trash.";
         } ++ lib.optional (name == "security-update") {
