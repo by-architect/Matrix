@@ -9,6 +9,8 @@
 # For Codex, pass pkgs-unstable through Home Manager's extraSpecialArgs.
 #   imports = [ ../../modules/home-manager/apps/codex ../../modules/home-manager/apps/nvim ];
 #   programs.codex.cliproxyapi.url = "http://localhost:8017/v1";
+# Run codex-direct login once, then codex-direct to use ChatGPT without the server.
+# Import ../../profiles/home/cli-base.nix for claude-direct with a Claude subscription.
 # Alt+Enter focuses a pending question. Press Ctrl+G to open the draft
 # in Neovim, then Vj"+y to copy two lines to the desktop clipboard.
 #

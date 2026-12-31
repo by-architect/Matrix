@@ -1,8 +1,7 @@
 # codex — OpenAI's Codex in the terminal, through mjolnir's CLIProxyAPI.
 #
-# Codex never logs in to ChatGPT itself: every request goes to CLIProxyAPI
-# (modules/server/cliproxyapi), which holds the ChatGPT (Codex) login made
-# in its web panel, as it holds the Claude one.
+# Plain codex uses the ChatGPT and Claude logins held by CLIProxyAPI.
+# codex-direct uses the built-in OpenAI provider and a local ChatGPT login.
 #
 # How it works:
 #   1. Uses the same unmodified Nixpkgs Codex as OpenShell and T3 Code.
@@ -34,6 +33,8 @@
 # Run it:      codex                       (a session in this folder)
 #              codex exec "<a task>"       (one task, no questions)
 #              codex -m claude-opus-5-6    (another model CLIProxyAPI lists; /model picks one and its effort)
+#              codex-direct login          (sign in with ChatGPT once on this machine)
+#              codex-direct                (start without CLIProxyAPI)
 { config, pkgs, pkgs-unstable, lib, ... }:
 
 let
@@ -78,6 +79,16 @@ let
     export VISUAL=${lib.getExe pkgs.neovim}
     exec ${lib.getExe pkgs-unstable.codex} "$@"
   '';
+
+  # The saved model can be a Claude model. Start with a GPT model even then.
+  # Keep the override local to this process, including when a daemon is running.
+  directModel = pkgs-unstable.codex.newestModel or (import ./default-model.nix);
+  direct = pkgs.writeShellScriptBin "codex-direct" ''
+    unset CLIPROXYAPI_API_KEY OPENAI_BASE_URL OPENAI_API_KEY CODEX_API_KEY
+    exec ${launcher}/bin/codex --no-daemon \
+      -c 'model_provider="openai"' -c 'openai_base_url=""' \
+      -c ${lib.escapeShellArg "model=${builtins.toJSON directModel}"} "$@"
+  '';
 in
 {
   options.programs.codex.cliproxyapi = {
@@ -117,7 +128,7 @@ in
   };
 
   config = {
-    home.packages = [ launcher ];
+    home.packages = [ launcher direct ];
 
     # Real files, not home.file links: Codex writes to its config.toml, and links into the Nix
     # store are read-only. Mode 600 for both: the key is in one, and Codex keeps its own in the folder.
