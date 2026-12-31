@@ -100,7 +100,7 @@ let
           { action = "key add <name>"; desc = "Enter a key or generate one with --generate hex:64"; }
           { action = "key edit <name>"; desc = "Replace a key or change only --generate or --expiry"; }
           { action = "key remove <name>"; desc = "Move a key to the trash after confirmation"; }
-          { action = "renew [item…]"; desc = "Renew named items or review those expiring within 30 days"; }
+          { action = "renew [item…]"; desc = "Renew items by name (including names from key list) or review those expiring within 30 days"; }
         ];
       }
       {
