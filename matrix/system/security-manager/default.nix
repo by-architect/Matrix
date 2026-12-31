@@ -277,7 +277,7 @@ let
   };
   # Host discovery: only hosts this flake actually builds, so the device
   # inventory can be read from each of them over SSH.
-  hostsDir = ../../../hosts;
+  machines = import ../../helpers/machines.nix { };
   # Every machine's data, from its vault note host-<name> (../../helpers/host-data.nix).
   hostData = import ../../helpers/host-data.nix { };
   # This machine and the ones it may reach (its
@@ -294,17 +294,7 @@ let
       userName = deviceConfig.user.name;
     };
 
-  allHosts = builtins.filter (h: h != null) (map
-    (hn:
-      let
-        system = ((import ../../helpers/machines.nix { }).${hn} or { system = "nixos"; }).system;
-        # A host in this repo is one with hosts/<name>/default.nix. A phone
-        # has one too, but its matrix.machine.system is "android": Seraph
-        # configures it, not NixOS, so there is nothing to fan out to.
-        hostModule = hostsDir + "/${hn}/default.nix";
-      in
-      if builtins.pathExists hostModule && system != "android" then readDevice hn else null)
-    watchedHosts);
+  allHosts = map readDevice (builtins.filter (hn: machines.${hn}.system != "android") watchedHosts);
 
   hostsJson = pkgs.writeText "security-manager-hosts.json" (builtins.toJSON allHosts);
 

@@ -91,7 +91,7 @@ class ConfigText:
         field = json.dumps(name) + ": " + raw
         return ConfigText(self.text[:start] + "\n  " + field + ("," if self.data else "") + self.text[start:])
 
-    def complete_machine(self, defaults):
+    def complete_host(self, defaults, login, *, replace_login=None):
         # Older host documents contain just the first four machine settings.
         # A saved folder map or list is authoritative, including an empty one.
         def fill(start, depth, template):
@@ -102,11 +102,27 @@ class ConfigText:
                 edits.append(self.insert(start, depth, missing, fields))
             if depth == 1:
                 for key in ("sync", "logs"):
-                    if key in fields:
+                    if key in fields and key in template:
                         fill(fields[key][1], depth + 1, template[key])
 
         edits = []
-        fill(self.members(self.skip(0))["machine"][1], 1, defaults)
+        root = self.members(self.skip(0))
+        fill(root["machine"][1], 1, defaults)
+        # Older editors wrote null even for an existing login. Replace only
+        # that token so comments and explicit key references survive.
+        start = root["user"][1]
+        fields = self.members(start)
+        missing = {}
+        for key, ref in login.items():
+            if not key.endswith("-vault") or self.data["user"].get(key) not in (None, replace_login):
+                continue
+            if key not in fields:
+                missing[key] = json.dumps(ref)
+            elif ref is not None:
+                _, value, end = fields[key]
+                edits.append((value, end, json.dumps(ref)))
+        if missing:
+            edits.append(self.insert(start, 1, missing, fields))
         result = self.text
         for start, end, text in sorted(edits, reverse=True):
             result = result[:start] + text + result[end:]

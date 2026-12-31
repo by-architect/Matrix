@@ -170,7 +170,7 @@ let
       (os.sandboxPackages ++ (lib.remove pkgs.python3 cfg.packages) ++ manager.sandboxPackages)))
     (builtins.attrNames requiredPackages) // {
     inherit (pkgs)
-      android-tools aapt apksigner bundletool openjdk gradle kotlin flutter fdroidserver
+      openjdk gradle kotlin flutter
       git-lfs glab delta gnupg rsync sshpass openssl
       binutils cmake ninja pkg-config go rustc cargo
       nix shellcheck web-ext
@@ -195,8 +195,6 @@ let
     "NIX_PATH=nixpkgs=/etc/nixpkgs"
     "JAVA_HOME=${pkgs.openjdk.home}"
     "GRADLE_USER_HOME=${cfg.dataPath}/gradle"
-    "ANDROID_HOME=/sandbox/Opt/Android/Sdk"
-    "ANDROID_SDK_ROOT=/sandbox/Opt/Android/Sdk"
     "NIX_LD=${pkgs.stdenv.cc.bintools.dynamicLinker}"
     "NIX_LD_LIBRARY_PATH=${lib.makeLibraryPath [ pkgs.stdenv.cc.cc pkgs.zlib ]}"
   ];
@@ -281,7 +279,7 @@ let
         mkdir -p sandbox/Projects ${lib.escapeShellArg (builtins.dirOf (lib.removePrefix "/" projectRoot))}
         ln -s /sandbox/Projects ${lib.escapeShellArg (lib.removePrefix "/" projectRoot)}
         # Android SDK executables use the usual Linux interpreter path.
-        mkdir -p lib64 sandbox/Opt/Android/Sdk
+        mkdir -p lib64
         ln -s ${pkgs.nix-ld}/libexec/nix-ld lib64/ld-linux-x86-64.so.2
         # Keep the monitor in the image even though the launcher now
         # supplies T3CODE_RESOURCE_MONITOR_PATH at creation time.
@@ -338,7 +336,7 @@ let
     persistentTerminals = false;
     t3Web = "http://${config.programs.openshell.serverDnsName}:${toString config.programs.openshell.t3code.port}";
     agentEnv = projectEnv;
-    inherit (cfg) projectHosts skillPool address dataPath cpu;
+    inherit (cfg) projectHosts skillPool skillSettings address dataPath cpu;
     skillState = if cfg.skillPool == null then null else skillState cfg.skillPool;
     commonSkillState = skillState "${projectRoot}/Common/skills";
     syncSkills = import ./sync-skills.nix;
@@ -415,6 +413,51 @@ in
         Folder of public skills to offer in pm shell skill.
         Each skill has its own folder with a SKILL.md file. Nix packages this
         directory. The picker also reads Common/skills under the projects root.
+      '';
+    };
+    skillSettings = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          packages = lib.mkOption {
+            type = lib.types.listOf (lib.types.strMatching "[a-zA-Z0-9_][a-zA-Z0-9_+-]*([.][a-zA-Z0-9_][a-zA-Z0-9_+-]*)*");
+            default = [ ];
+            description = "Package names accepted by pm shell package add.";
+          };
+          environment = lib.mkOption {
+            type = lib.types.attrsOf lib.types.str;
+            default = { };
+            description = "Non-secret defaults for pm shell env.";
+          };
+          paths = lib.mkOption {
+            type = lib.types.listOf (lib.types.submodule {
+              options = {
+                source = lib.mkOption {
+                  type = lib.types.nonEmptyStr;
+                  description = "Host path, absolute or starting with ~/ for the shell owner.";
+                };
+                target = lib.mkOption {
+                  type = lib.types.nonEmptyStr;
+                  description = "Mount location under /sandbox.";
+                };
+                mode = lib.mkOption {
+                  type = lib.types.enum [ "r" "rx" "rw" "rwx" ];
+                  default = "r";
+                  description = "Access to existing host files and directories.";
+                };
+              };
+            });
+            default = [ ];
+            description = "Host shares to mount when present.";
+          };
+          adb = lib.mkEnableOption "the host ADB connection when online";
+          builds = lib.mkEnableOption "device and system builds through pmc";
+        };
+      });
+      default = { };
+      description = ''
+        Project shell defaults for each selected skill by name.
+        Only this host configuration can associate access with a skill.
+        The editable skill and the project never supply permissions.
       '';
     };
     address = lib.mkOption {

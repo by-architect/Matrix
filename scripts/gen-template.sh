@@ -15,7 +15,7 @@
 #      (scripts/template/render.py). Secret values are hidden.
 #
 # Run it after adding or changing a module:
-#   scripts/gen-template.sh                   (uses the first NixOS host in hosts/)
+#   scripts/gen-template.sh                   (uses the first configured NixOS host)
 #   scripts/gen-template.sh nebuchadnezzar    (or a host you name)
 #
 # An option's explanation is the first sentence of its `description`, so
@@ -29,21 +29,10 @@ if ! command -v python3 >/dev/null 2>&1; then
   exec nix-shell -p python3 --run "$(printf '%q ' "$0" "$@")"
 fi
 
-# A phone (matrix.machine.system = "android" in its host file) is no NixOS host.
-is_phone() {
-  [ "$(nix-instantiate --eval --strict --argstr name "$1" -E "{ name }: ((import $REPO/matrix/helpers/machines.nix { }).\${name} or { }).system or \"nixos\"" 2>/dev/null)" = '"android"' ]
-}
-
+source "$REPO/scripts/lib-host-data.sh"
 HOST="${1:-}"
-if [ -z "$HOST" ]; then
-  for dir in "$REPO"/hosts/*/; do
-    if [ -f "$dir/default.nix" ] && ! is_phone "$(basename "$dir")"; then
-      HOST="$(basename "$dir")"
-      break
-    fi
-  done
-fi
-[ -n "$HOST" ] || { echo "no host found in hosts/" >&2; exit 1; }
+if [ -z "$HOST" ]; then HOST="$(matrix_host_names "$REPO" nixos | head -n1)"; fi
+[ -n "$HOST" ] || { echo "No NixOS host found" >&2; exit 1; }
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT

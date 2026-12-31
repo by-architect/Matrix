@@ -17,6 +17,20 @@ SYSTEM_IMAGE = re.compile(
 PROJECT_IMAGE = re.compile(r"localhost/matrix-project-tools:[0-9a-f]{24}")
 
 
+def skill_packages(config, skills):
+    settings = config.get("skillSettings", {})
+    return {package for name in skills for package in settings.get(name, {}).get("packages", [])}
+
+
+def project_packages(config, changes, skills):
+    """Merge skill defaults and the owner's overrides without saving either over the other."""
+    defaults = set(config.get("defaultPackages", []))
+    removed = {item[1:] for item in changes if item.startswith("-")}
+    added = {item for item in changes if not item.startswith("-")}
+    extras = (added | skill_packages(config, skills)) - defaults - set(config.get("requiredPackages", []))
+    return sorted((extras - removed) | {"-" + name for name in removed & defaults})
+
+
 def project_image(config, packages):
     """Use the same tag for pm shell and cleanup, including removed defaults."""
     base = config["image"]
@@ -32,10 +46,15 @@ def configured_images(images):
         config = json.loads(Path(images["projectConfig"]).read_text())
         keep.add(config["image"])
         state = Path.home() / ".local/state/matrix/project-shell"
-        if state.exists():
-            for path in state.iterdir():
-                if path.name.endswith(".packages"):
-                    keep.add(project_image(config, path.read_text().splitlines()))
+        # A skill alone can select a custom image without a .packages record.
+        projects = {path.stem for path in state.glob("*.packages")} | {path.stem for path in state.glob("*.skills")}
+        for project in projects:
+            packages = state / (project + ".packages")
+            skills = state / (project + ".skills")
+            selection = project_packages(config,
+                packages.read_text().splitlines() if packages.exists() else [],
+                skills.read_text().splitlines() if skills.exists() else [])
+            keep.add(project_image(config, selection))
     return keep
 
 

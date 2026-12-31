@@ -73,12 +73,12 @@ let
           { action = "shell"; desc = "Open this folder in the project's OpenShell sandbox and connect T3 at the project root. Codex and Claude default to max effort"; }
           { action = "shell --branch claude|resume"; desc = "Open the agent used by the branch panes" + lib.optionalString configShell ". Matrix checkouts use matrix shell config"; }
           { action = "shell config [--project <name>]"; desc = "Show network, builds, packages, skills, variables and access"; }
-          { action = "shell config network on|off"; desc = "Off keeps Claude and Codex model access and blocks the web, GitHub, GitLab and Android devices"; }
-          { action = "shell config adb on|off"; desc = "Allow or disable the direct connection to Android devices when networking is on"; }
-          { action = "shell config builds on|off"; desc = "Enable device and system builds in pmc. Local builds and checks work with it off (default). Stop and reopen after changing it"; }
+          { action = "shell config network on|off|reset"; desc = "Off keeps Claude and Codex model access and blocks the web, GitHub, GitLab and Android devices"; }
+          { action = "shell config adb on|off|reset"; desc = "Control access to authorized Android devices when online. Reset follows the selected skills"; }
+          { action = "shell config builds on|off|reset"; desc = "Control device and system builds in pmc. Reset follows the selected skills. Local checks always work"; }
           { action = "shell package add|remove|reset <name>…"; desc = "Change project packages, including defaults, on the selected machine"; }
-          { action = "shell package list [--project <name>]"; desc = "Show required, default, added and removed packages"; }
-          { action = "shell skill [--project <name>]"; desc = "Choose editable skills shared on this machine. Stop and reopen a running project after changing the selection"; }
+          { action = "shell package list [--project <name>]"; desc = "Show required, default, skill, added and removed packages"; }
+          { action = "shell skill [--project <name>]"; desc = "Choose shared skills and their tools, variables and paths. Android includes builds and ADB. Stop and reopen to apply"; }
           { action = "shell skill list|reset"; desc = "Show available and selected skills or clear the saved selection"; }
           { action = "shell path add a+r[wx] <source> [target]"; desc = "Share a file or folder with project shells. Use a-w to drop write access"; }
           { action = "shell path list|remove|reset [source]"; desc = "Show, remove or restore host shares, including the project itself"; }
@@ -125,7 +125,7 @@ let
         items = [
           { action = "pl [<branch>]"; desc = "Pull"; }
           { action = "pr [<branch>]"; desc = "Rebase the current branch onto <branch>, fetched fresh from origin"; }
-          { action = "pm [<branch>]"; desc = "Merge <branch> into current, fetched fresh; ignores pull.rebase"; }
+          { action = "pm [<branch>]"; desc = "Fetch from origin, merge into the current branch and show how many commits came in. Ignores pull.rebase"; }
           { action = "fm [<branch>]"; desc = "Fetch and merge from the upstream remote (fork sync)"; }
           { action = "fr [<branch>]"; desc = "Fetch and rebase onto the upstream remote (fork sync)"; }
         ];
@@ -301,14 +301,13 @@ let
     gnugrep
     gawk
     openjdk            # keytool, java
-    fdroidserver
   ];
 
-  fdroidSubmit = pkgs.runCommand "fdroid-submit" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+  fdroidSubmit = sandbox: pkgs.runCommand "fdroid-submit" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
     install -Dm644 ${./fdroid-submit.sh} $out/share/fdroid-submit/fdroid-submit.sh
     makeWrapper ${pkgs.bash}/bin/bash $out/bin/fdroid-submit \
       --add-flags $out/share/fdroid-submit/fdroid-submit.sh \
-      --suffix PATH : ${lib.makeBinPath fdroidTools}
+      --suffix PATH : ${lib.makeBinPath (fdroidTools ++ lib.optional (!sandbox) pkgs.fdroidserver)}
   '';
 
   # What pmc brings when this machine has none of its own, put after yours on
@@ -317,17 +316,18 @@ let
   # too, so a machine with no SDK yet can still check a release's key. The
   # other build tools (zipalign, aapt2) and flutter come from the SDK,
   # found the way Android Studio puts it (ANDROID_HOME).
-  pmcFallbacks = with pkgs; [ android-tools apksigner bubblewrap bundletool openjdk python3 ];
+  # Project shells get the Android commands from their selected packages.
+  pmcFallbacks = sandbox: with pkgs; [ bubblewrap openjdk python3 ]
+    ++ lib.optionals (!sandbox) [ android-tools apksigner bundletool ];
 
   storePython = pkgs.python3.withPackages (p: [ p.google-auth p.requests p.pyyaml ]);
-  storePublishers = pkgs.runCommand "pmc-stores" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
+  storePublishers = sandbox: pkgs.runCommand "pmc-stores" { nativeBuildInputs = [ pkgs.makeWrapper ]; } ''
     makeWrapper ${storePython}/bin/python3 $out/bin/pmc-github \
       --add-flags "-I ${./pmc_github.py}"
     makeWrapper ${storePython}/bin/python3 $out/bin/pmc-play \
       --add-flags "-I ${./pmc_play.py}"
     makeWrapper ${storePython}/bin/python3 $out/bin/pmc-fdroid \
-      --add-flags "-I ${./pmc_fdroid.py}" \
-      --suffix PATH : ${pkgs.fdroidserver}/bin
+      --add-flags "-I ${./pmc_fdroid.py}" ${lib.optionalString (!sandbox) "--suffix PATH : ${pkgs.fdroidserver}/bin"}
   '';
 
   # Where `pmc build -m` can send a build: every machine of the Matrix but
@@ -346,6 +346,7 @@ let
 
   pmcApp = sandbox: let
     cfg = if sandbox then sandboxConfig else config.services.project-manager;
+    publishers = storePublishers sandbox;
   in printer.mkApp {
     name = "pmc";
     description = "Build, run, sign and publish the project you are in: an Android app, or what the usual build systems make.";
@@ -456,7 +457,7 @@ let
               { action = "swap"; desc = "zram first, then the disk, never limited: builds slow down instead of taking your apps' RAM, and are never stopped for it"; }
               { action = "daemons"; desc = "Host pmc also moves existing Gradle and Kotlin daemons into the group. Shell builds include the daemons they start"; }
               { action = "--memory <size>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
-              { action = "project shell"; desc = "Local checks and builds run by default. For device and system builds, run pm shell config builds on from the host, stop the shell and reopen it"; }
+              { action = "project shell"; desc = "For Android, select android in pm shell skill on the host. For other device or system builds use pm shell config builds on. Stop and reopen to apply"; }
               { action = "no systemd"; desc = "A host login without a systemd user session warns and runs like any program"; }
               { action = "exit status"; desc = "The command's"; }
             ];
@@ -739,17 +740,17 @@ let
 
     preamble = ''
       PMC_VERSION="2.3.4"
-      PMC_GITHUB="${storePublishers}/bin/pmc-github"
-      PMC_PLAY="${storePublishers}/bin/pmc-play"
-      PMC_FDROID="${storePublishers}/bin/pmc-fdroid"
+      PMC_GITHUB="${publishers}/bin/pmc-github"
+      PMC_PLAY="${publishers}/bin/pmc-play"
+      PMC_FDROID="${publishers}/bin/pmc-fdroid"
       PMC_PROJECTS_ROOT="${cfg.projectsRoot}"
       PMC_BUILD_MEMORY="${cfg.pmc.buildMemory}"
       PMC_SHELL_PYTHON=${lib.escapeShellArg (if sandbox then "${pkgs.python3}/bin/python3" else "")}
       PMC_FDROID_REPO="''${PMC_FDROID_REPO:-${cfg.pmc.fdroidRepo}}"
       PMC_FDROID_TEST_REPO="''${PMC_FDROID_TEST_REPO:-${cfg.pmc.fdroidTestRepo}}"
       PMC_MACHINES=${lib.escapeShellArg (if sandbox then "" else buildMachines)}
-      PMC_FALLBACK_PATH="${lib.makeBinPath pmcFallbacks}"
-      FDROID_SUBMIT="${fdroidSubmit}/bin/fdroid-submit"
+      PMC_FALLBACK_PATH="${lib.makeBinPath (pmcFallbacks sandbox)}"
+      FDROID_SUBMIT="${fdroidSubmit sandbox}/bin/fdroid-submit"
     '';
 
     text = import ./pmc-script.nix { };

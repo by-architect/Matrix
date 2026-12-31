@@ -56,7 +56,11 @@ let
             assert name != "matrix-shells.json" || !(spec ? notes) || spec.notes.sshClipboardClients == desktops;
             assert name != "project-shell.json" ||
               (lib.hasSuffix "-prepare-project-image" spec.prepareImage
-                && lib.hasSuffix "/bin/matrix-project-packages" spec.packageBuilder);
+                && lib.hasSuffix "/bin/matrix-project-packages" spec.packageBuilder
+                && spec.skillSettings.android == android
+                && lib.intersectLists androidOnly spec.defaultPackages == [ ]
+                && lib.all (tool: lib.elem tool spec.defaultPackages) [ "openjdk" "gradle" "kotlin" "flutter" ]
+                && !lib.any (lib.hasPrefix "ANDROID_") spec.agentEnv);
             assert name != "openshell-notes.json" || !(spec ? sshClipboardClients);
             assert !(lib.elem name [ "openshell-notes.json" "openshell-custom.json" "openshell-shared.json" ])
               || !(spec ? agentHomes);
@@ -160,6 +164,7 @@ let
         };
       };
       config.services.t3code = {
+        inherit (laptop.services.t3code) skillPool skillSettings;
         sshClipboardClients = desktops;
         projectHosts = [ "local" ];
         address = "127.0.0.1";
@@ -167,6 +172,8 @@ let
     } ];
   }).config;
   project = legacy.systemd.services.matrix-project-shell-image;
+  android = import ../matrix/skills/android/shell.nix;
+  androidOnly = [ "aapt" "android-tools" "apksigner" "bundletool" "fdroidserver" ];
   services = config: lib.filterAttrs (name: _: lib.hasPrefix "matrix-openshell-shell-" name)
     config.systemd.services;
   errors = config: map (c: c.message) (lib.filter (c: !c.assertion) config.assertions);
@@ -206,7 +213,7 @@ let
     && waitsFor image "matrix-server-openshell-setup.service"
     && lib.hasInfix "/bin/matrix-load-image localhost/matrix-shell-${name}:" image.serviceConfig.ExecStart;
   # Force the real laptop entry without evaluating any of its vault settings.
-  laptop = import ../hosts/nebuchadnezzar {
+  hostArgs = {
     inherit pkgs lib;
     hostName = "nebuchadnezzar";
     system = pkgs.stdenv.hostPlatform.system;
@@ -214,6 +221,8 @@ let
     config = { };
     inputs = { };
   };
+  laptop = import ../hosts/nebuchadnezzar hostArgs;
+  projectServer = import ../hosts/mjolnir (hostArgs // { hostName = "mjolnir"; });
   withTools = configure (laptop.services.openshell.shells ++ [
     { name = "editors"; packages = [ pkgs.vim pkgs.neovim ]; environment.EDITOR = "vim"; }
     { name = "draft"; packages = [ pkgs.codex pkgs.neovim ]; }
@@ -239,8 +248,15 @@ let
   # keep their existing meaning even if a local shell shares their name.
   pm = import ../matrix/home/project-manager {
     inherit lib;
-    pkgs = pkgs // { writeShellApplication = args: args; };
-    config.services.project-manager = { projectsRoot = "/projects"; pmc.enable = false; };
+    pkgs = pkgs // {
+      writeShellApplication = args: args;
+      runCommand = name: args: script:
+        if lib.elem name [ "pmc-stores" "fdroid-submit" ] then
+          assert !(lib.hasInfix "-fdroidserver-" script);
+          "/test/${name}"
+        else pkgs.runCommand name args script;
+    };
+    config.services.project-manager = { projectsRoot = "/projects"; pmc = { enable = false; buildMemory = "25%"; }; };
     osConfig.services = {
       openshell = { shells = [ manager { name = "codex"; } { name = "skill"; } { name = "config"; } ]; package = "/local"; };
       t3code.projectHosts = [ "local" ];
@@ -248,6 +264,7 @@ let
   };
   hostPm = (builtins.head pm.config.home.packages).text;
   sandboxPm = (builtins.head pm.options.services.project-manager.sandboxPackages.default).text;
+  sandboxPmc = (builtins.elemAt pm.options.services.project-manager.sandboxPackages.default 1).text;
   # Supply the server modules with synthetic accounts. The unrelated
   # vision service normally imported by agent-tools needs nixpkgs-unstable.
   server = base.extendModules {
@@ -479,7 +496,7 @@ assert lib.all (key: lib.hasInfix ''"${key}":""'' claudeDirect)
 assert lib.all (text: lib.hasSuffix ''"$@"'' (lib.trim text)) [ codexDirect claudeDirect ];
 assert desktop.options.programs.codex.cliproxyapi.model.default == withTools.services.openshell.codexModel;
 assert shared.tui.vim_mode_default;
-assert shared.tui.keymap.global.open_agents == [ "shift-h" "shift-l" ];
+assert shared.tui.keymap.global.open_agents == [ "f6" ];
 assert shared.tui.keymap.chat.edit_queued_message == [ "alt-enter" "alt-up" ];
 assert shared.tui.keymap.chat.increase_reasoning_effort == [ "shift-k" "ctrl-x =" "ctrl-x ctrl-=" ];
 assert shared.tui.keymap.chat.decrease_reasoning_effort == [ "shift-j" "ctrl-x minus" "ctrl-x ctrl-minus" "ctrl-x ctrl-_" ];
@@ -552,6 +569,10 @@ assert noTasks (taskServer.extendModules { modules = [ { services.agentTools.too
 assert noTasks (taskServer.extendModules { modules = [ { services.nextcloud.agentTools.tools.tasks = false; } ]; }).config;
 assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
 assert laptop.services.t3code.skillPool == ../matrix/skills && !(lib.hasInfix "skill)" hostPm);
+assert projectServer.services.t3code.skillSettings.android == android;
+assert projectServer.services.t3code.skillPool == laptop.services.t3code.skillPool;
+assert lib.all (name: lib.elem name android.packages && lib.isDerivation pkgs.${name}) androidOnly;
+assert !lib.any (name: lib.hasInfix "-${name}-" sandboxPmc) androidOnly;
 assert lib.hasInfix ''PM_CONFIG_SHELL="/local/bin/matrix-shell"'' hostPm;
 assert !(lib.hasInfix "|config)" hostPm);
 assert !(lib.hasInfix "/local/bin/matrix-shell" sandboxPm);

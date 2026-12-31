@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/server/t3code"))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "modules/server/openshell"))
 import project_shell as shell
+import docker_images
 import shell_clipboard as clip
 
 
@@ -46,6 +47,206 @@ class AccessTest(unittest.TestCase):
     def command(self, *args):
         shell.main(self.cfg, list(args))
 
+    def android_settings(self):
+        pool = Path(__file__).resolve().parents[1] / "matrix/skills"
+        profile = json.loads(subprocess.check_output(
+            ["nix-instantiate", "--eval", "--strict", "--json", pool / "android/shell.nix"]))
+        self.cfg.update(skillPool=str(pool), skillState=str(self.home / "packaged"),
+                        skillSettings={"android": profile}, packageBuilder="builder", address="127.0.0.1",
+                        defaultPackages=["flutter", "gradle", "kotlin", "openjdk", "git"])
+
+    def select(self, *names):
+        def pick(command, **kwargs):
+            self.assertEqual(command[0], "fzf")
+            rows = {row.split("\t")[0]: row for row in kwargs["input"].splitlines()}
+            return subprocess.CompletedProcess(command, 0, "".join(rows[name] + "\n" for name in names))
+        with patch.object(shell.sp, "run", side_effect=pick):
+            self.command("skill")
+
+    def test_android_selection_drives_image_mounts_device_access_and_both_environments(self):
+        self.android_settings()
+        opt = self.home / "Opt"
+        (opt / "Android/Sdk").mkdir(parents=True)
+        original = self.session()
+        self.assertFalse(original.adb or original.builds)
+        self.assertNotIn(str(opt), original.access.paths)
+        self.assertTrue(original.restart_required({}))  # old shells had SDK and ADB access
+        tools = ["aapt", "android-tools", "apksigner", "bundletool", "fdroidserver"]
+        with patch.object(shell.Packages, "ensure_image") as build:
+            self.select("android", "matrix")
+            build.assert_called_once_with(tools)
+        self.command("config")
+        for line in ("adb: on (skill)", "builds: on (skill)", "From skills: " + ", ".join(tools),
+                     f"[skill] a+rx  {opt} -> /sandbox/Opt", "[skill] ANDROID_HOME=/sandbox/Opt/Android/Sdk"):
+            self.assertIn(line, self.out.getvalue())
+        s = self.session("Sample/branches/main")
+        self.assertEqual(s.selection, tools)
+        self.assertNotEqual(s.image, original.image)
+        self.assertFalse(s.packages.record.exists() or s.access.record.exists())
+        self.assertFalse(self.session("Other").adb)
+        with patch.object(shell, "volume", return_value={}) as volume, patch.object(shell, "run") as run:
+            s.create()
+        mounts = [call for call in volume.call_args_list if call.args[1].startswith("/sandbox/Opt")]
+        self.assertEqual(len(mounts), 1)
+        self.assertEqual(mounts[0].args[1:], ("/sandbox/Opt", opt))
+        self.assertTrue(mounts[0].kwargs["read_only"])
+        volume.assert_called_with(s.key + "-builds", shell.BUILD_DIR, s.build_dir, read_only=True)
+        for command in run.call_args.args, s.execute:
+            self.assertIn("ANDROID_HOME=/sandbox/Opt/Android/Sdk", command)
+            self.assertIn("ANDROID_SDK_ROOT=/sandbox/Opt/Android/Sdk", command)
+            self.assertIn("ADB_SERVER_SOCKET=tcp:host.openshell.internal:5037", command)
+            self.assertIn("PROJECT_BUILDS=1", command)
+        labels = {"matrix-project": s.key, "matrix-settings": s.settings_id(), "matrix-revision": s.revision()}
+        (s.state / (s.key + ".port")).write_text(s.port)
+        with patch.object(self.gateway, "inventory", return_value={s.name: dict(phase="Ready", labels=labels)}), \
+                patch.object(s.packages, "ensure_image", return_value=s.image), \
+                patch.object(s, "wait_ready"), patch.object(s, "instructions"), patch.object(s, "t3"), \
+                patch.object(s, "prepare_codex"), patch.object(s, "prepare_adb") as adb, \
+                patch.object(s, "ensure_builds") as builds:
+            s.ensure("open")
+            adb.assert_called_once()
+            builds.assert_called_once()
+        self.command("skill", "reset")
+        plain = self.session()
+        self.assertTrue(plain.restart_required(labels))
+        self.assertEqual(plain.revision(), original.revision())
+        self.assertNotIn("ANDROID_HOME", plain.environment())
+        self.assertFalse(plain.adb or plain.builds)
+        self.assertNotIn(str(opt), plain.access.paths)
+
+    def test_skill_defaults_yield_to_owner_overrides_and_reset_restores_inheritance(self):
+        self.android_settings()
+        (self.home / "Opt").mkdir()
+        self.command("config", "adb", "off")
+        self.command("env", "set", "ANDROID_HOME=/sandbox/custom")
+        with patch.object(shell.Packages, "ensure_image"):
+            self.command("package", "remove", "flutter")
+            self.select("android")
+            self.command("package", "remove", "aapt")
+            self.command("package", "add", "apksigner", "nixfmt")
+            self.command("config", "builds", "off")
+            self.command("env", "remove", "ANDROID_SDK_ROOT")
+            self.command("path", "remove", "~/Opt")
+            s = self.session()
+            self.assertFalse(s.builds or s.adb)
+            self.assertNotIn("ADB_SERVER_SOCKET", s.environment())
+            self.assertEqual(s.environment()["ANDROID_HOME"], "/sandbox/custom")
+            self.assertNotIn("ANDROID_SDK_ROOT", s.environment())
+            self.assertNotIn(str(self.home / "Opt"), s.access.paths)
+            self.assertIn("-flutter", s.selection)
+            self.assertNotIn("aapt", s.selection)
+            self.assertEqual(s.selection.count("apksigner"), 1)
+            self.command("config", "builds", "reset")
+            self.command("config", "adb", "reset")
+            self.command("config", "network", "off")
+            self.assertTrue(self.session().builds)
+            self.assertFalse(self.session().adb)
+            self.assertNotIn("ADB_SERVER_SOCKET", self.session().environment())
+            self.command("config", "network", "on")
+            self.command("path", "reset", "~/Opt")
+            self.command("package", "reset", "aapt")
+            self.command("env", "reset", "ANDROID_SDK_ROOT")
+            restored = self.session()
+            self.assertTrue(restored.adb)
+            self.assertIn("aapt", restored.selection)
+            self.assertIn("ANDROID_SDK_ROOT", restored.environment())
+            self.assertIn(str(self.home / "Opt"), restored.access.paths)
+            self.command("skill", "reset")
+        self.assertEqual(self.session().selection, ["-flutter", "apksigner", "nixfmt"])
+        self.assertEqual(self.session().environment()["ANDROID_HOME"], "/sandbox/custom")
+
+    def test_skill_settings_are_host_only_combined_and_checked_before_save(self):
+        common = self.root / "Common/skills"
+        for name in ("one", "two", "plain"):
+            (common / name).mkdir(parents=True)
+            (common / name / "SKILL.md").write_text(name)
+            (common / name / "shell.json").write_text('{"adb":true,"packages":["untrusted"]}')
+        share = dict(source=str(self.sdk), target="/sandbox/tools", mode="rx")
+        profile = dict(packages=["git", "nixfmt"], paths=[share],
+                       environment={"TOOL_HOME": str(self.sdk), "PATH": "/sandbox/tools:$PATH"})
+        self.cfg.update(skillSettings={"one": profile, "two": dict(profile, packages=["nixfmt", "nixd"])},
+                        defaultPackages=["git"], packageBuilder="builder")
+        self.select("plain")
+        self.assertFalse(self.session().adb)
+        with patch.object(shell.Packages, "ensure_image") as build:
+            build.side_effect = ValueError("build failed")
+            with self.assertRaisesRegex(ValueError, "build failed"):
+                self.select("one")
+            self.assertEqual(self.session().skills.names(), {"plain"})
+            build.side_effect = None
+            self.select("one", "two")
+            build.assert_called_with(["nixd", "nixfmt"])
+            s = self.session()
+            self.assertEqual(s.environment()["TOOL_HOME"], "/sandbox/tools")
+            self.assertEqual(s.environment()["PATH"], "/sandbox/tools:/bin:/usr/bin")
+            self.assertEqual(len(s.access.paths), 2)
+            self.select("two")
+            self.assertIn("nixfmt", self.session().selection)
+            self.select("one")
+        labels = {"matrix-settings": self.session().settings_id()}
+        profile["environment"]["EXTRA"] = "changed"
+        self.assertTrue(self.session().restart_required(labels))
+        for invalid in (dict(environment={"HOME": "/x"}), dict(environment={"GH_TOKEN": "x"}),
+                        dict(environment={"TOOL_HOME": "/other"}), dict(paths=[dict(share, mode="rwx")]),
+                        dict(paths=[dict(share, source="/run/socket")]),
+                        dict(paths=[dict(share, source="~/Projects", target="/sandbox/tools/sub")]),
+                        dict(paths=[dict(share, target="/sandbox/skills")])):
+            self.cfg["skillSettings"]["two"] = invalid
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                self.select("one", "two")
+            self.assertEqual(self.session().skills.names(), {"one"})
+        (common / "one/SKILL.md").unlink()
+        self.assertEqual(self.session().selection, [])
+        self.assertNotIn("TOOL_HOME", self.session().environment())
+
+    def test_opt_cannot_expose_a_revoked_sdk_or_follow_a_host_link(self):
+        self.android_settings()
+        opt = self.home / "Opt"
+        opt.symlink_to(self.sdk)
+        with self.assertRaisesRegex(ValueError, "symbolic links"):
+            self.select("android")
+        opt.unlink()
+        sdk = opt / "Android/Sdk"
+        sdk.mkdir(parents=True)
+        self.session().access.record.write_text(json.dumps({"paths": {str(sdk): None}}))
+        with self.assertRaisesRegex(ValueError, "removed path"):
+            self.select("android")
+        self.assertFalse(self.session().skills.names())
+        self.command("path", "reset", str(sdk))
+        with patch.object(shell.Packages, "ensure_image"):
+            self.select("android")
+        with self.assertRaisesRegex(ValueError, "parent share"):
+            self.command("path", "remove", str(sdk))
+
+    def test_missing_skill_share_requires_restart_when_it_becomes_available(self):
+        self.android_settings()
+        with patch.object(shell.Packages, "ensure_image"):
+            self.select("android")
+        s = self.session()
+        before = {"matrix-settings": s.settings_id()}
+        opt = self.home / "Opt"
+        self.command("path", "list")
+        self.assertIn(f"[unavailable] {opt} -> /sandbox/Opt", self.out.getvalue())
+        opt.mkdir()
+        self.assertNotIn(str(opt), s.access.paths)
+        self.assertTrue(self.session().restart_required(before))
+
+    def test_cleanup_keeps_the_effective_image_with_and_without_a_package_record(self):
+        self.android_settings()
+        config = self.home / "project.json"
+        config.write_text(json.dumps(self.cfg))
+
+        def kept():
+            return docker_images.configured_images(dict(sandbox="base", projectConfig=str(config)))
+
+        with patch.object(shell.Packages, "ensure_image"):
+            self.select("android")
+            first = self.session().image
+            self.assertIn(first, kept())
+            self.command("package", "remove", "aapt")
+            self.assertNotIn(first, kept())
+            self.assertIn(self.session().image, kept())
+
     def test_skill_picker_saves_per_machine_and_project_and_changes_mounts(self):
         self.cfg["skillPool"] = str(Path(__file__).resolve().parents[1] / "matrix/skills")
         self.cfg["skillState"] = str(self.home / "packaged")
@@ -62,10 +263,10 @@ class AccessTest(unittest.TestCase):
             pick.return_value = subprocess.CompletedProcess([], 0, "matrix\nexample\n")
             self.command("skill")
             self.assertIn("--multi", pick.call_args.args[0])
-            self.assertEqual(pick.call_args.kwargs["input"].splitlines(), ["example", "matrix", "third"])
+            self.assertEqual(pick.call_args.kwargs["input"].splitlines(), ["android", "example", "matrix", "third"])
             pick.return_value = subprocess.CompletedProcess([], 130, "")
             self.command("config", "skill", "--project", "Sample")
-            self.assertIn("load:pos(1)+select+pos(2)+select+first", pick.call_args.args[0])
+            self.assertIn("load:pos(2)+select+pos(3)+select+first", pick.call_args.args[0])
             self.command("skill", "list")
             self.assertEqual(pick.call_count, 2)
         self.assertIn("Selected: example, matrix", self.out.getvalue())
@@ -393,10 +594,11 @@ class AccessTest(unittest.TestCase):
                         packageBuilder="builder")
         initial = self.session().revision()
         self.command("config")
-        for text in ("one / Sample", "network: on", "adb: on", "Required: curl, t3",
+        for text in ("one / Sample", "network: on", "adb: off (default)", "Required: curl, t3",
                      "Default: git, go, tmux", "[default] JAVA_HOME=/default",
-                     f"[default] a+rwx  {self.root}/Sample", f"[default] a+rx  {sdk}"):
+                     f"[default] a+rwx  {self.root}/Sample"):
             self.assertIn(text, self.out.getvalue())
+        self.assertNotIn(str(sdk), self.out.getvalue())
         with patch.object(shell.Packages, "ensure_image") as build:
             self.command("config", "package", "remove", "go")
             build.assert_called_once_with(["-go"])
@@ -419,7 +621,7 @@ class AccessTest(unittest.TestCase):
             self.assertFalse(any(arg.startswith(("JAVA_HOME=", "EDITOR=")) for arg in command))
         other = self.session("Other")
         self.assertIn("JAVA_HOME=/default", other.execute)
-        self.assertIn(str(sdk), other.access.paths)
+        self.assertNotIn(str(sdk), other.access.paths)
         self.assertEqual(other.revision(), initial)
         self.command("package", "add", "go")
         self.command("path", "reset", str(self.root / "Sample"), str(sdk))

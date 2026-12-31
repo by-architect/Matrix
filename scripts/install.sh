@@ -35,12 +35,11 @@
 # so after a failure you fix the cause and run the same command again.
 #   1. Preflight    NixOS? not root? online? enough disk? tools?
 #   2. Repository   this checkout, or a fresh clone (default ~/Matrix)
-#   3. Host         the name you gave, or a menu of hosts/*/default.nix
-#   4. Vault        the Bitwarden vault's items, fetched for the build; the first
+#   3. Vault        the Bitwarden vault's items, fetched for the build; the first
 #                   time it asks for the vault's address, email and master password
+#   4. Host         the name you gave, or a menu of configured machines
 #   5. Host data    the machine's vault note host-<host> (its user, address
-#                   and keys), what it may reach (matrix.machine.access in its host
-#                   file), and its host files added to git
+#                   and keys), what it may reach and the source for the build
 #   6. Hardware     /etc/nixos/hardware-configuration.nix
 #   7. Rebuild      the same system switch as matrix build
 #   8. Next steps
@@ -205,7 +204,7 @@ parse_args() {
       --check) NO_SUDO=1 ;;
       --update) MODE=update ;;
       --secrets | --secrets=*)
-        die_usage "--secrets is gone: each machine's data is its vault note host-<name>, which step 4 fetches"
+        die_usage "--secrets is gone: each machine's data is its vault note host-<name>, which step 3 fetches"
         ;;
       --repo)
         [ $# -ge 2 ] || die_usage "--repo needs a folder"
@@ -400,26 +399,12 @@ step_repo() {
   ok "on ${branch:-a detached HEAD}, at commit $(git -C "$REPO" rev-parse --short HEAD)"
 }
 
-# -------------------------------------------------------------- step 3: host
+# -------------------------------------------------------------- step 4: host
 
-# A host is a folder with a default.nix under hosts/ — the same rule the
-# flake is expected to use, so flake.nix itself is not read here. A phone
-# has one too, but its host file says matrix.machine.system = "android":
-# Seraph configures it, so it is never a machine to install.
-is_phone() {
-  [ "$(nix-instantiate --eval --strict --argstr name "$1" -E "{ name }: ((import $REPO/matrix/helpers/machines.nix { }).\${name} or { }).system or \"nixos\"" 2>/dev/null)" = '"android"' ]
-}
+# Fetch the vault first so machines no longer in the checkout are selectable.
+is_phone() { matrix_host_names "$REPO" android | grep -Fxq -- "$1"; }
 
-is_host() { [ -f "$REPO/hosts/$1/default.nix" ] && ! is_phone "$1"; }
-
-list_hosts() {
-  local file name
-  for file in "$REPO"/hosts/*/default.nix; do
-    [ -f "$file" ] || continue
-    name="$(basename -- "$(dirname -- "$file")")"
-    is_phone "$name" || printf '%s\n' "$name"
-  done
-}
+is_host() { matrix_host_names "$REPO" nixos | grep -Fxq -- "$1"; }
 
 pick_host() {
   local current="$1" i default=""
@@ -447,8 +432,8 @@ pick_host() {
 step_host() {
   local hosts=() current
   step "Host"
-  mapfile -t hosts < <(list_hosts)
-  [ "${#hosts[@]}" -gt 0 ] || die "No hosts found: nothing matches $REPO/hosts/*/default.nix"
+  mapfile -t hosts < <(matrix_host_names "$REPO" nixos)
+  [ "${#hosts[@]}" -gt 0 ] || die "No NixOS hosts found. Check the vault copy and the checkout."
   current="$(uname -n)"
 
   if [ -z "$HOST" ] && [ "$MODE" = update ] && is_host "$current"; then
@@ -457,10 +442,10 @@ step_host() {
   [ -n "$HOST" ] || pick_host "$current" "${hosts[@]}"
 
   [[ "$HOST" =~ ^[A-Za-z0-9][A-Za-z0-9_-]*$ ]] || die "'$HOST' is not a host name."
-  is_phone "$HOST" && die "'$HOST' is a phone (matrix.machine.system = \"android\" in hosts/$HOST/default.nix): Seraph configures it, not this script." \
+  is_phone "$HOST" && die "'$HOST' is an Android phone managed by Nixup." \
     "Use matrix build $HOST or nix run '.#nixup-rebuild' -- switch --flake '.#$HOST' --target-host $HOST"
   is_host "$HOST" || die "There is no host called '$HOST'." \
-    "Hosts in this repo: ${hosts[*]}" \
+    "Available hosts: ${hosts[*]}" \
     "A new machine needs its own hosts/<name>/default.nix first: copy hosts/TEMPLATE.nix"
   ok "host: $HOST"
 
@@ -472,7 +457,7 @@ step_host() {
   fi
 }
 
-# ------------------------------------------------------------- step 4: vault
+# ------------------------------------------------------------- step 3: vault
 
 # The vault's items, fetched before each build as in matrix build. The
 # modules and hosts that read the vault (matrix/helpers/vault.nix) need
@@ -547,13 +532,9 @@ step_host_data() {
   if [ "$NO_SUDO" = 1 ] && [ ! -r "$vault_copy" ]; then
     warn "check mode: there is no copy of the vault yet, so the vault note host-$HOST is checked once it is fetched"
   else
-    [ -f "$REPO/scripts/lib-host-data.sh" ] ||
-      die "$REPO has no scripts/lib-host-data.sh, which reads the machines' data from the vault." \
-        "That checkout is older than this script: pull it, then run this again."
-    source "$REPO/scripts/lib-host-data.sh"
     HOST_DATA="$(host_data_dir "$REPO")" ||
       die "Could not read the machines' data from the vault's copy; the reason is above." \
-        "Run this again: step 4 fetches the vault again."
+        "Run this again: step 3 fetches the vault again."
     CLEANUP+=("$HOST_DATA")
     host_json="$HOST_DATA/$HOST.json"
     [ -f "$host_json" ] || explain_missing_note
@@ -575,11 +556,22 @@ step_host_data() {
   # machines that may reach it are the ones whose access names it.
   access="$(nix-instantiate --eval --strict --json --argstr name "$HOST" \
     -E "{ name }: ((import $REPO/matrix/helpers/machines.nix { }).\${name} or { access = \"none\"; }).access" 2>&1)" ||
-    die "hosts/$HOST/default.nix: its matrix.machine does not read:" "$access"
+    die "Could not read matrix.machine for $HOST" "$access"
   if [ -n "$host_json" ] && jq -e '.public == true' "$host_json" >/dev/null 2>&1; then
     ok "$HOST is public: it reaches none of the others, and no machine trusts it"
   else
     ok "$HOST may reach: $(jq -r 'if type == "array" then (if length == 0 then "none" else join(", ") end) else . end' <<< "$access") (matrix.machine.access)"
+  fi
+
+  HOST_SOURCE="$REPO/hosts/$HOST/default.nix"
+  local cache="${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}"
+  if [ -r "$cache" ] && jq -e --arg h "$HOST" \
+      '(.items["host-" + $h] // .items["matrix-host-" + $h]).settings // "{}" | fromjson | .version == 2' \
+      "$cache" >/dev/null; then
+    HOST_SOURCE="$cache.$HOST.nix"
+    [ -r "$HOST_SOURCE" ] || die "Missing main/host for $HOST. Refresh the vault copy."
+    ok "$HOST uses its migrated vault configuration"
+    return
   fi
 
   # The flake build sees only what git tracks. An untracked file is simply
@@ -618,7 +610,7 @@ step_hardware() {
     fi
   fi
   if grep -qE '^[^#]*boot\.loader\.systemd-boot\.enable[[:space:]]*=[[:space:]]*true' \
-    "$REPO/hosts/$HOST/default.nix" && [ ! -d /sys/firmware/efi ]; then
+    "$HOST_SOURCE" && [ ! -d /sys/firmware/efi ]; then
     warn "$HOST boots with systemd-boot, which needs UEFI, but this machine started in"
     warn "legacy BIOS mode. Installing the boot loader will fail."
   fi
@@ -713,7 +705,7 @@ step_next() {
   say "  matrix build --log   show the last build log (also for update and clean)"
   say "  $script --update"
   say "                     pull and rebuild this checkout ($REPO)"
-  if grep -qE '^[^#]*tailscale\.enable[[:space:]]*=[[:space:]]*true' "$REPO/hosts/$HOST/default.nix"; then
+  if grep -qE '^[^#]*tailscale\.enable[[:space:]]*=[[:space:]]*true' "$HOST_SOURCE"; then
     say ""
     say "Tailscale joins the tailnet by itself, with the key the host file takes from the vault."
     say "Check it with: tailscale status. Auth keys expire (after 90 days by default): if it does"
@@ -736,8 +728,10 @@ main() {
   step_preflight
   resolve_repo
   step_repo
-  step_host
   step_vault
+  [ -f "$REPO/scripts/lib-host-data.sh" ] || die "This checkout needs scripts/lib-host-data.sh."
+  source "$REPO/scripts/lib-host-data.sh"
+  step_host
   step_host_data
   step_hardware
   step_rebuild

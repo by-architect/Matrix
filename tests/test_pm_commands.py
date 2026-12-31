@@ -24,6 +24,22 @@ git() {
     case "$1" in
         -C) (cd "$2"; shift 2; git "$@") ;;
         check-ignore) inspect "$@" ;;
+        branch) [[ $2 == --show-current ]] && echo main ;;
+        rev-parse) [[ $* == 'rev-parse --verify --quiet HEAD' ]] && cat head ;;
+        fetch)
+            [[ $* == "fetch origin $BRANCH" ]] || return 2
+            echo "Fetched $3"
+            ;;
+        merge)
+            [[ $* == 'merge FETCH_HEAD' ]] || return 2
+            echo "$MERGE_OUTPUT"
+            [[ $MERGE_OUTPUT != CONFLICT ]] || return 1
+            echo after > head
+            ;;
+        rev-list)
+            [[ $* == 'rev-list --count before..FETCH_HEAD --' ]] || return 2
+            cat incoming
+            ;;
         symbolic-ref) return 0 ;;
         submodule|diff) return 1 ;;
         add)
@@ -61,6 +77,45 @@ class CommandTest(unittest.TestCase):
                    GIT_INDEX_FILE=str(self.result / "unused-index"), PM_COMMIT_HELPER=str(self.helper))
         return subprocess.check_output(["bash", "-c", self.script, "pm", "c", *args],
                                        cwd=self.work, text=True, env=env)
+
+    def run_merge(self, count, output, *args, branch="main"):
+        pm = self.result / "pm"
+        pm.write_text("#!/usr/bin/env bash\n" + self.script)
+        pm.chmod(0o700)
+        (self.work / "head").write_text("before")
+        (self.work / "incoming").write_text(str(count))
+        return subprocess.run([pm, "pm", *args], cwd=self.work, text=True, capture_output=True,
+                              env=dict(os.environ, MERGE_OUTPUT=output, BRANCH=branch))
+
+    def test_merge_counts_incoming_history_and_keeps_verbose_output(self):
+        for count, output, unit in [(0, "Already up to date.", "commits"), (1, "Fast-forward", "commit"),
+                                    (4, "Merge made by the ort strategy.", "commits")]:
+            with self.subTest(count=count):
+                result = self.run_merge(count, output)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, f".: merge main success ({count} {unit} merged)\n")
+        result = self.run_merge(2, "Fast-forward", "--verbose", "topic", branch="topic")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Fetched topic\nFast-forward\n", result.stdout)
+        self.assertTrue(result.stdout.endswith(".: merge topic success (2 commits merged)\n"))
+
+    def test_merge_conflict_reports_failure_without_a_count(self):
+        result = self.run_merge(3, "CONFLICT")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("merge main failed", result.stdout)
+        self.assertIn("CONFLICT", result.stdout)
+        self.assertNotIn("merged", result.stdout)
+
+    def test_merge_counts_nested_repositories_separately(self):
+        child = self.work / "child"
+        (child / ".git").mkdir(parents=True)
+        (child / "incoming").write_text("1")
+        for args in ([], ["--verbose"]):
+            (child / "head").write_text("before")
+            result = self.run_merge(3, "Fast-forward", *args)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout.count("(1 commit merged)"), 1)
+            self.assertEqual(result.stdout.count("(3 commits merged)"), 1)
 
     def test_manual_message_leaves_ignored_and_visible_drafts_out(self):
         drafts = ["Commit.md", "commit.md", "commit-changes.md"]

@@ -644,8 +644,9 @@ To configure another server, set `services.openshell.sshClipboardClients.laptop 
 Desktop Codex, OpenShell and T3 use `pkgs-unstable.codex` and the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml). The package follows the repository's Nixpkgs update without a local patch.
 
 - **Alt+Enter** focuses the next question or edits the last queued message when no questions remain. **Enter** submits your answer.
-- **Shift+H** or **Shift+L** opens the agent Command Center full screen. Press **Esc** to return to your draft. This layout disables side-by-side workspace panes.
-- **Shift+J** lowers reasoning effort and **Shift+K** raises it. All four shortcuts work in Insert and Normal mode. To type a capital `H`, `J`, `K` or `L`, paste it or use **Ctrl+G** to edit the prompt in Neovim.
+- In Matrix tmux, press **Esc** for Normal mode, then **Shift+H** to open the agent Command Center full screen. **Shift+L** returns from the task list to your draft. In Insert mode, **Shift+H** and **Shift+L** type `H` and `L`.
+- **F6** opens Command Center and **Esc** goes back, including outside tmux. The full-screen layout disables side-by-side workspace panes.
+- **Shift+J** lowers reasoning effort and **Shift+K** raises it in both Insert and Normal mode. To enter a capital `J` or `K`, paste it or use **Ctrl+G** to edit the prompt in Neovim.
 - Press **Esc** for Normal mode. Use `u` to undo, **Ctrl+R** to redo, `yy` to copy a line inside Codex and `p` to paste it. In Insert mode, **Ctrl+R** searches prompt history.
 - For Visual mode, press **Ctrl+G** to open the draft in Neovim. Use `v` for characters or **Shift+V** for lines, then `"+y` to copy to the desktop clipboard. For example, `Vj"+y` copies two lines. Type `:wq` and press **Enter** to return to Codex.
 
@@ -775,6 +776,10 @@ Only the configured Postmoogle mailboxes are available through the mail connecti
 <details>
 <summary><h3>project-manager</h3></summary>
 
+#### Merge a branch with pm
+
+Run `pm pm main` to fetch and merge `main` from `origin`. Omit the branch to use the current branch's name. A successful merge prints a summary such as `.: merge main success (3 commits merged)`. The count includes only commits the fetched branch added to your history. It excludes the new merge commit and shows zero when you are already up to date. Use `--verbose` to see Git's output too.
+
 #### Prepare and commit changes with pm
 
 Codex and Claude share [the issue and commit rules](matrix/home/project-manager/agent-workflow.md). If you give no issue, they skip the tracker and write an unnumbered title. They never create an issue. For each issue you name, they reopen it if closed, mark it `working on` and switch it to `test waiting` when the work is ready to test. They leave the issue open and preserve its other labels.
@@ -849,6 +854,12 @@ The sidebar shows threads. To find a project with no threads, open **Filter thre
 
 Run `pm shell skill` in the project's **host** terminal. Use **Tab** to mark one or more skills in `fzf` and **Enter** to save. With nothing marked, Enter chooses the highlighted row. **Esc** keeps the previous selection. Run the command again to edit your choices.
 
+**For Android apps**, select [android](matrix/skills/android/SKILL.md). The picker shows the tools, variables, host shares and switches associated with each skill. Use `pm shell config` to check the result. After finishing work in a running project, run `pm shell stop` and reopen it with `pm shell`. This applies to every branch and T3 on the selected machine.
+
+The [Android settings](matrix/skills/android/shell.nix) add `aapt`, `android-tools`, `apksigner`, `bundletool` and `fdroidserver`. They set `ANDROID_HOME` and `ANDROID_SDK_ROOT` to `/sandbox/Opt/Android/Sdk` and enable `builds` and `adb`. **The whole host folder `~/Opt` is readable at `/sandbox/Opt`, and its programs can run there.** The mount is read-only. Both the terminal and T3 can access every device authorized on the host ADB server when networking is on. The skill tells the agent to test on one device you offer and to ask when you haven't chosen one, even if just one is connected.
+
+Explicit project settings take priority. For example, `pm shell config adb off` keeps device access off with Android selected. Run `pm shell config adb reset` to follow the skill again. Removing a skill drops its defaults. Choices you saved separately and defaults from other selected skills stay in effect. If a previous SDK removal blocks the broader share, review it before using `pm shell path reset ~/Opt/Android/Sdk`.
+
 For Matrix development, [`matrix shell config`](#edit-matrix-and-check-a-host) already includes the [Matrix skill](matrix/skills/matrix/SKILL.md). To use it in a project shell too, run `pm shell skill` there and choose `matrix`. If the project is running, finish work and run `pm shell stop` in its host folder. Reopen with `pm shell`. All branches use the same selection. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
 
 Both hosts offer the public skills in `services.t3code.skillPool`. To add your own without a rebuild, create `Common/skills/review/SKILL.md` under the host's projects folder. Give the folder and skill the same lowercase name.
@@ -863,6 +874,18 @@ Check that each new flag appears in the help and has a working example.
 ```
 
 Keep only public material in a skill. The launcher copies `SKILL.md` and files under `agents/`, `assets/`, `references/` and `scripts/`. It skips hidden files and symbolic links. A packaged skill takes priority over a Common skill of the same name. A skill you installed directly in an agent's home stays in place.
+
+To associate defaults with a skill in either pool, configure its name on the host and apply the host configuration. For example, the following settings give `review` a formatter and read-only tools.
+
+```nix
+services.t3code.skillSettings.review = {
+  packages = [ "nixfmt" ];
+  environment.REVIEW_TOOLS = "/sandbox/review";
+  paths = [ { source = "~/review"; target = "/sandbox/review"; mode = "rx"; } ];
+};
+```
+
+Only the host declares these settings. Editing a skill cannot grant more access. Package names follow `pm shell package add`. The launcher combines packages across selected skills, skips missing shares and rejects conflicting values for the same variable or share. Use `builds = true;` or `adb = true;` only for skills that need those permissions. Keep secrets out of environment defaults.
 
 #### Project settings
 
@@ -881,20 +904,22 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell config network off` | Keep Claude and Codex model access while blocking other outbound access, including GitHub, GitLab and Android devices |
 | `pm shell config network on` | Restore the host's internet proxy and tool sign-ins |
 | `pm shell config adb off` | Disable the direct Android device connection independently of the web proxy |
-| `pm shell config adb on` | Enable the direct connection when networking is on |
+| `pm shell config adb on` | Enable the direct connection when networking is on. The Android skill supplies the client |
+| `pm shell config adb reset` | Follow the skill selection. ADB is off without a skill that enables it |
 | `pm shell config builds on` | Enable device and system builds through `pmc` and share the host's build memory budget |
-| `pm shell config builds off` | Keep local builds and checks available and turn off device and system builds through `pmc` (default) |
-| `pm shell package list` | Show required, default, added and removed packages |
+| `pm shell config builds off` | Keep local builds and checks available and turn off device and system builds through `pmc` |
+| `pm shell config builds reset` | Follow the skill selection. Device and system builds are off without a skill that enables them |
+| `pm shell package list` | Show required, default, skill, added and removed packages |
 | `pm shell package add nixfmt nixd` | Add the Nix formatter and language server |
 | `pm shell package remove firefox nixd` | Remove a default package and an extra package |
 | `pm shell package reset firefox` | Restore the default package |
-| `pm shell skill` | Choose which shared skills this project can read and edit |
+| `pm shell skill` | Choose shared skills and their packages, environment and access |
 | `pm shell skill list` | Show saved and available skills on this machine |
 | `pm shell skill reset` | Detach all skills after a stop and reopen, keeping their shared edits |
 | `pm shell path list` | Show default and custom shares, their shell locations and permissions |
 | `pm shell path a-w ~/Projects/Kaizen` | Make Kaizen read-only in its own shell |
 | `pm shell path reset ~/Projects/Kaizen` | Restore the default read and write access |
-| `pm shell path remove ~/Opt/Android/Sdk` | Remove the default Android SDK mount |
+| `pm shell path remove ~/Opt` | Disable the Android skill's host share |
 | `pm shell path add a+rx ~/.mozbuild` | Read the Mozilla tools and run existing executables |
 | `pm shell path a+w ~/.mozbuild` | Also allow changes to those host files |
 | `pm shell path a-w ~/.mozbuild` | Drop write access while keeping read and execute access |
@@ -915,7 +940,7 @@ OpenShell allows 19 characters, so the launcher shortens long project names and 
 
 **By default each agent can read and change the entire selected project**, including sibling branches, assets, builds, scripts and secrets. Changes are live. Removing the project share leaves a private project directory inside the sandbox. The private data volume still holds the project's Claude, Codex and T3 history. The launcher copies the machine's global Claude instructions, Codex's own `AGENTS.md` when present and the three project script reference files from Common.
 
-Project shells and their T3 terminals include `pm`, `pmc`, Git, Git LFS, GitHub and GitLab tools, adb, Java, Gradle, Kotlin, Flutter, F-Droid, Node.js, Python with project script libraries, C/C++, Go, Rust and media tools. The selected machine's Android SDK at `~/Opt/Android/Sdk` is mounted read-only when present. Gradle keeps its cache with the sandbox's data.
+Project shells and their T3 terminals include `pm`, `pmc`, Git, Git LFS, GitHub and GitLab tools, Java, Gradle, Kotlin, Flutter, Node.js, Python with project script libraries, C/C++, Go, Rust and media tools. Gradle keeps its cache with the sandbox's data. Choose the [Android skill](#project-skills) for the SDK, device access and Android-specific commands.
 
 Extras come from the pinned Nix package collection. The host builds the selected tools into an image through `pmc limited` before saving a custom selection. Removing a package removes its commands from the image's program list. Other packages may still need it as a dependency. Use the network and path settings to control access. The host's Nix daemon and private store remain outside the sandbox.
 
@@ -966,7 +991,7 @@ gh api graphql -f query='mutation Check { __typename }'
 glab api -X POST markdown -f text=check
 ```
 
-Run `adb devices` inside the shell to see the phones attached to the **selected machine**. Choosing mjolnir from the laptop uses mjolnir's phones. The launcher starts that machine's local ADB server and lets the packaged and Android SDK copies of `adb` reach it through OpenShell. **Project agents can install apps, debug and control every device authorized on that server.** Approve a new phone's USB debugging prompt on the phone. No ADB key or USB device is mounted in the sandbox.
+With the Android skill and networking enabled, run `adb devices -l` inside the shell to see the devices attached to the **selected machine**. Choosing mjolnir from the laptop uses mjolnir's phones. The launcher starts that machine's local ADB server and lets the packaged and Android SDK copies of `adb` reach it through OpenShell. **Project agents can install apps, debug and control every device authorized on that server.** Approve a new phone's USB debugging prompt on the phone. No ADB key or USB device is mounted in the sandbox.
 
 `pm shell codex` runs the packaged Codex directly. The shared background server runs a copy from writable storage that OpenShell can block. If an older session keeps reconnecting, exit Codex and run `codex --no-daemon` inside the project shell.
 
@@ -984,7 +1009,7 @@ Project test scripts work both directly and through `pmc scripts`. Checks that i
 
 Nix writes results to a private store in the project's data volume. OpenShell filters system calls and blocks Nix from installing a second filter, so the project image disables Nix's extra filter. The host keeps its own settings. Standard binary caches use `/nix/store`, so the private store may need to compile dependencies from source. Use `pmc limited nix flake check --no-build` to check the configuration without building the test packages.
 
-**Device and system builds** start off for each project on each machine. This includes Android app builds and installs, building a NixOS system and switching a phone or computer through Matrix. To enable them for every branch of a project, finish any running work and use these commands in the project's **host terminal**.
+**Device and system builds** start off for each project on each machine. Selecting `android` enables them by default, including Android app builds and installs and NixOS system builds. To enable builds independently of the skill selection for every branch of a project, finish any running work and use these commands in the project's **host terminal**.
 
 ```sh
 pm shell config builds on
@@ -992,7 +1017,7 @@ pm shell stop
 pm shell
 ```
 
-The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. Use `pmc build debug` to build or `pmc run debug` to build, install and start the app. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
+The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. For Android, use `pmc build debug` to build or `pmc run debug SERIAL` to build, install and start the app on the chosen device. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
 
 **Manage Android repositories from any folder**
 
@@ -1968,23 +1993,38 @@ This module backs up a manually installed debug copy of DicioAndroid. Logos now 
 
 Run `matrix vault pull` before using a server script or a manual build. The rebuild commands do this automatically. On a machine without the Matrix command, use `nx-vault pull`. Use `matrix vault status` to check the local copy without displaying passwords.
 
+#### Migrate existing hosts
+
+After installing the updated Matrix command, the first `matrix build` or `matrix update` with access to the primary Vaultwarden migrates the target host before evaluation. Security updates, backups and offline builds skip migration. Run `matrix config --migrate` to move all checkout hosts immediately, or `matrix config workstation --migrate` to move just one. Use a trusted, current checkout in `~/Matrix` or set `MATRIX_CONFIG_REPO`. Each host needs an existing `host-<host>` note in the Matrix folder.
+
+Migration works one host at a time. It reads the original host files, keeps saved overrides and comments, and verifies each write. If interrupted, rerun the command. It skips completed hosts. An existing password or hash is copied to `key-workstation-password` or `key-workstation-hashed-password` and verified before the host starts using it. A conflicting key stops migration. Explicit key choices stay in place. The old login fields remain for rollback. Change the dedicated key for future password updates.
+
+The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to turn the pulled settings into a Nix module. Migrated hosts are discovered from the vault even without a host directory. Unmigrated machines continue to use their checkout files. Keep the original files until you have verified the migrated builds. Editing an old host file after migration has no effect.
+
 #### Edit a host or one module
 
-Run `matrix config <host>` to open the host’s JSONC in Vim. The host needs a checkout entry in `hosts/<host>/default.nix` and an existing `host-<host>` note in the Matrix folder on Vaultwarden. The first edit starts from its user, network details and machine settings. Saving writes one hidden `settings` field on that note. Existing credentials and shared `config-*` notes stay in place.
+Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to search both main sections and every compatible module with fzf. Press Enter to edit or Esc to cancel. Saving writes one hidden `settings` field on the host note. The next build applies the changes.
 
 ```sh
 matrix config workstation
+matrix config workstation --pick
 matrix config workstation main/matrix
 matrix config workstation main/host
 matrix config workstation modules/home-manager/apps/glab
 matrix config workstation earlyoom
 ```
 
-Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. Both JSONC views start with the host file’s `matrix.machine` values and keep existing vault overrides. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
+Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
+
+After migration the editor shows `"password-vault": "key-workstation-password"` under `user` for a stored login password. A hash uses `hashedPassword-vault`. An unused field stays `null`. Before migration the same fields may refer to `host-workstation`.
+
+To supply a separate password, run `matrix vault key add workstation-password` and enter it at the hidden prompt. Set `user.password-vault` to `"key-workstation-password"` in `matrix config workstation main/matrix`. For a host that uses `hashedPassword`, store the hash and set `user.hashedPassword-vault` instead. Explicit key references take precedence. Prefer names when using a backup vault, since its item IDs can differ.
+
+`host.adbKey` holds the public key from `~/.android/adbkey.pub` that Android devices trust. Keep the private `adbkey` file on the computer.
 
 Paths can start with `${home}`, `${homeOf:server}` (replace `server` with another host’s name), or `${cardRoot}` for the phone’s SD card. Matrix resolves these at build time. A saved list or Syncthing folder map replaces the whole corresponding value. Use `[]` or `{}` to clear it. Rebuild peers that read changed shared settings.
 
-Use `main/host` to add root options in a separate Nix module. For example, to override the time zone in the checkout, save this in Vim.
+After migration, `main/host` contains the root Nix module, including hardware setup, any previous extra module and computed settings. The bridge supplies `matrixRoot` for paths in the current checkout. Keep the module and edit its options in place. For example, the following module illustrates how to set a time zone.
 
 ```nix
 { lib, ... }:
@@ -1993,7 +2033,7 @@ Use `main/host` to add root options in a separate Nix module. For example, to ov
 }
 ```
 
-Matrix checks syntax on save and imports the module at build time. Normal Nix module merging applies. Clear the buffer and save to remove the extra module. Its source stays in the same vault document, hidden from the JSONC editors. A pull writes a private `.nix` file beside the local vault cache. Anyone who can change that host note can supply code to the build. Treat it as trusted source, keep secrets out of it, and use `main/matrix` for settings other machines need before module evaluation.
+Matrix checks syntax on save and imports the module at build time. Normal Nix module merging applies. Before migration this is an optional extra module that can be removed by clearing the buffer. Its source stays in the same vault document, hidden from the JSONC editors. A pull writes a private `.nix` file beside the local vault cache. Anyone who can change that host note can supply code to the build. Treat it as trusted source, keep secrets out of it, and use `main/matrix` for settings other machines need before module evaluation.
 
 The module command opens only that module. When you first open it, Matrix reads its editable options from the Nix declarations in `~/Matrix`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
 
@@ -2016,7 +2056,7 @@ For example, run `matrix vault key add demo` to store a token privately. In `mat
 
 - Use `:wq` to save for the next build or `:q!` to discard unsaved changes. The editor accepts line and block comments and trailing commas. You can also pipe in a complete JSONC object for the selected host or module.
 - Set `enabled` to `false` to drop the host’s import and its settings while keeping the saved options. Other modules can still require that import. Home Manager modules apply to the main user.
-- A `null` placeholder leaves the host file or Nix default in control. Fill in required options that have neither. Package values and defaults that need a running configuration stay in Nix.
+- Migration moves simple module assignments and direct key references into JSONC. A `null` placeholder keeps a computed value from `main/host` or the module’s Nix default. Fill in required options that have neither. Packages, scripts and other Nix expressions stay in Nix.
 - Use key references for credentials, including nested fields such as `pass-vault` in an rclone section’s `settings`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
 - Before evaluating the selected host, `matrix build` and `matrix update` compare each saved module with the checkout. They add new options with their defaults and comment out removed options for recovery. They preserve existing values, comments and disabled modules. Only changes trigger a write to the primary Vaultwarden. With a backup or offline cache, Matrix adjusts the local copy and defers the vault update until a build can reach the primary.
 
@@ -2097,7 +2137,7 @@ A key or token goes in the field `key`, never in the password. Give it an `expir
 
 Conflicting names stop the batch before the first change. An approval applies only to the listed items and their current versions. The old copy of a moved secret is removed last, after the new one has been read back. An old machine login goes to the trash. If interrupted, preview again to see what remains. The normal sync handles the Bitwarden backup.
 
-Each machine needs a file at `hosts/<name>/default.nix` and a vault note named `host-<name>`. The note supplies `user`, `fullName`, `ip` and `sshPort`. Use a checkbox for `public` and enable it for a machine exposed to the internet. Other fields are listed in [host-data.nix](matrix/helpers/host-data.nix). A missing note leaves that machine out of the list.
+Each machine needs a vault note named `host-<name>`. Until migration, it also needs `hosts/<name>/default.nix`. The note supplies `user`, `fullName`, `ip` and `sshPort`. Use a checkbox for `public` and enable it for a machine exposed to the internet. Other fields are listed in [host-data.nix](matrix/helpers/host-data.nix). A missing note leaves that machine out of the list.
 
 Keep local credentials and recovery copies in `~/Projects/MatrixProject/secrets/`, outside branch folders. Use the project’s `test-vault-settings.sh` script to check the selected branch with sample data. The optional import scripts `setup-vault-hosts.sh` and `setup-vault-lists.sh` read archived files only from `secrets/legacy/hosts/` and `secrets/legacy/apps/` under the project. Running an import can replace current vault settings.
 

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import select
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -584,9 +585,9 @@ class VaultNames(unittest.TestCase):
     def saved(self, name):
         return json.loads(self.cache.read_text())["items"][name]
 
-    def config(self, *args, stdin="", fail=False):
+    def config(self, *args, stdin="", fail=False, repo=ROOT):
         out, err = io.StringIO(), io.StringIO()
-        with patch.dict(os.environ, MATRIX_CONFIG_REPO=str(ROOT), XDG_RUNTIME_DIR=str(self.cache.parent),
+        with patch.dict(os.environ, MATRIX_CONFIG_REPO=str(repo), XDG_RUNTIME_DIR=str(self.cache.parent),
                         MATRIX_VAULT_ACCESS=v.ACCESS_FILE, MATRIX_VAULT_FILE=v.COPY_FILE), \
                 patch.object(sys, "argv", ["matrix config", *args]), patch.object(sys, "stdin", io.StringIO(stdin)), \
                 contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
@@ -594,6 +595,189 @@ class VaultNames(unittest.TestCase):
         self.message = out.getvalue() + err.getvalue()
         self.assertEqual(code, int(fail), self.message)
         self.assertNotIn("hidden sample", self.message)
+
+    def test_config_pick_selects_only_compatible_paths_and_can_cancel(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="example", password="hidden sample"))
+        run = subprocess.run
+        choices = iter([None, "main/matrix", "main/host", "modules/home-manager/apps/glab", "../bad"])
+
+        def picker(argv, **kwargs):
+            if argv[0] != "fzf":
+                return run(argv, **kwargs)
+            menu = kwargs["input"].splitlines()
+            self.assertEqual(menu[:2], ["main/host", "main/matrix"])
+            self.assertIn("modules/home-manager/apps/glab", menu)
+            self.assertIn("modules/server/ntfy", menu)
+            self.assertNotIn("modules/android/apps/amaze", menu)
+            self.assertNotIn("hidden sample", kwargs["input"])
+            path = next(choices)
+            return subprocess.CompletedProcess(argv, 0 if path else 130, path or "")
+
+        with patch("subprocess.run", side_effect=picker), patch.object(v, "edit_config", return_value=None) as edit:
+            self.config("nebuchadnezzar", "--pick")
+            edit.assert_not_called()
+            self.config("nebuchadnezzar", "--pick")
+            self.assertEqual(set(json.loads(edit.call_args.args[0])), {"host", "user", "machine"})
+            self.config("nebuchadnezzar", "--pick")
+            self.assertEqual(edit.call_args.args[1], "nix")
+            self.config("nebuchadnezzar", "--pick")
+            self.assertIn("glab", json.loads(edit.call_args.args[0])["options"]["programs"])
+            self.config("nebuchadnezzar", "--pick", fail=True)
+            self.assertEqual(edit.call_count, 3)
+        self.assertFalse(self.writes)
+
+    def test_migrate_all_hosts_then_evaluate_without_a_hosts_directory(self):
+        hosts = sorted(p.parent.name for p in (ROOT / "hosts").glob("*/default.nix"))
+        for host in hosts:
+            fields = {"user": "example", "ip": "192.0.2.7"}
+            if host == "nebuchadnezzar":
+                fields["password"] = "hidden sample"
+            elif host == "osiris":
+                fields["hashedPassword"] = "example-hash"
+            self.add("host-" + host, fields=self.fields(**fields))
+        self.add_login("matrix-login-mjolnir", "example", "hidden sample")
+        for name in ("key-tailscale", "key-tailscale-samsung", "key-gitlab"):
+            self.add(name, fields=self.fields(key="hidden sample"))
+        self.add("config-services", fields=self.fields(settings='{"card":"ABCD-1234"}'))
+        self.cli("pull")
+        before = json.loads(evaluate("builtins.toJSON (import ./matrix/helpers/machines.nix {})", self.cache))
+        self.config("--migrate")
+        writes = list(self.writes)
+        self.assertEqual(len(writes), len(hosts) + 3)
+        self.config("--migrate")
+        self.assertEqual(self.writes, writes)
+        self.cli("pull")
+        for name in hosts:
+            text = self.saved("host-" + name)["settings"]
+            self.assertNotIn("hidden sample", text)
+            self.assertNotIn("example-hash", text)
+            doc = json.loads(text)
+            self.assertEqual(doc["version"], 2)
+            self.assertNotIn("../../", doc["hostNix"])
+            self.assertNotIn("  matrix.machine = {", doc["hostNix"])
+            self.assertIn("matrix/system/tailscale.nix", doc["modules"])
+            if name in ("nebuchadnezzar", "mjolnir"):
+                self.assertEqual(doc["user"]["password-vault"], f"key-{name}-password")
+            if name == "osiris":
+                self.assertEqual(doc["user"]["hashedPassword-vault"], "key-osiris-hashed-password")
+        self.assertEqual(self.saved("key-nebuchadnezzar-password")["key"], "hidden sample")
+        self.assertEqual(self.saved("key-osiris-hashed-password")["key"], "example-hash")
+        root = self.cache.parent / "checkout"
+        shutil.copytree(ROOT / "matrix/helpers", root / "matrix/helpers")
+        for path in ("modules", "profiles", "matrix/home", "matrix/system"):
+            (root / path).symlink_to(ROOT / path)
+        self.assertFalse((root / "hosts").exists())
+        expr = """let
+          root = /. + builtins.dirOf (builtins.getEnv "MATRIX_VAULT_FILE") + "/checkout";
+          lib = import <nixpkgs/lib>;
+          machines = import (root + "/matrix/helpers/machines.nix") {};
+          get = hostName:
+            let
+              module = import (root + "/matrix/helpers/configured-host.nix") {
+                inherit lib hostName root; system = machines.${hostName}.system;
+              };
+              args = { inherit lib hostName; modulesPath = "/profiles"; inputs.disko.nixosModules.disko = {}; };
+              body = module (builtins.mapAttrs (n: _: args.${n} or {}) (lib.functionArgs module));
+              user = body.home-manager.users.example or {};
+              home = if lib.isFunction user then user { config = {}; } else user;
+            in assert body.networking.hostName == hostName;
+               assert body.matrix.machine == machines.${hostName};
+               assert body.programs.tailscale.authKey == "hidden sample";
+               { inherit body home; };
+          laptop = get "nebuchadnezzar";
+        in assert lib.all (name: builtins.length (get name).body.imports > 0) (builtins.attrNames machines);
+           assert laptop.body.users.users.example.password == "hidden sample";
+           assert (get "osiris").body.users.users.example.hashedPassword == "example-hash";
+           assert laptop.body.services.matrix.cleanAbovePercent == 94;
+           assert laptop.home.programs.glab.token == "hidden sample";
+           assert builtins.length (get "logos").home.imports == 2;
+           builtins.toJSON machines"""
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), before)
+        with patch.object(v, "edit_config", side_effect=lambda text: text):
+            self.config("nebuchadnezzar", "main/matrix", repo=root)
+            self.config("nebuchadnezzar", "glab", repo=root)
+        with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="nebuchadnezzar", MATRIX_CONFIG_REPO=str(root),
+                        XDG_RUNTIME_DIR=str(self.cache.parent)):
+            self.cli("pull")
+            self.cli("pull")
+        self.assertEqual(self.writes, writes)
+        self.cli("key", "edit", "nebuchadnezzar-password", stdin="rotated-example")
+        self.assertEqual(json.loads(evaluate(expr.replace("password == \"hidden sample\"",
+                                                          "password == \"rotated-example\""), self.cache)), before)
+        self.config("nebuchadnezzar", "glab", repo=root, stdin='{"enabled": false, "options": {}}')
+        expr = expr.replace('password == "hidden sample"', 'password == "rotated-example"')
+        expr = expr.replace('laptop.home.programs.glab.token == "hidden sample"',
+                            '!(laptop.home.programs ? glab) && '
+                            '!(builtins.elem (root + "/modules/home-manager/apps/glab") laptop.home.imports)')
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), before)
+        env = dict(os.environ, MATRIX_VAULT_FILE=str(self.cache), MATRIX_VAULT_ACCESS=v.ACCESS_FILE)
+        names = subprocess.check_output(
+            ["bash", "-ec", 'source scripts/lib-host-data.sh; matrix_host_names "$1" android', "test", str(root)],
+            cwd=ROOT, env=env, text=True)
+        self.assertEqual(names.splitlines(), sorted(name for name in before if before[name]["system"] == "android"))
+
+    def test_only_regular_primary_builds_migrate_the_target_once(self):
+        phone = self.add("host-samsung", fields=self.fields(user="example"))
+        self.add("host-logos", fields=self.fields(user="example"))
+        with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="samsung", MATRIX_CONFIG_REPO=str(ROOT),
+                        MATRIX_CONFIG_ACTION="security-update", XDG_RUNTIME_DIR=str(self.cache.parent)):
+            self.cli("pull")
+            self.assertFalse(self.writes)
+            os.environ["MATRIX_CONFIG_ACTION"] = "build"
+            v.write_private(v.SERVERS_FILE, ["https://primary.example.invalid", SERVER])
+            self.cli("pull")
+            self.assertFalse(self.writes)
+            with patch.object(v, "fetch", side_effect=v.Unreachable("offline")):
+                self.cli("pull")
+                self.assertNotIn("settings", self.saved("host-samsung"))
+            v.write_private(v.SERVERS_FILE, [SERVER])
+            self.cli("pull")
+            self.assertEqual(self.writes, [phone])
+            self.assertNotIn("settings", self.saved("host-logos"))
+            self.assertEqual(json.loads(self.saved("host-samsung")["settings"])["version"], 2)
+            os.environ["MATRIX_CONFIG_ACTION"] = "update"
+            self.cli("pull")
+            self.assertEqual(self.writes, [phone])
+
+    def test_migrate_preserves_comments_overrides_and_extra_nix(self):
+        source = """{
+          "host": {}, "user": {"name":"example", "password-vault": /* login */ "host-samsung"},
+          "machine": {"access":"all"},
+          "hostNix": "{ ... }: { example.mark = true; }",
+          "modules": {
+            // keep disabled
+            "matrix/system/tailscale.nix": {"enabled":false,"options":{"programs":{"tailscale":{"tailnetOnly":false}}}}
+          }
+        }"""
+        host = self.add("matrix-host-samsung", fields=self.fields(settings=source, password="hidden sample"))
+        self.config("samsung", "--migrate")
+        text = v.open_item(self.ciphers[host], self.key, {})["settings"]
+        self.assertIn('/* login */ "key-samsung-password"', text)
+        self.assertIn("// keep disabled", text)
+        doc = v.ConfigText(text).data
+        self.assertIn("example.mark = true", doc["hostNix"])
+        self.assertEqual(doc["machine"]["access"], "all")
+        spec = doc["modules"]["matrix/system/tailscale.nix"]
+        self.assertFalse(spec["enabled"])
+        self.assertFalse(spec["options"]["programs"]["tailscale"]["tailnetOnly"])
+        self.config("samsung", "main/host", stdin="", fail=True)
+        self.config("samsung", "--migrate")
+        self.assertEqual(len(self.writes), 2)
+
+    def test_login_migration_refuses_collision_and_recovers_after_interruption(self):
+        host = self.add("host-samsung", fields=self.fields(user="example", password="hidden sample"))
+        other = self.add("key-samsung-password", fields=self.fields(key="other"))
+        self.config("samsung", "--migrate", fail=True)
+        self.assertIn("key-samsung-password", self.message)
+        self.assertFalse(self.writes)
+        self.ciphers.pop(other)
+        self.reject = host
+        self.config("samsung", "--migrate", fail=True)
+        self.assertEqual(self.writes, [other])
+        self.assertNotIn("settings", v.open_item(self.ciphers[host], self.key, {}))
+        self.reject = None
+        self.config("samsung", "--migrate")
+        self.assertEqual(self.writes, [other, host])
 
     def test_config_vim_only_opens_selected_json_and_keeps_the_other_settings(self):
         host = self.add("matrix-host-samsung", fields=self.fields(
@@ -618,6 +802,8 @@ class VaultNames(unittest.TestCase):
             doc = json.loads(path.read_text())
             if len(editor) == 1:
                 self.assertEqual(doc["user"]["name"], "old")
+                self.assertEqual(doc["user"]["password-vault"], "host-samsung")
+                self.assertIsNone(doc["user"]["hashedPassword-vault"])
                 self.assertEqual(doc["host"], {"ip": "192.0.2.1"})
                 self.assertEqual(doc["machine"]["access"], "none")
                 doc["user"].update(name="riley", **{"password-vault": "key-demo"})
@@ -667,6 +853,98 @@ class VaultNames(unittest.TestCase):
         in builtins.toJSON [data.user.name data.ssh.port machine.consumableNetwork
           (v.host-samsung.password == v.key-demo.key) (v.matrix-host-samsung.user == "riley")]""", self.cache)
         self.assertEqual(json.loads(result), ["riley", 2222, True, True, True])
+
+    def test_host_login_reference_survives_organize_and_new_backup_ids(self):
+        self.mixed_vault()
+        with patch.object(v, "edit_config", side_effect=lambda text: text):
+            self.config("mjolnir", "main/matrix")
+        settings = self.saved("matrix-host-mjolnir")["settings"]
+        self.assertNotIn("machine-secret", settings)
+        self.assertEqual(json.loads(settings)["user"]["password-vault"], "host-mjolnir")
+        expr = """let v = import ./matrix/helpers/vault.nix {};
+          in assert v.host-mjolnir.password == "machine-secret";
+             assert v.matrix-host-mjolnir.password == v.host-mjolnir.password; "ok" """
+        self.assertEqual(evaluate(expr, self.cache), "ok")
+        self.cli("organize", "--apply", self.preview())
+        self.check_mixed_vault()
+        data = json.loads(self.cache.read_text())
+        data["items"]["host-mjolnir"]["_id"] = "backup-id"
+        v.write_private(v.COPY_FILE, data)
+        self.assertEqual(evaluate(expr, self.cache), "ok")
+
+    def test_host_login_backfills_null_and_missing_references_only_on_save(self):
+        source = """{
+          "host": {}, "machine": {}, "modules": {},
+          "user": {"name": "example", "password-vault": /* keep */ null}
+        }"""
+        host = self.add("host-nebuchadnezzar", fields=self.fields(
+            password="hidden sample", settings=source))
+        with patch.object(v, "edit_config", return_value=None) as edit:
+            self.config("nebuchadnezzar")
+            self.assertIn('/* keep */ "host-nebuchadnezzar"', edit.call_args.args[0])
+            self.assertNotIn("hidden sample", edit.call_args.args[0])
+        self.assertFalse(self.writes)
+        with patch.object(v, "edit_config", side_effect=lambda text: text):
+            self.config("nebuchadnezzar", "main/matrix")
+            self.config("nebuchadnezzar")
+        self.assertEqual(self.writes, [host])
+        stored = v.open_item(self.ciphers[host], self.key, {})["settings"]
+        self.assertIn('/* keep */ "host-nebuchadnezzar"', stored)
+        self.assertNotIn("hidden sample", stored)
+        self.assertIsNone(v.ConfigText(stored).data["user"]["hashedPassword-vault"])
+        self.assertEqual(evaluate("""let
+          f = import ./hosts/nebuchadnezzar/default.nix;
+          host = f (builtins.mapAttrs (_: _: {}) (builtins.functionArgs f));
+        in assert host.users.users.example.password == "hidden sample"; "ok" """, self.cache), "ok")
+
+    def test_host_hash_and_explicit_key_override_remain_separate(self):
+        source = json.dumps({"host": {}, "machine": {}, "modules": {},
+                             "user": {"name": "example", "password-vault": "key-demo"}})
+        self.add("host-osiris", fields=self.fields(password="old", hashedPassword="hidden sample", settings=source))
+        self.add("key-demo", fields=self.fields(key="replacement"))
+        with patch.object(v, "edit_config", side_effect=lambda text: text):
+            self.config("osiris")
+        saved = self.saved("host-osiris")["settings"]
+        self.assertNotIn("hidden sample", saved)
+        user = json.loads(saved)["user"]
+        self.assertEqual(user["password-vault"], "key-demo")
+        self.assertEqual(user["hashedPassword-vault"], "host-osiris")
+        self.assertEqual(evaluate("""let h = (import ./matrix/helpers/vault.nix {}).host-osiris;
+          in assert h.hashedPassword == "hidden sample" && h.password == "replacement"; "ok" """,
+                                  self.cache), "ok")
+
+    def test_host_note_is_not_a_general_key(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="example", password="hidden sample"))
+        other = self.add("host-mjolnir", fields=self.fields(password="hidden sample"))
+        for field, ref in [("password-vault", "host-mjolnir"), ("password-vault", other),
+                           ("hashedPassword-vault", "host-nebuchadnezzar")]:
+            self.config("nebuchadnezzar", "main/matrix", fail=True, stdin=json.dumps({
+                "host": {}, "machine": {}, "user": {"name": "example", field: ref}}))
+        self.config("nebuchadnezzar", "glab", fail=True, stdin=json.dumps({
+            "enabled": True, "options": {"programs": {"glab": {"token-vault": "host-nebuchadnezzar"}}}}))
+        self.assertFalse(self.writes)
+
+    def test_host_without_a_password_can_use_a_key_id_and_keeps_its_public_adb_key(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="example", adbKey="example-public"))
+        key = self.add_login("key-demo", "example", "hidden sample")
+        retired = self.add_login("login-nebuchadnezzar", "example", "retired")
+        self.ciphers[retired]["archivedDate"] = "2026-02-01T00:00:00Z"
+
+        def editor(text):
+            doc = json.loads(text)
+            self.assertEqual(doc["host"]["adbKey"], "example-public")
+            self.assertIsNone(doc["user"]["password-vault"])
+            doc["user"]["password-vault"] = key
+            return json.dumps(doc)
+
+        with patch.object(v, "edit_config", side_effect=editor):
+            self.config("nebuchadnezzar", "main/matrix")
+        self.assertNotIn("hidden sample", self.saved("host-nebuchadnezzar")["settings"])
+        self.assertEqual(evaluate("""let
+          v = import ./matrix/helpers/vault.nix {};
+          data = (import ./matrix/helpers/host-data.nix {}).nebuchadnezzar;
+        in assert data.adb.publicKey == "example-public";
+           assert v.host-nebuchadnezzar.password == "hidden sample"; "ok" """, self.cache), "ok")
 
     def test_main_matrix_combines_legacy_settings_with_real_host_lists_and_preserves_modules(self):
         source = """{
@@ -971,7 +1249,7 @@ class VaultNames(unittest.TestCase):
         source = r'''{
           // Each host stays independent
           "host": {"description": "https://example.invalid/a/*b*/?q=\"//\",}",},
-          "user": {"name": "riley"},
+          "user": {"name": "riley", "password-vault": "host-samsung"},
           "machine": {},
           "modules": {
             "modules/android/services/daily-reboot": {
@@ -985,7 +1263,7 @@ class VaultNames(unittest.TestCase):
             "modules/android/apps/amaze": {"enabled": true, "options": {}}
           }
         }'''
-        host = self.add("host-samsung", fields=self.fields(settings=source, other="unchanged"))
+        host = self.add("host-samsung", fields=self.fields(settings=source, password="hidden sample", other="unchanged"))
         other = self.add("host-logos", fields=self.fields(settings=source))
 
         def stored(item_id):

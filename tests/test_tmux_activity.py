@@ -95,6 +95,36 @@ class TmuxActivity(unittest.TestCase):
         self.tmux("send-keys", "C-l")
         self.wait_for(lambda: not self.status(fmt="#{E:@matrix-agent}"))
 
+    def test_codex_command_center_keys(self):
+        # Show each prompt through a real tmux client. The foreground process
+        # can be a shell bridge, so only the visible mode should matter.
+        keyboard, _, _ = self.attach()
+        screen = r"""
+import sys, tty
+tty.setraw(0)
+title, footer, size = sys.argv[1:]
+print("\033[2J\033[H" + title + "\033[999;1H" + footer, end="", flush=True)
+with open("received", "wb") as output:
+    output.write(sys.stdin.buffer.read(int(size)))
+sys.stdin.buffer.read(1)
+"""
+        received = self.home / "received"
+        for title, footer, keys, expected in [
+            ("› draft", "  INSERT", b"HL", b"HL"),
+            ("› draft", "  NORMAL", b"H", b"\x1b[17~"),  # F6
+            ("  Agent command center", "  ? help · esc back · ↑/↓ move", b"L", b"\x1b"),
+            ("  Agent command center", "  Tab sort (Updated) · esc back", b"HL", b"HL"),
+            ("another program", "  NORMAL", b"HL", b"HL"),
+        ]:
+            with self.subTest(title=title, footer=footer):
+                received.write_bytes(b"")
+                self.tmux("new-window", "-c", str(self.home), sys.executable, "-I", "-c",
+                          screen, title, footer, str(len(expected)))
+                self.wait_for(lambda: footer in self.tmux("capture-pane", "-p"))
+                os.write(keyboard, keys)
+                self.wait_for(lambda: received.stat().st_size)
+                self.assertEqual(received.read_bytes(), expected)
+
     def test_project_tab_colors(self):
         self.tmux("set-option", "-w", "@project_match", "1")
         self.assertRegex(self.status(), r"#\[fg=#c6c6c6\]\d+·")

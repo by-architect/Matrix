@@ -34,15 +34,9 @@ case "$cmd" in
     ;;
   check)
     HOST="${1:-}"
-    if [ -z "$HOST" ]; then
-      for dir in "$REPO"/hosts/*/; do
-        # A phone (matrix.machine.system = "android" in its host file) is no NixOS host.
-        if [ -f "$dir/default.nix" ] && [ "$(nix-instantiate --eval --strict --argstr name "$(basename "$dir")" -E "{ name }: ((import $REPO/matrix/helpers/machines.nix { }).\${name} or { }).system or \"nixos\"" 2>/dev/null)" != '"android"' ]; then
-          HOST="$(basename "$dir")"
-          break
-        fi
-      done
-    fi
+    source "$REPO/scripts/lib-host-data.sh"
+    if [ -z "$HOST" ]; then HOST="$(matrix_host_names "$REPO" nixos | head -n1)"; fi
+    [ -n "$HOST" ] || { echo "No NixOS host found" >&2; exit 1; }
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
     # Everything but git's own data and the cloned reference repos.

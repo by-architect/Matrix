@@ -3,7 +3,6 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 import fcntl
-from functools import cached_property
 import hashlib
 import json
 import os
@@ -18,7 +17,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from codex_preferences import codex_preferences
-from docker_images import project_image
+from docker_images import project_image, project_packages, skill_packages
 from shell_access import Access, BUILD_DIR, SKILL_DIR, managed_env
 import shell_clipboard
 import shell_skills
@@ -206,6 +205,7 @@ class Skills:
         self.pool = Path(gateway.config["skillPool"]) if gateway.config.get("skillPool") else None
         self.common_state = Path(gateway.config.get("commonSkillState", state.parent / "skills/common"))
         self.pool_state = gateway.config.get("skillState")
+        self.settings = gateway.config.get("skillSettings", {})
 
     def available(self):
         skills = {}
@@ -223,16 +223,26 @@ class Skills:
     def names(self):
         return set(self.record.read_text().splitlines()) if self.record.exists() else set()
 
+    def choice(self, name):
+        profile = self.settings.get(name, {})
+        details = [key + " on" for key in ("adb", "builds") if profile.get(key)]
+        details += [f"a+{p['mode']} {p['source']} -> {p['target']}" for p in profile.get("paths", [])]
+        details.extend(sorted(profile.get("environment", {})))
+        details.extend(profile.get("packages", []))
+        return name + ("\t" + ", ".join(details) if details else "")
+
     def show(self):
         available = self.available()
         saved = self.names()
         print("Selected:", ", ".join(sorted(saved)) or "none")
         print("Available:", ", ".join(sorted(available)) or "none")
+        for name in sorted(saved & available.keys() & self.settings.keys()):
+            print("Skill defaults:", self.choice(name))
         missing = saved.difference(available)
         if missing:
             print("Unavailable:", ", ".join(sorted(missing)))
 
-    def change(self, action, args):
+    def change(self, action, args, check):
         if args or action not in ("pick", "list", "reset"):
             raise ValueError("Use pm shell skill, pm shell skill list or pm shell skill reset")
         if action == "list":
@@ -248,22 +258,25 @@ class Skills:
             marks = [f"pos({i})+select" for i, name in enumerate(choices, 1) if name in old]
             if marks:
                 command += ["--bind", "load:" + "+".join(marks) + "+first"]
-            result = sp.run(command, input="\n".join(choices), text=True, stdout=sp.PIPE)
+            result = sp.run(command, input="\n".join(map(self.choice, choices)), text=True, stdout=sp.PIPE)
             if result.returncode in (1, 130):
                 return
             result.check_returncode()
-            selected = set(result.stdout.splitlines())
+            selected = {line.partition("\t")[0] for line in result.stdout.splitlines()}
             if not selected or selected.difference(choices):
                 raise ValueError("Invalid skill selection")
         if selected != old:
+            if selected:
+                check(selected)
             with tempfile.NamedTemporaryFile("w", dir=self.record.parent, delete=False) as temp:
                 temp.writelines(name + "\n" for name in sorted(selected))
             os.replace(temp.name, self.record)
             print("Stop a running project with pm shell stop, then reopen it to change attached skills.")
         self.show()
 
-    def attachments(self):
-        selected = self.names()
+    def attachments(self, selected=None):
+        if selected is None:
+            selected = self.names()
         if not selected:
             return {}
         available = self.available()
@@ -294,6 +307,10 @@ class Packages:
         self.record = state_dir() / (storage_id(gateway.host, project) + ".packages")
         self.defaults = set(self.config.get("defaultPackages", []))
         self.required = set(self.config.get("requiredPackages", []))
+        self.skills = ()
+
+    def selection(self, changes):
+        return project_packages(self.config, changes, self.skills)
 
     def names(self):
         # Keep older lists of additions readable. A leading minus, which
@@ -304,8 +321,9 @@ class Packages:
         changes = set(self.names())
         removed = {name[1:] for name in changes if name.startswith("-")}
         extras = {name for name in changes if not name.startswith("-")} - self.defaults
+        inherited = skill_packages(self.config, self.skills) - self.defaults - self.required - removed - extras
         for label, group in (("Required", self.required), ("Default", self.defaults - removed),
-                             ("Added", extras), ("Removed", removed)):
+                             ("From skills", inherited), ("Added", extras), ("Removed", removed)):
             print(f"{label}: {', '.join(sorted(group)) or 'none'}")
 
     def image(self, packages):
@@ -333,16 +351,17 @@ class Packages:
             fcntl.flock(lock, fcntl.LOCK_EX)
             old = self.names()
             selected = set(old)
+            inherited = self.defaults | skill_packages(self.config, self.skills)
             for name in names:
                 selected.discard(name)
                 selected.discard("-" + name)
                 if action == "add" and name not in self.defaults | self.required:
                     selected.add(name)
-                if action == "remove" and name in self.defaults:
+                if action == "remove" and name in inherited:
                     selected.add("-" + name)
             new = sorted(selected)
             if new != old:
-                self.ensure_image(new)
+                self.ensure_image(self.selection(new))
                 with tempfile.NamedTemporaryFile("w", dir=self.record.parent, delete=False) as temp:
                     temp.writelines(name + "\n" for name in new)
                 os.replace(temp.name, self.record)
@@ -513,14 +532,31 @@ class Session:
         self.online = self.state / (self.key + ".online")
         self.packages = Packages(gateway, self.path)
         self.skills = Skills(gateway, self.state, self.key)
-        self.access = Access(self.state, self.key, self.project, self.workdir)
-        self.selection = self.packages.names()
-        self.image = self.packages.image(self.selection)
+        self.load_settings()
         self.sandbox = [*gateway.cli, "sandbox"]
         self.legacy_provider_bin = None
         self.editors = editors(Path.home())
         self.unit = self.key + "-t3.service"
         self.build_dir = self.state / (self.key + "-builds")
+
+    def load_settings(self, selected=None):
+        # Use one snapshot for the image, mounts, policy, T3 and exec sessions.
+        self.attached_skills = self.skills.attachments(selected)
+        profiles = [self.skills.settings[name] for name in self.attached_skills if name in self.skills.settings]
+        self.access = Access(self.state, self.key, self.project, self.workdir, profiles)
+        self.packages.skills = self.attached_skills.keys()
+        self.selection = self.packages.selection(self.packages.names())
+        self.image = self.packages.image(self.selection)
+
+    def check_selection(self, selected):
+        previous = self.selection
+        self.load_settings(selected)
+        if self.attached_skills.keys() != selected:
+            raise ValueError("A selected skill is no longer available")
+        self.access.validate_paths()
+        self.defaults()  # validate skill environment before saving
+        if self.selection and self.selection != previous:
+            self.packages.ensure_image(self.selection)
 
     @property
     def network(self):
@@ -534,11 +570,6 @@ class Session:
     def builds(self):
         return self.access.enabled("builds")
 
-    @cached_property
-    def attached_skills(self):
-        # Resolve one selection for both the access check and the mounts.
-        return self.skills.attachments()
-
     @property
     def providers(self):
         packages = self.cfg.get("providerPackages", {})
@@ -548,15 +579,16 @@ class Session:
     def defaults(self):
         values = dict(item.split("=", 1) for item in self.cfg["agentEnv"]) | self.editors | {
             "PROJECT_WORKDIR": self.workdir, "PROJECT_LABEL": self.title, "PROJECT_ROOT": self.workdir,
-            "ADB_SERVER_SOCKET": f"tcp:{ADB_HOST}:{ADB_PORT}",
             "CLAUDE_CODE_EFFORT_LEVEL": PROJECT_EFFORT,
         }
+        if self.access.enabled("adb"):
+            values["ADB_SERVER_SOCKET"] = f"tcp:{ADB_HOST}:{ADB_PORT}"
         # Codex checks VISUAL first. Explicit project settings still win.
         if "-codex" not in self.selection and "-neovim" not in self.selection:
             values["VISUAL"] = "nvim"
         if self.builds:
             values["PROJECT_BUILDS"] = "1"
-        return values
+        return self.access.env(values, self.access.skill_env)
 
     def environment(self):
         defaults = self.defaults()
@@ -591,14 +623,20 @@ class Session:
             self.packages.change(action, args)
             return
         if kind == "skill":
-            self.skills.change(action, args)
+            self.skills.change(action, args, self.check_selection)
             return
         self.access.change(kind, action, args, self.defaults())
         if kind == "config":
-            print("network:", "on (default)" if self.network else "off (Claude and Codex only)")
-            adb = "on (default)" if self.access.enabled("adb") else "off"
+            def status(key):
+                enabled = self.access.enabled(key)
+                origin = "project" if key in self.access.settings["config"] else (
+                    "skill" if key != "network" and enabled else "default")
+                return f"{'on' if enabled else 'off'} ({origin})"
+
+            print("network:", status("network") if self.network else "off (Claude and Codex only)")
+            adb = status("adb")
             print("adb:", adb if self.network else f"off while network is off, configured {adb}")
-            print("builds:", "on (pmc.slice)" if self.builds else "off (default)",
+            print("builds:", status("builds"),
                   "for device and system builds. Local builds and checks are always available.")
             if action != "list":
                 return
@@ -626,7 +664,8 @@ class Session:
                     default = f" (default {defaults[key]})" if key in defaults else ""
                     print(f"[custom] {key}={current[key]}{default}")
                 else:
-                    status = "required" if managed_env(key) or key == "PATH" else "default"
+                    status = "required" if managed_env(key) or key == "PATH" else (
+                        "skill" if key in self.access.skill_env else "default")
                     print(f"[{status}] {key}={current[key]}")
 
     @property
@@ -636,7 +675,7 @@ class Session:
     def create(self):
         data = self.key + "-state"
         mounts = [volume(data, self.cfg["dataPath"])]
-        mounts.extend(self.access.mounts(self.key, volume, host=self.gateway.host))
+        mounts.extend(self.access.mounts(self.key, volume, create=True))
         for name, (_, directory) in self.attached_skills.items():
             tag = hashlib.sha256(str(directory).encode()).hexdigest()[:24]
             mounts.append(volume(f"matrix-skill-{tag}", f"{SKILL_DIR}/{name}", directory))
@@ -676,7 +715,7 @@ class Session:
     def revision(self, providers=None):
         if providers is None:
             providers = self.providers
-        settings = [self.image, providers, self.settings_id(), str(self.access.sdk) in self.access.paths]
+        settings = [self.image, providers, self.settings_id()]
         return hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()[:16]
 
     def settings_id(self):
@@ -690,7 +729,9 @@ class Session:
     def restart_required(self, labels):
         applied = labels.get("matrix-settings")
         if applied is None:
-            return bool(self.selection or self.access.revision() or self.attached_skills)
+            # Pre-settings images granted every project ADB and the SDK.
+            return bool("skillSettings" in self.cfg or self.selection or any(self.access.settings.values())
+                        or self.attached_skills)
         return applied != self.settings_id()
 
     def check_settings(self, labels):
@@ -741,9 +782,9 @@ class Session:
     def ensure(self, action):
         with (self.state / (self.key + ".lock")).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            self.access.settings = self.access.read()
-            self.selection = self.packages.names()
             if action != "stop":
+                self.load_settings()
+                self.access.validate_paths()
                 # Older saved host shares could claim the new agent write path.
                 for source, share in self.access.paths.items():
                     if Path(share["target"]).is_relative_to(SKILL_DIR):
@@ -1140,11 +1181,11 @@ Paste a Clipboard Runner image path alone with Ctrl+Shift+V and press Y to send 
 Over SSH, the host needs a configured clipboard desktop and a single client on the tmux pane.
 Project settings on the selected host (use --project NAME outside a project)
   pm shell config                            show all defaults and changes
-  pm shell config network on|off             off keeps only Claude and Codex model access
-  pm shell config adb on|off                 allow the host's Android devices when online
-  pm shell config builds on|off              enable device and system builds through pmc (default off)
+  pm shell config network on|off|reset       off keeps only Claude and Codex model access
+  pm shell config adb on|off|reset           allow the host's Android devices when online
+  pm shell config builds on|off|reset        allow device and system builds through pmc
   pm shell package add|remove|reset NAME ... pm shell package list
-  pm shell skill                             choose editable skills shared on this machine
+  pm shell skill                             choose skills with packages, variables and host paths
   pm shell skill list|reset                  show skills or clear the selection
   pm shell path add a+rwx ~/.mozbuild        pm shell path list
   pm shell path a-w ~/.mozbuild              pm shell path remove ~/.mozbuild
@@ -1153,6 +1194,8 @@ Project settings on the selected host (use --project NAME outside a project)
   pm shell env set JAVA_HOME=/sandbox/jdk    pm shell env list
   pm shell env add NAME                      copy a non-secret value from this host
   pm shell env remove|reset NAME             pm shell path reset SOURCE
+Select android for Android tools, read-only ~/Opt, builds and ADB. ADB requires networking.
+Project settings override skill defaults. Reset an override to follow the selection again.
 Skill edits are shared immediately. After changing settings or the selection, run pm shell stop and reopen.
 Use OpenShell providers for secrets.""")
     parser.add_argument("action", nargs="?", default="open",
@@ -1221,10 +1264,9 @@ Use OpenShell providers for secrets.""")
         if kind == "config" and action in groups:
             kind = action
             action = values.pop(0) if values else groups[kind]
-        session = Session(gateway, path)
-        with (session.state / (session.key + ".lock")).open("a") as lock:
+        with (state_dir() / (storage_id(gateway.host, path) + ".lock")).open("a") as lock:
             fcntl.flock(lock, fcntl.LOCK_EX)
-            session.configure(kind, action, values)
+            Session(gateway, path).configure(kind, action, values)
         return
     if args.action in ("connect", "pair-running"):
         validate(gateway.root, path)

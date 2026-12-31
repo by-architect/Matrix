@@ -61,10 +61,9 @@
     let
       lib = nixpkgs.lib;
 
-      # Every folder in hosts/ that holds a default.nix is a machine this
-      # flake builds, named after the folder. Adding a machine is adding a
-      # folder — nothing to register here. What kind of machine it is is the
-      # matrix.machine its host file sets, read here without building it
+      # Migrated machines come from the pulled vault. Older machines still
+      # use hosts/<name>/default.nix until their migration. Read the system
+      # and architecture without evaluating the machine's modules
       # (matrix/helpers/machines.nix): system "nixos" is a NixOS machine,
       # "android" a phone (configured by Nixup, built here, applied on the
       # phone by nixup-rebuild), "nix" Nix on another Linux (its user's Home

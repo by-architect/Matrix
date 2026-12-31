@@ -13,7 +13,8 @@ vim_mode_default = true
 # Alt+Y also reaches Codex when the terminal takes Ctrl+Shift+C.
 [tui.keymap.global]
 copy = ["ctrl-shift-c", "alt-y"]
-open_agents = ["shift-h", "shift-l"]
+# tmux sends F6 for Shift+H in Normal mode. Global letters also capture typing.
+open_agents = ["f6"]
 open_transcript = ["ctrl-o"]
 open_external_editor = ["ctrl-g", "ctrl-x ctrl-e"]
 toggle_fast_mode = ["alt-o"]
