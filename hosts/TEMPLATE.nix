@@ -41,6 +41,7 @@ in
     # ../../matrix/system/fingerprint-sudo                # Approve sudo over SSH with a reader on another computer
     # ../../matrix/system/log-reporter                    # Sends chosen lines from this host's JSON logs to Matrix rooms
     # ../../matrix/system/matrix                          # The `matrix` command, which checks every machine at once
+    # ../../matrix/system/matrix-test                     # Build and test a checkout as root in a local NixOS VM
     # ../../matrix/system/openvpn                         # One OpenVPN connection at a time, from a .ovpn file (`matrix security shield vpn`)
     # ../../matrix/system/security-manager                # Watches this machine and its network, and logs events
     # ../../matrix/system/social                          # Give the reply tracker its accounts from the vault
@@ -80,6 +81,7 @@ in
     # ../../modules/system/mounts/cloud.nix               # Each cloud account, or group of accounts, as one folder under /mnt
     # ../../modules/system/services/dpi-proxy             # A local proxy that gets blocked sites past the provider's filter,
     # ../../modules/system/services/snapcast              # Sends this machine's sound to the other machines, and plays theirs (`matrix voice`)
+    # ../../modules/system/services/test-vm               # An on-demand NixOS build machine with a private local SSH socket
 
     # ── Server apps ───────────────────────────────────────────────────────
     # ../../modules/server/agent                          # The model and tools shared by the assistant room and the voice service
@@ -181,6 +183,10 @@ in
   # The host's ~/Matrix stays read-only at /sandbox/Matrix for comparison.
   # Inside, use system-helper hosts and system-helper journalctl -b -p err.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.
+
+  # Import ../../matrix/system/matrix-test for a disposable local NixOS VM.
+  # services.test-vm.user = user;
+  # Run matrix-test build in a Matrix checkout, then matrix-test logs build.
 
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
   # copies here and to available clipboards on trusted machines that allow
@@ -590,6 +596,12 @@ in
   # services.snapcast.stream = "desktop";                 # Stream name, which is what a client shows in its stream list
   # services.snapcast.target = "";                        # A specific PipeWire node to capture
   # services.snapcast.user = …;                           # Whose sound is streamed: the machine's main user
+
+  # ---- modules/system/services/test-vm ---------------------------------
+  # services.test-vm.cores = 2;                           # Virtual CPU cores
+  # services.test-vm.diskSize = 65536;                    # Maximum size of the disposable guest disk in MiB
+  # services.test-vm.memorySize = 4096;                   # Guest memory in MiB
+  # services.test-vm.user = …;                            # Local user with root access to the test guest
 
   # ---- modules/server/agent --------------------------------------------
   # services.agent.apiKey = config.services.cliproxyapi.apiKey;  # Bearer key for endpoint: the key CLIProxyAPI's clients send

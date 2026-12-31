@@ -9,6 +9,14 @@ let
     inherit lib pkgs;
     config.services.project-manager.pmc.buildMemory = "25%";
   };
+  testVM = ../matrix/system/matrix-test;
+  hostSettings = name:
+    let file = import (../hosts + "/${name}/default.nix");
+    in file (lib.mapAttrs (_: _: null) (builtins.functionArgs file) // {
+      modulesPath = nixpkgs + "/nixos/modules";
+      inputs.disko.nixosModules.disko = { };
+    });
+  hasVM = name: lib.any (item: builtins.isPath item && item == testVM) (hostSettings name).imports;
   expectedPaths = withModel: [
     { source = "/var/lib/matrix-system-helper"; target = "/sandbox/.system-helper"; readOnly = true; }
     { source = "/home/owner/Matrix"; target = "/sandbox/Matrix"; readOnly = true; }
@@ -18,7 +26,11 @@ let
       readOnly = false;
       optional = true;
     }
-  ];
+  ] ++ lib.optional withModel {
+    source = "/var/lib/matrix-test-access";
+    target = "/sandbox/.matrix-test";
+    readOnly = true;
+  };
   # Check the actual list of modules passed to nixosSystem, without loading
   # private hardware or evaluating the unrelated services on each machine.
   fleet = (import ../flake.nix).outputs {
@@ -30,7 +42,10 @@ let
   evaluate = name: withModel: (import (nixpkgs + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
     specialArgs.pkgs-unstable = pkgs;
-    modules = [
+    modules = lib.optionals (hasVM name) [
+      testVM
+      { services.test-vm = (hostSettings name).services.test-vm; }
+    ] ++ [
       helper
       ../matrix/system/nx-vault
       {
@@ -57,7 +72,9 @@ let
         };
         nixpkgs.overlays = [ (final: prev: {
           writeText = file: text:
-            let data = builtins.fromJSON (builtins.unsafeDiscardStringContext text);
+            let
+              count = lib.length (expectedPaths withModel);
+              data = builtins.fromJSON (builtins.unsafeDiscardStringContext text);
             in
             assert file != "system-helper-hosts.json" || (
               data.name == name && data.reachable == (if withModel then {
@@ -66,10 +83,10 @@ let
               } else { })
             );
             assert file != "openshell-config.json" || (
-              lib.take 3 data.paths == expectedPaths withModel
-              && lib.length data.paths == 5
-              && (builtins.elemAt data.paths 3).target == "/sandbox/skills/matrix"
-              && !(builtins.elemAt data.paths 3).readOnly
+              lib.take count data.paths == expectedPaths withModel
+              && lib.length data.paths == count + 2
+              && (builtins.elemAt data.paths count).target == "/sandbox/skills/matrix"
+              && !(builtins.elemAt data.paths count).readOnly
               && (lib.last data.paths).target == "/sandbox/skills/system-helper"
               && (lib.last data.paths).readOnly
               && lib.hasPrefix "/nix/store/" (lib.last data.paths).source
@@ -132,6 +149,12 @@ let
         ++ lib.optionals withModel [ "pm" "pmc" "codex" "claude-code" ]);
     assert shell.environment.EDITOR == "nvim" && lib.hasPrefix "nixpkgs=" shell.environment.NIX_PATH;
     assert shell.paths == expectedPaths withModel;
+    assert lib.elem "matrix-test" (map lib.getName shell.packages) == withModel;
+    assert lib.elem "matrix-test.socket" sandbox.requires == withModel;
+    assert lib.hasInfix "matrix-test --help" shell.agentInstructions == withModel;
+    assert withModel -> (cfg.systemd.sockets.matrix-test.socketConfig.SocketUser == "owner"
+      && cfg.systemd.sockets.matrix-test.socketConfig.SocketMode == "0600"
+      && lib.elem "matrix-test-key.service" sandbox.after);
     assert lib.hasInfix "openshell-config.json" sandbox.serviceConfig.ExecStart;
     assert lib.hasInfix "shell_skills.py" sandbox.preStart;
     assert lib.elem "matrix-system-helper.socket" sandbox.requires;
@@ -158,6 +181,8 @@ let
 in
 assert lib.all (modules: lib.elem helper modules) (lib.attrValues fleet.nixosConfigurations);
 assert lib.all (modules: !(lib.elem helper modules)) (lib.attrValues fleet.nixupConfigurations);
+assert hasVM "mjolnir" && (hostSettings "mjolnir").services.test-vm.user == "server";
+assert hasVM "nebuchadnezzar" && !(hasVM "osiris");
 assert check "nebuchadnezzar" true;
 assert check "osiris" false;
 true

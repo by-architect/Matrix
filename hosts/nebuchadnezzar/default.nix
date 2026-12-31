@@ -83,6 +83,7 @@ in
     ../../modules/system/apps/waydroid                   # Android apps
 
     # ── System services ─────────────────────────────────────────────────────
+    ../../matrix/system/matrix-test      # disposable local NixOS build guest
     ../../matrix/system/agent-host       # what mjolnir's agent tools may do here (status, files, power, USB, …)
     ../../modules/system/services/dpi-proxy        # gets Discord past the provider's filter (it blocks the name, not DNS)
     ../../matrix/system/fct-watch        # log file changes made by any program (matrix log file-watch)
@@ -380,6 +381,8 @@ in
   programs.openshell.server = "mjolnir";  # keep the original T3 and default gateway
   programs.openshell.serverDnsName = net.hosts.mjolnir.dns;
   programs.openshell.reachable = builtins.attrNames net.reachable;
+  services.test-vm.user = user;
+
   services.openshell = {
     inherit user;
     address = net.self.ip;

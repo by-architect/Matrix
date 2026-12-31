@@ -6,6 +6,8 @@ let
   name = config.networking.hostName;
   net = (import ../../helpers/network-helper.nix { }).forHost name;
   cfg = config.services.openshell;
+  testVM = config.services ? test-vm && config.services.test-vm.user == cfg.user;
+  testAccess = "/sandbox/.matrix-test";
   root = "/var/lib/matrix-system-helper";
   socket = "matrix-system-helper.socket";
   storageGroup = "matrix-system-helper";
@@ -43,6 +45,7 @@ in
         dockerTools.usrBinEnv git neovim ripgrep findutils gnugrep gnused gawk diffutils
         jq python3 nix nixfmt shellcheck
       ]) ++ (manager.sandboxPackages or [ ])
+        ++ lib.optional testVM (import ../matrix-test/client.nix { inherit pkgs lib; access = testAccess; })
         ++ lib.optionals (cfg.proxyKey != null) [ pkgs.codex cfg.claudePackage ];
       skills = [ ../../skills/matrix ../../shell-skills/system-helper ];
       readOnlySkills = [ "system-helper" ];
@@ -54,6 +57,10 @@ in
         The local host's checkout at /sandbox/Matrix is read-only and may differ.
         Use only system-helper and the two matrix --log commands for host checks.
         Give the user commands for live repairs to run outside this shell.
+      '' + lib.optionalString testVM ''
+        Use matrix-test inside this shell for root access to the local disposable NixOS guest.
+        Run matrix-test --help for builds, checkout copies, commands and logs.
+        Keep host secrets out of the guest. Leave host activation to the user.
       '';
       environment = {
         LANG = "C.UTF-8";
@@ -72,7 +79,11 @@ in
           readOnly = false;
           optional = true;
         }
-      ];
+      ] ++ lib.optional testVM {
+        source = "/var/lib/matrix-test-access";
+        target = testAccess;
+        readOnly = true;
+      };
     } ];
   };
 
@@ -92,8 +103,8 @@ in
     };
   };
   systemd.services.matrix-openshell-shell-config = {
-    after = [ socket ];
-    requires = [ socket ];
+    after = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-key.service" ];
+    requires = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-key.service" ];
   };
   systemd.services."matrix-system-helper@" = {
     description = "Read diagnostics for one system-helper request";
