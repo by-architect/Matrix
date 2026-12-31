@@ -35,7 +35,7 @@ in
   sandbox_mode = "danger-full-access";
   # Run the packaged binary directly. OpenShell can block the daemon's
   # executable copy in the writable home directory.
-  features.daemon_auto_start = false;
+  features = settings.features // { daemon_auto_start = false; };
   # Keep background traffic off even when the network proxy is available.
   check_for_update_on_startup = false;
   analytics.enabled = false;
