@@ -16,6 +16,49 @@ For a general check, use `system-helper report`. It lists failed units, disk use
 - For storage, check `system-helper df -h`, `system-helper df -i` and `system-helper lsblk`. Use the checks below for the affected filesystem. Report skipped paths, timeouts and incomplete results.
 - For the last job, use only `matrix build --log` or `matrix update --log`. Put a peer name before `--log` for a remote log. A phone's build log lives on the computer that built it. Check the header, the first relevant error and the exit line. A missing exit line can mean the job is still running.
 
+## Read-only Android diagnostics
+
+In a config shell, run `system-helper hosts` and `system-helper --help` first. Replace `logos` with an allowed Android peer. Use only the installed helper and the allowed Matrix log commands for host checks. The computer that built the phone holds its build log. Older helpers may offer fewer checks.
+
+```sh
+matrix build logos --log
+system-helper --host logos uptime
+system-helper --host logos df -h
+system-helper --host logos logcat
+system-helper --host logos nixup generation
+system-helper --host logos nixup apply
+system-helper --host logos nixup log tailnet-routes
+system-helper --host logos nixup log mpd
+```
+
+SSH is the default. To use an existing authorized ADB transport, insert `adb` after the host name, as in `system-helper --host logos adb sm list-volumes all`. Use `system-helper --host logos adb devices` for the selected phone's connection types and states and `system-helper --host logos adb get-state` to check availability. The helper prefers a USB serial matching the phone's optional `adbSerial` vault field, then its configured network address and `adbPort` (default 5555). It never guesses from the number of devices or connects a new one.
+
+| Symptom | Commands after `system-helper --host logos` or `system-helper --host logos adb` |
+| --- | --- |
+| Missing music or sync folders | `sm list-disks`, `sm list-volumes all`, `sm list-volumes public`, `df -h` |
+| Card detected but unmountable | `dmesg storage` and, for the first MMC partition only, `blkid /dev/block/mmcblk0p1` |
+| Phone apps cannot reach peers | `ls -l /dev/tun /dev/net/tun`, `ip link show tailnet0`, `ip -4 rule show`, `ip -4 route show table 5255` |
+| Refused MPD connection | `ss -lnt` for port 6600 and `nixup log mpd` |
+| Nixup service keeps stopping | `nixup log UNIT` accepts `tailnet-routes`, `mpd`, `syncthing`, `syncthing-guard` or `syncthing-init` |
+
+The helper handles fixed Android root reads with `su -c`. Never pass `sudo`, `su`, arbitrary log paths or a raw shell command to it. A denial can differ between the SSH login and the ADB shell. Report it. Look above repeated stop messages in the last 350 lines for the first program error. An absent mount can hold MPD and Syncthing even when SSH works. Check the configured card ID against the volume list. Preserve unmountable media and verify a separate copy before repairs.
+
+### Commands for the user's own terminal
+
+Give these only to the user for manual checks outside the config shell. Use an existing authorized connection. Replace `SERIAL` with the intended entry from `adb devices -l`. The host's ADB client may start its local server. The Matrix Zsh alias `ssh-logos` can replace `ssh logos`. Keep each quoted command on one line.
+
+```sh
+adb devices -l
+adb -s SERIAL get-state
+adb -s SERIAL shell 'su -c "sm list-volumes all"'
+adb -s SERIAL shell 'su -c "tail -n 350 /data/adb/nixup/units/tailnet-routes/log"'
+ssh logos 'su -c "sm list-disks"'
+ssh logos 'su -c "tail -n 350 /data/adb/nixup/units/mpd/log"'
+ssh-logos 'su -c "ip link show tailnet0"'
+```
+
+Use the same quoted payload after either transport. Other useful reads are `su -c 'blkid /dev/block/mmcblk0p1'` and `su -c dmesg | grep -iE 'mmcblk|mmc[0-9]|exfat|fat-fs|I/O error' | tail -80` at the phone prompt. On the NixOS computer, use `system-helper lsblk` and `system-helper journalctl -b -k -n 100` from the config shell. If the user needs privileged Linux reads in their own terminal, use `sudo -n journalctl --no-pager -b -k -n 100` or `sudo -n dmesg --level=err,warn | tail -80`. Never request a password. Keep raw logs, serials, keys and account details private. Omit unrelated output.
+
 ## Read-only storage checks
 
 Run these through `system-helper` without sudo. For a peer, put `--host NAME` before the command. Use `system-helper --help` for the exact forms.

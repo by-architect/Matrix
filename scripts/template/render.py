@@ -450,6 +450,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # matrix shell config --path Matrix/branches/main to edit that branch.
   # The host's ~/Matrix stays read-only at /sandbox/Matrix for comparison.
   # Inside, use system-helper hosts and system-helper journalctl -b -p err.
+  # For an allowed phone, use system-helper --host PHONE sm list-volumes all
+  # or system-helper --host PHONE adb nixup log mpd over an existing ADB connection.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.
 
   # Import ../../matrix/system/matrix-test for a disposable local NixOS VM.

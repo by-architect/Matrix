@@ -20,9 +20,17 @@ let
     (builtins.readFile ../../../modules/server/t3code/project-nix.conf));
   # Only the host service gets the connection details. In particular, never
   # copy the network helper's complete records (which include keys).
-  reachable = lib.mapAttrs (_: peer: {
+  vault = import ../../helpers/vault.nix { };
+  reachable = lib.mapAttrs (host: peer: {
     inherit (peer) ip user sshPort system;
-  }) (lib.filterAttrs (_: peer: peer.nixos || peer.seraph) net.reachable);
+  } // lib.optionalAttrs peer.seraph (
+    let note = vault."host-${host}";
+    in { adbPort = note.adbPort or 5555; }
+      // lib.optionalAttrs ((note.adbSerial or null) != null) {
+        adbSerialHash = builtins.hashString "sha256" note.adbSerial;
+      }
+  )) (lib.filterAttrs (_: peer: peer.nixos || peer.seraph) net.reachable);
+  hasPhone = lib.any (peer: peer.system == "android") (lib.attrValues reachable);
   settings = pkgs.writeText "system-helper-hosts.json" (builtins.toJSON { inherit name reachable; });
   client = program: pkgs.writeScriptBin program
     ("#!${pkgs.python3}/bin/python3 -I\n" + builtins.readFile ./client.py);
@@ -133,7 +141,9 @@ in
       RestrictNamespaces = true;
       InaccessiblePaths = [ "-/run/matrix-vault" "-/var/lib/matrix-vault" "-/run/docker.sock" "-/nix/var/nix/daemon-socket" ];
       IPAddressDeny = "any";
-      IPAddressAllow = lib.mapAttrsToList (_: peer: peer.ip) reachable;
+      # Only the request service talks to the host's existing ADB server.
+      IPAddressAllow = lib.mapAttrsToList (_: peer: peer.ip) reachable
+        ++ lib.optional hasPhone "127.0.0.1/32";
     };
   };
 }

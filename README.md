@@ -441,7 +441,24 @@ The seven size checks accept `du PATH` or `du -xhd1 PATH` and show one level of 
 
 Only the host's helper service gets the `matrix-system-helper` group. It sends each request to a separate host service for that tool, which checks the arguments again. The shell gets no administrator rights or direct access to Docker or the Nix daemon. Cleanup, deletion, counter resets and extra options are blocked. Reports can reveal private paths and container details.
 
-The host checks each request against a fixed list. It uses the current machine's outgoing `matrix.machine.access` rules and the trusted host list. Both NixOS peers need the new configuration. For reachable Android phones, the helper supports a few fixed checks over SSH. Use `matrix build PHONE --log` on the computer that built the phone.
+The host checks each request against a fixed list. It uses the current machine's outgoing `matrix.machine.access` rules and the trusted host list. Both NixOS peers need the new configuration.
+
+**Android diagnostics** use SSH by default. Use `matrix build PHONE --log` on the computer that built the phone. Check the last generation and apply result before retrying an interrupted job. For example, inside the config shell you can run the following commands.
+
+```sh
+matrix build logos --log
+system-helper --host logos nixup generation
+system-helper --host logos nixup apply
+system-helper --host logos nixup log tailnet-routes
+system-helper --host logos sm list-volumes all
+system-helper --host logos dmesg storage
+system-helper --host logos adb devices
+system-helper --host logos adb nixup log mpd
+```
+
+Insert `adb` after the phone name to use the builder's existing ADB server on loopback port 5037. It must already have an authorized connection. The helper matches the named phone's configured IP and `adbPort` (default 5555). For USB, set the optional `adbSerial` field in the phone's `host-<name>` vault note to the serial from `adb devices -l` on the host, then rebuild the computer running the helper. Only the serial's digest goes into the helper configuration. A matching authorized USB connection takes priority. The helper never starts the ADB server, pairs a phone or selects an unrelated device.
+
+The same fixed checks work over either connection. Nixup logs return the last 350 lines for selected services. The phone must already permit `su` for the selected login to read protected information. See the [command guide](matrix/shell-skills/system-helper/SKILL.md#read-only-android-diagnostics) for allowed checks, manual SSH and ADB equivalents and Linux kernel diagnostics. Keep private logs out of shared reports.
 
 The local host's `~/Matrix` must exist when the shell starts. Keep secrets outside the mounted folders because the shell can read files Git ignores. Open `/sandbox/Matrix/hosts/<name>/default.nix` to compare settings with the logs. The files stay local even with `--host` and may differ from the running system.
 

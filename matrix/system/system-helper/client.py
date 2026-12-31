@@ -39,8 +39,20 @@ Read-only storage checks on this NixOS host or an allowed NixOS peer
   nix-env --list-generations -p /nix/var/nix/profiles/system
   lsof +L1
 
-Android commands
+Android commands over SSH: system-helper --host PHONE COMMAND ...
+For an existing ADB connection: system-helper --host PHONE adb COMMAND ...
   uptime | uname -r | free -h | df -h | logcat | du /storage/emulated/0
+  ls -l /dev/tun /dev/net/tun
+  adb devices | adb get-state    Only the selected phone. USB needs adbSerial in its host note.
+
+Fixed Android root checks over either connection (the helper supplies su -c)
+  sm list-disks | sm list-volumes all | sm list-volumes public
+  blkid /dev/block/mmcblk0p1 | dmesg storage
+  ip link show tailnet0 | ip -4 rule show | ip -4 route show table 5255 | ss -lnt
+  nixup generation | nixup apply | nixup log UNIT
+  UNIT: tailnet-routes, mpd, syncthing, syncthing-guard, syncthing-init
+  Example: system-helper --host PHONE adb nixup log tailnet-routes
+Use only an already authorized phone. No raw adb shell, su or sudo commands.
 
 For a failed service, try system-helper systemctl --failed, then system-helper journalctl -b -u UNIT.
 For a full disk, try system-helper df -h, system-helper du /var/lib and system-helper docker system df.
