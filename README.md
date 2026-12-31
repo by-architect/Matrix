@@ -364,6 +364,42 @@ The shell can edit **all checkouts under `Matrix/branches`** at `/sandbox/Projec
 
 The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. From anywhere else the shell opens in `/sandbox` for diagnostics. If you first create `Matrix/branches` after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
 
+#### Test builds in a local NixOS VM
+
+On **mjolnir** and **nebuchadnezzar**, run `matrix-test` from the host terminal or inside `matrix shell config`. Each machine starts its own VM on the first connection. The configured developer and the agent in that shell have **root access inside the guest**. Host diagnostics still use `system-helper`.
+
+From a Matrix checkout, try these commands.
+
+```sh
+matrix-test start
+matrix-test build
+matrix-test logs build
+matrix-test run id
+matrix-test run nix eval --impure --file tests/matrix-test-vm.nix
+matrix-test logs -b -u nix-daemon -n 50
+matrix-test shell
+```
+
+- `matrix-test build` copies the current checkout and builds the test guest's NixOS system. It streams the output and returns the build's exit code. For other targets use `matrix-test build nixpkgs#hello` or `matrix-test build .#myPackage` in a project that provides that output.
+- `matrix-test sync` replaces the guest's `/work` with the current Git checkout. Both sync and build include uncommitted edits and new files visible to Git. They skip deleted files, ignored new files, `.git`, submodule contents and `secrets/`. Check for sensitive files before copying. The VM has its own Nix store and receives no host vault or hardware configuration. Use fixtures for tests that need those inputs.
+- `matrix-test run COMMAND ...` and `matrix-test shell` use the existing `/work`. Use `exit` to leave the terminal. All sessions on the same machine share one guest. Finish a build before replacing its checkout.
+- `matrix-test logs` accepts guest `journalctl` options, including `-f`. For a startup failure, use `system-helper journalctl -b -u matrix-test-vm.service` inside the config shell.
+- `matrix-test stop` powers off the guest and **discards its files, build cache and logs**. The next connection starts fresh. A host reboot or restart of the VM service also clears the guest.
+
+To add it to another NixOS host, use this in `hosts/<name>/default.nix` with the same local user as OpenShell.
+
+```nix
+imports = [ ../../matrix/system/matrix-test ];
+services.test-vm = {
+  inherit user;
+  cores = 2;
+  memorySize = 4096;
+  diskSize = 65536;
+};
+```
+
+Only the user is required. The example shows the defaults in MiB for memory and the growing disk. QEMU uses KVM when available. The first connection can take several minutes while the service creates the guest's store image. The client uses a private Unix socket and a dedicated key generated on the host. There is no host SSH port for the VM, forwarded agent or shared filesystem. The VM can download build inputs from the internet using public DNS (Quad9 and Cloudflare). The service blocks loopback, link-local, private and Tailscale address ranges with systemd IP filters.
+
 #### Read-only system help
 
 Every Matrix NixOS host has the `config` shell, even without a development checkout. The [system-helper skill](matrix/shell-skills/system-helper/SKILL.md) guides the agent through checks and suggests commands for live repairs. For direct checks, run `matrix shell config system-helper report` from the host or open `matrix shell config` and run these commands **inside** it. Replace `mjolnir` with a name from the first command.

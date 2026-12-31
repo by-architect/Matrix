@@ -76,6 +76,7 @@ in
     ../../matrix/system/tailscale.nix
 
     # ── System services ─────────────────────────────────────────────────────
+    ../../matrix/system/matrix-test      # disposable local NixOS build guest
     # What the agent tools may do on this machine: status, files, logs,
     # backups, music installs (matrix-agent-host, reached over SSH with the
     # agent's own restricted key).
@@ -616,6 +617,8 @@ in
   services.stemdeck.user = user;
   services.synapse.user = user;      # every bridge too
   services.serverApps.user = user;   # ~/Storage/Data/AppData/server, where they all keep their data
+  services.test-vm.user = user;
+
   services.openshell.user = user;
   # The shell can start before the first project sync. Leave existing permissions alone.
   systemd.tmpfiles.rules = [
