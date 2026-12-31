@@ -12,6 +12,8 @@
 #          services.test-vm.user = user;
 # No guest starts until requested. Each shell reserves its own guest.
 # In Matrix, import ../../matrix/system/matrix-test to include the client.
+# Use matrix-test view --pick on a graphical host to control a test desktop.
+# Test desktops allow passwordless administration inside the guest.
 #
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing system service.

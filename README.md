@@ -378,7 +378,20 @@ matrix-test logs -b -u nix-daemon -n 50
 matrix-test stop
 ```
 
-For a new reservation, the client compares available RAM, CPU load and free disk on the local host and configured peers. Unavailable peers are skipped. The host checks capacity again while assigning an idle disk or creating another. Only the requesting shell can operate its running guest. Commands in that shell reuse the reservation, even if another host becomes less busy. A failed launch releases it. `list` shows hosts, disk names and occupancy without starting VMs. `status` shows your own reservation.
+For a new reservation, the client compares available RAM, CPU load and free disk on the local host and configured peers. Unavailable peers are skipped. The host checks capacity again while assigning an idle disk or creating another. The requesting shell keeps the reservation until it stops the guest or exits. A failed launch releases it.
+
+**Find a session.** `matrix-test list` shows resources, saved disks and running sessions across hosts without starting VMs. Each reservation gets an ID such as `nebuchadnezzar-minimal`, `nebuchadnezzar-minimal-1` or `mjolnir-desktop-1`. The counter advances separately for each host and profile. Restarting a saved disk in a new reservation gives it a fresh ID. Use `matrix-test status` for this shell or `matrix-test status ID` for a particular session.
+
+Use `--pick` after an action to select an eligible target. The picker for `view` shows ready desktops on all configured hosts. Guest commands, logs, snapshots and stopping stay with the owning shell. Commands that can start a guest also offer automatic profile selection and stopped disks. `destroy --pick` lists only stopped disks. Press Escape to cancel.
+
+```sh
+matrix-test list --pick
+matrix-test status --pick
+matrix-test run --pick id
+matrix-test logs --pick build
+matrix-test create review --pick
+matrix-test stop --pick
+```
 
 | Profile | What starts on request |
 | --- | --- |
@@ -415,7 +428,19 @@ matrix-test screenshot desktop screen.png
 matrix-test view desktop
 ```
 
-Use `view` in a graphical host terminal. To watch and control an agent's guest from a separate terminal, run `matrix-test share desktop` in the owning shell, then `matrix-test view --ticket` on the host and paste the private ticket. A ticket grants desktop access until replaced or the reservation ends. No host window opens automatically. `logs` reads the guest journal. For startup failures check `system-helper --host NAME journalctl -b -u matrix-test-vm.service -n 30` in the config shell.
+**Watch an agent's desktop.** In a graphical terminal on either configured host, use any of these commands. The viewer can send keyboard and mouse input. Closing it leaves the reservation with the agent.
+
+```sh
+matrix-test view --pick
+matrix-test view mjolnir-desktop-1
+matrix-test view ui-test
+```
+
+Use the ID from `list`, a unique saved disk name, or an agent name set by `matrix-test start --agent ui-test desktop`. Use the ID or picker if two agents have the same name. The host account connects through a dedicated socket outside the sandbox. No ticket is needed. The older `share` and `view --ticket` commands still work.
+
+**Guest passwords.** The test desktops log in as `tester`, skip the login keyring and allow unattended sudo and local desktop administration. Xfce's locking screensaver is disabled. Treat access to the desktop or a ticket as administrative access inside the guest. SSH still requires the reservation key. For a password-specific NixOS test, import the desktop profile, set `matrixTest.passwordTests = true;` in the test node and supply test-only credentials.
+
+No host window opens automatically. `logs` reads the guest journal. For startup failures check `system-helper --host NAME journalctl -b -u matrix-test-vm.service -n 30` in the config shell.
 
 **Save and release.** The first start prepares a shared read-only store image for that profile. Each guest has its own growing QCOW2 overlay. `stop desktop` releases one reservation. Plain `stop` and exiting the owning shell release all its guests, keeping the disks, files and build caches. A lost connection also releases the guest after the heartbeat timeout. A later reservation may reuse that disk. Keep private data out of it.
 

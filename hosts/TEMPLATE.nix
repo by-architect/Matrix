@@ -194,6 +194,7 @@ in
   # services.test-vm.user = user;
   # services.test-vm.peers.builder = { inherit (net.peers.builder) ip user sshPort; };
   # matrix-test build uses a headless VM. Request a desktop with matrix-test start desktop.
+  # On a graphical host, matrix-test view --pick shows running desktops on trusted hosts.
   # Closing this shell frees the guest and preserves its disk.
 
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
