@@ -2373,6 +2373,14 @@ Commands: `:ws-tab-route tor|vpn:NAME|dns|off`, `:ws-route tor|vpn:NAME|dns|off`
 <details>
 <summary><h3>tmux</h3></summary>
 
+| Open | Session defaults | Focused directory and environment |
+| --- | --- | --- |
+| Pane below | **Alt+B** | **Alt+Shift+B** |
+| Pane on the right | **Alt+O** | **Alt+Shift+O** |
+| Window | **Alt+T** | **Alt+Shift+T** |
+
+With Shift, tmux uses the focused pane’s current directory and the exported variables from its last Matrix zsh or OpenShell Bash prompt. For example, activate a Python virtual environment and press **Alt+Shift+O** to use it in a second pane. A pane without the shell hook supplies its initial environment when available. Each new pane keeps its own terminal and tmux identity.
+
 Press **Alt+0** to reload tmux and reread `.zshrc` in every Matrix zsh shell on that tmux server. A shell running a command waits until you return to the prompt. Unfinished input stays in place.
 
 After installing this shortcut for the first time, press **Alt+0** to load the new binding. In zsh shells that were already open, run `source "${ZDOTDIR:-$HOME}/.zshrc"` once to enable future reloads.

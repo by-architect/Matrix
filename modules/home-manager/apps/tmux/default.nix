@@ -191,6 +191,9 @@ in
   config = {
     home.packages = [ saveScript ];
 
+    programs.zsh.initContent = lib.mkIf config.programs.zsh.enable
+      (lib.mkAfter (builtins.readFile ./pane-env.sh));
+
     # The regular save. A timer instead of tmux-continuum, whose save only
     # runs while a terminal is attached and showing its status line.
     systemd.user.services.tmux-save = {
@@ -395,16 +398,30 @@ in
         bind -n H if-shell -F '${codexNormal}' 'send-keys F6' 'send-keys H'
         bind -n L if-shell -F '${codexTasks}' 'send-keys Escape' 'send-keys L'
 
-        # Windows
+        # Matrix zsh loads this hook in .zshrc. OpenShell uses Bash and
+        # receives just tmux.conf, so load it once at the first prompt.
+        if-shell -F '#{m:*/bash,#{default-shell}}' {
+          set -g @matrix-pane-env '${builtins.readFile ./pane-env.sh}'
+          if-shell -F '#{==:#{PROMPT_COMMAND},}' {
+            set-environment -g PROMPT_COMMAND 'unset PROMPT_COMMAND; source <(tmux show-options -gqv @matrix-pane-env)'
+          }
+        }
+
+        # Let tmux choose the normal session directory and environment.
+        # With Shift, expand the source pane IDs first and let tmux resolve
+        # the path in the new-window/split-window command (no shell quoting).
         bind -n M-k next-window
         bind -n M-j previous-window
-        bind -n M-t new-window -c "#{pane_current_path}"
+        bind -n M-t new-window
+        bind -n M-T run-shell -C 'new-window -c "##{pane_current_path}" -e MATRIX_TMUX_FROM=#{pane_id}:#{pane_pid}'
         bind -n M-J swap-window -t -1 \; select-window -t -1
         bind -n M-K swap-window -t +1 \; select-window -t +1
 
         # Panes
-        bind -n M-o split-window -h -c "#{pane_current_path}"
-        bind -n M-b split-window -v -c "#{pane_current_path}"
+        bind -n M-o split-window -h
+        bind -n M-b split-window -v
+        bind -n M-O run-shell -C 'split-window -h -c "##{pane_current_path}" -e MATRIX_TMUX_FROM=#{pane_id}:#{pane_pid}'
+        bind -n M-B run-shell -C 'split-window -v -c "##{pane_current_path}" -e MATRIX_TMUX_FROM=#{pane_id}:#{pane_pid}'
         bind -n M-l select-pane -t :.+
         bind -n M-h select-pane -t :.-
         bind -n M-w kill-pane

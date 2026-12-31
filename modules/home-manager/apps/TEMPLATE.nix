@@ -21,7 +21,8 @@
 # Type "+y after selecting text or "+yy to copy the current line.
 #
 #   imports = [ ../../modules/home-manager/apps/tmux ];
-# Press Alt+O to split the window and Alt+H to move back. Blue arrows point
+# Alt+O splits right, Alt+B splits down and Alt+T opens a window. Hold Shift
+# to copy the focused directory and exports. Alt+H moves back. Blue arrows point
 # into the focused pane. The blue box left of the clock shows the short hostname.
 # With Matrix zsh, Alt+0 reloads tmux and rereads .zshrc at each open prompt.
 #

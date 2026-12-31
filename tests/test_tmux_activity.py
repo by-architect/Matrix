@@ -34,6 +34,7 @@ let
   activity = import ./modules/home-manager/services/tmux-activity { inherit config lib pkgs; };
 in {
   inherit (config.programs.tmux) sharedConfig extraConfig;
+  ghostty = (import ./modules/home-manager/apps/ghostty { inherit config lib; }).config.programs.ghostty.settings.keybind;
   watcher = activity.config.systemd.user.services.tmux-activity-watcher.Service.ExecStart;
 }
 """
@@ -94,6 +95,51 @@ class TmuxActivity(unittest.TestCase):
         self.wait_for(lambda: self.status(fmt="#{E:@matrix-agent}") == "codex")
         self.tmux("send-keys", "C-l")
         self.wait_for(lambda: not self.status(fmt="#{E:@matrix-agent}"))
+
+    @unittest.skipUnless(shutil.which("zsh"), "requires zsh")
+    def test_zsh_pane_shortcuts(self):
+        self.tmux("set-option", "-g", "default-shell", shutil.which("zsh"))
+        self.tmux("set-environment", "ZDOTDIR", self.home)
+        (self.home / ".zshrc").write_text((ROOT / "modules/home-manager/apps/tmux/pane-env.sh").read_text())
+        self.check_pane_shortcuts()
+
+    def test_bash_pane_shortcuts(self):
+        self.check_pane_shortcuts()
+
+    def check_pane_shortcuts(self):
+        keyboard, _, _ = self.attach()
+        work = self.home / "project $HOME 'quoted' #1"
+        work.mkdir()
+        self.tmux("set-environment", "SAMPLE", "default")
+        self.tmux("set-environment", "REMOVE_ME", "default")
+        self.tmux("new-window", "-c", work)
+        self.wait_for(lambda: self.status("%1", "#{@matrix-env}"))
+        self.tmux("send-keys", r"export SAMPLE=$'pane = $HOME\nsecond line'; unset REMOVE_ME", "Enter")
+        self.tmux("send-keys", "sleep 30", "Enter")
+        self.wait_for(lambda: self.status("%1", "#{pane_current_command}") == "sleep")
+
+        for key in "OoBbTt":
+            with self.subTest(key=key):
+                self.assertIn(f"alt+shift+{key.lower()}=unbind", self.settings["ghostty"])
+                os.write(keyboard, b"\x1b" + key.encode())
+                self.wait_for(lambda: self.tmux("display-message", "-p", "#{pane_id}") != "%1")
+                pane = self.tmux("display-message", "-p", "#{pane_id}")
+                self.wait_for(lambda: self.status(pane, "#{@matrix-env}"))
+                self.assertEqual(self.status(pane, "#{pane_current_path}"),
+                                 str(work if key.isupper() else self.home))
+                self.assertEqual(self.status(pane, "#{window_id}") != self.status("%1", "#{window_id}"),
+                                 key.lower() == "t")
+                self.assertEqual(int(self.status(pane, "#{pane_left}")) > 0, key.lower() == "o")
+                self.assertEqual(int(self.status(pane, "#{pane_top}")) > 0, key.lower() == "b")
+                result = self.home / key
+                self.tmux("send-keys", f'printf "%s|%s|%s" "$TMUX_PANE" "$SAMPLE" "$REMOVE_ME" > ~/{key}', "Enter")
+                self.wait_for(lambda: result.exists() and result.stat().st_size)
+                expected = "pane = $HOME\nsecond line|" if key.isupper() else "default|default"
+                self.assertEqual(result.read_text(), f"{pane}|{expected}")
+                self.tmux("kill-pane", "-t", pane)
+                self.tmux("select-pane", "-t", "%1")
+                while select.select([keyboard], [], [], 0)[0]:
+                    os.read(keyboard, 65536)
 
     def reload_client(self):
         config = self.home / ".config/tmux/tmux.conf"
