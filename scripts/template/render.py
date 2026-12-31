@@ -625,7 +625,7 @@ def host_template():
         "in",
         "{",
         "  imports = [",
-        "    (import ../../matrix/helpers/hardware-configuration.nix /etc/nixos/hardware-configuration.nix)",
+        "    # Keep hardware-configuration.nix or disk.nix in /etc/nixos. Add hibernation.nix there if needed.",
         "",
         rule("    ", "Every machine"),
         "    ../../modules/system/rules/sudo-rules.nix   # passwordless sudo: no rules until services.sudo.rules names sets",

@@ -7,9 +7,9 @@
 #      repo (without .git, and without an old secrets/ folder, which nothing
 #      reads now) to a temp folder, so new files that git does not track yet
 #      are seen too.
-#   2. Evaluates each host's system derivation from that copy. The copy's own
-#      /etc/nixos/hardware-configuration.nix belongs to THIS machine, so other
-#      hosts get stand-in disks to get past their mounts: "/" and each drive
+#   2. Evaluates each host's system derivation from that copy. Only this
+#      machine gets the hardware files from /etc/nixos. Other hosts get
+#      stand-in disks to get past their mounts: "/" and each drive
 #      drive-recover remounts (it checks that they are in fileSystems).
 #   3. Prints "ok <host>" or the error for each one; exits 1 if any failed.
 #   4. A phone (a host whose host file says matrix.machine.system =
@@ -93,14 +93,15 @@ for host in "${HOSTS[@]}"; do
     continue
   fi
   if [ "$host" = "$THIS" ]; then
-    extra='[ ]'
+    extra='{ }'
   else
-    extra='[ ({ lib, config, ... }: { fileSystems = lib.mkForce ({ "/" = { device = "/dev/sda1"; fsType = "ext4"; }; }
-      // lib.genAttrs (lib.attrByPath [ "services" "drive-recover" "drives" ] [ ] config) (_: { device = "/dev/sdb1"; fsType = "ext4"; })); }) ]'
+    extra='{ specialArgs.matrixHardwareDirectory = null;
+      modules = [ ({ lib, config, ... }: { fileSystems = lib.mkForce ({ "/" = { device = "/dev/sda1"; fsType = "ext4"; }; }
+      // lib.genAttrs (lib.attrByPath [ "services" "drive-recover" "drives" ] [ ] config) (_: { device = "/dev/sdb1"; fsType = "ext4"; })); }) ]; }'
   fi
   expr="
       let f = builtins.getFlake \"path:$TMP\";
-      in (f.nixosConfigurations.$host.extendModules { modules = $extra; }).config.system.build.toplevel"
+      in (f.nixosConfigurations.$host.extendModules $extra).config.system.build.toplevel"
   if [ "$BUILD" = 1 ]; then
     # --keep-going: one failing script should not hide the next one's error.
     run=(nix build --impure --no-link --keep-going --print-out-paths --expr "$expr")

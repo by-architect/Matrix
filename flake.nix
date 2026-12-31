@@ -31,9 +31,7 @@
     };
     zen-browser.url = "github:0xc000022070/zen-browser-flake";
 
-    # Disk layouts written as Nix: a host that imports its module (osiris)
-    # describes its partitions in its own folder, and nixos-anywhere makes
-    # them when it installs the machine over SSH.
+    # The local hardware loader enables disko for /etc/nixos/disk.nix.
     disko = {
       url = "github:nix-community/disko/latest";
       inputs.nixpkgs.follows = "nixpkgs";
@@ -103,6 +101,7 @@
           specialArgs = { inherit inputs system; pkgs-unstable = pkgsUnstable.${system}; hostName = name; };
           modules = [
             (hostModule name)
+            ./matrix/helpers/local-hardware.nix
             ./matrix/system/system-helper
             home-manager.nixosModules.home-manager
           ];

@@ -23,6 +23,8 @@ let
   '';
   system = nixpkgs.lib.nixosSystem {
     modules = [
+      # A previously migrated main/host may still import the generated file.
+      (load sample)
       (load sample)
       { system.stateVersion = "25.05"; boot.loader.grub.devices = [ "/dev/sda" ]; }
     ];
@@ -38,7 +40,7 @@ let
     pkgs-unstable = system.pkgs;
     hostName = "nebuchadnezzar";
   };
-  hibernation = ../hosts/nebuchadnezzar/hibernation.nix;
+  hibernation = ../scripts/hardware/hibernation.nix;
   zram = ../modules/system/hardware/common/zram.nix;
   laptopWith = extra: (system.extendModules {
     modules = [ hibernation zram { hardware.zram = host.hardware.zram; } extra ];
@@ -53,7 +55,7 @@ assert builtins.elem "nvme" config.boot.initrd.availableKernelModules;
 assert config.fileSystems."/".device == "/dev/disk/by-label/sample";
 assert builtins.all (check: check.assertion) config.assertions;
 assert config.boot.resumeDevice == "" && builtins.all (s: s.priority == null) config.swapDevices;
-assert builtins.elem hibernation host.imports && builtins.elem zram host.imports;
+assert !(builtins.elem hibernation host.imports) && builtins.elem zram host.imports;
 assert laptop.boot.initrd.luks.devices.swap.crypttabExtraOpts == [ "tpm2-device=auto" ];
 assert builtins.elem "resume=/dev/disk/by-uuid/unlocked-swap" laptop.boot.kernelParams;
 assert laptop.zramSwap.priority == 100 && laptop.zramSwap.memoryPercent == 150;

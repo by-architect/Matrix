@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""One-time import of existing Matrix host files into the primary Vaultwarden."""
+"""One-time migrations of Matrix host settings and local NixOS hardware."""
 import argparse
 import importlib.util
 import json
 import os
 from pathlib import Path
 import re
+import socket
 import subprocess
 import sys
 import tempfile
@@ -116,8 +117,12 @@ def split_host_source(path, original, extra):
         if module and module[1] != "matrix/system/machine.nix":
             paths.append(module[1].removesuffix("/default.nix"))
             lines[i] = ""
+        elif entry in ("./disk.nix", "./hibernation.nix", "./hardware-configuration.nix",
+                       "inputs.disko.nixosModules.disko", "/etc/nixos/hardware-configuration.nix") or (
+                entry.startswith("(import ../../matrix/helpers/hardware-configuration.nix ")):
+            raise MigrationError(f"Remove the local hardware import at {path.name}:{i + 1} before migrating.")
         elif re.fullmatch(r"\./[\w-]+\.nix", entry):
-            # Host-local modules (e.g. disk layout) must survive removal of
+            # Other host-local modules must survive removal of
             # the entire host directory. These are standalone expressions.
             local = (path.parent / entry).read_text(encoding="utf-8")
             if re.search(r"(?<![\w./])\.\.?/", local):
@@ -277,7 +282,62 @@ def adb_key(vault, host, doc, item, opened, pending):
     return doc.host_field("adbKey-vault", name, "adbKey")
 
 
-def migrate_host(vault, repo, host, session, disable):
+# These are the only two standalone modules the old importer embedded.
+# Never install a remote machine's files, or run Nix from a vault note as root.
+LOCAL_MODULES = {"nebuchadnezzar": "hibernation.nix", "osiris": "disk.nix"}
+GENERATED_IMPORT = '    (import (matrixRoot + "/matrix/helpers/hardware-configuration.nix") /etc/nixos/hardware-configuration.nix)\n'
+
+
+def install_hardware(target, content):
+    if not os.path.lexists(target):
+        # Write a complete file with root ownership, then link without
+        # replacing anything that appeared since the existence check.
+        subprocess.run(["sudo", "sh", "-ec", """
+            mkdir -p -- "$(dirname -- "$1")"
+            file=$(mktemp "$1.XXXXXX")
+            trap 'rm -f -- "$file"' EXIT
+            cat > "$file"
+            chmod 0644 "$file"
+            ln -T -- "$file" "$1"
+        """, "matrix-hardware", str(target)], input=content.encode(), check=True)
+    if not target.is_file() or target.read_bytes() != content.encode():
+        raise MigrationError(f"Existing {target} differs. Nothing was overwritten. Review it before continuing.")
+
+
+def local_hardware(vault, repo, host, doc, directory):
+    if doc.data["machine"].get("system", "nixos") != "nixos":
+        raise MigrationError("Local hardware files are only used on NixOS.")
+    name = LOCAL_MODULES.get(host)
+    if name != "disk.nix" and not any((directory / f).is_file() for f in ("hardware-configuration.nix", "disk.nix")):
+        raise MigrationError(f"Missing hardware-configuration.nix or disk.nix in {directory}.")
+    source = doc.data.get("hostNix", "")
+    updated = source.replace(GENERATED_IMPORT, "", 1)
+    if name:
+        content = (repo / "scripts/hardware" / name).read_text(encoding="utf-8")
+        block = "    (\n" + content + "\n    )\n"
+        if name == "disk.nix":
+            block = "    inputs.disko.nixosModules.disko\n" + block
+        updated = updated.replace(block, "", 1)
+        if any(marker in updated for marker in ("disko.devices", "inputs.disko.", "boot.resumeDevice",
+                                                "/etc/nixos/hibernation.nix", "/etc/nixos/disk.nix")):
+            raise MigrationError(f"Custom disk or resume settings in main/host. Review them before moving {name}.")
+    if "/etc/nixos/hardware-configuration.nix" in updated:
+        raise MigrationError("Custom hardware import in main/host. Review it before continuing.")
+    if source != updated:
+        vault.check_nix(updated)
+    if name:
+        vault.check_nix(content)
+        install_hardware(directory / name, content)
+        vault.say(f"Verified {directory / name} on {host}.")
+    if source == updated:
+        return doc
+    # Replace only the Nix string. Keep comments, module order and other
+    # hand-edited JSONC byte for byte.
+    _, start, end = doc.members(doc.skip(0))["hostNix"]
+    return vault.ConfigText(doc.text[:start] + json.dumps(updated, ensure_ascii=False) + doc.text[end:])
+
+
+def migrate_host(vault, repo, host, session, disable, hardware_dir):
     server, entry, device, opened, token, user_key = session
     _, found = vault.named_items(opened, "host-" + host)
     if not found:
@@ -285,6 +345,12 @@ def migrate_host(vault, repo, host, session, disable):
     item_id, item = found[0]
     vault.check_note(item_id, item)
     doc = vault.host_document(item, vault.host_login(host, item, opened))
+    if hardware_dir is not None:
+        updated = local_hardware(vault, repo, host, doc, hardware_dir)
+        if updated is not doc:
+            vault.save_config(server, entry, device, token, user_key, item_id, item, updated)
+        vault.say(f"Local hardware ready on {host}.")
+        return
     migrated = doc.data.get("version") == 2
     original = doc
     pending = {}
@@ -355,9 +421,10 @@ def load_vault(repo):
     return vault
 
 
-def migrate(vault, repo, hosts, disabled):
+def migrate(vault, repo, hosts, disabled, hardware_dir=None):
     for host in hosts:
-        if not re.fullmatch(r"[\w][\w.-]*", host) or not (repo / "hosts" / host / "default.nix").is_file():
+        if (not re.fullmatch(r"[\w][\w.-]*", host)
+                or (hardware_dir is None and not (repo / "hosts" / host / "default.nix").is_file())):
             raise MigrationError(f"Expected a checkout host, got {host!r}.")
     if not hosts:
         raise MigrationError("No checkout hosts found.")
@@ -366,7 +433,7 @@ def migrate(vault, repo, hosts, disabled):
     session = vault.primary("config")
     for host in dict.fromkeys(hosts):
         try:
-            migrate_host(vault, repo, host, session, host in disabled)
+            migrate_host(vault, repo, host, session, host in disabled, hardware_dir)
         except (vault.Failure, MigrationError) as error:
             raise MigrationError(f"{host}: {error}") from None
 
@@ -377,8 +444,12 @@ def main(argv=None, *, vault=None):
     parser.add_argument("--all", action="store_true", help="Migrate all checkout hosts, skipping completed ones")
     parser.add_argument("--disable", action="append", default=[], metavar="HOST",
                         help="Include this host and mark it disabled, even if already migrated")
+    parser.add_argument("--local-hardware", action="store_true",
+                        help="Move this NixOS machine's old hardware imports to /etc/nixos")
     args = parser.parse_args(argv)
-    if (args.all and args.hosts) or not (args.all or args.hosts or args.disable):
+    if args.local_hardware and (args.all or args.hosts or args.disable):
+        parser.error("--local-hardware only operates on the current machine. Use it alone.")
+    if (args.all and args.hosts) or not (args.all or args.hosts or args.disable or args.local_hardware):
         parser.error("Give one or more hosts or use --all.")
     repo = Path(__file__).resolve().parents[1]
     try:
@@ -389,7 +460,7 @@ def main(argv=None, *, vault=None):
                 if os.getenv("NX_VAULT_TOOL") == script:
                     raise MigrationError("The nx-vault Python environment needs cryptography.")
                 os.execvpe("nx-vault", ["nx-vault", *sys.argv[1:]], dict(os.environ, NX_VAULT_TOOL=script))
-            if subprocess.run(["nix-instantiate", "--find-file", "nixpkgs/lib"],
+            if not args.local_hardware and subprocess.run(["nix-instantiate", "--find-file", "nixpkgs/lib"],
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
                 pinned = subprocess.check_output([
                     "nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw", "--impure",
@@ -399,7 +470,10 @@ def main(argv=None, *, vault=None):
             vault = load_vault(repo)
         hosts = sorted(p.parent.name for p in (repo / "hosts").glob("*/default.nix")) if args.all else args.hosts
         try:
-            migrate(vault, repo, hosts + args.disable, args.disable)
+            if args.local_hardware:
+                migrate(vault, repo, [socket.gethostname()], [], Path("/etc/nixos"))
+            else:
+                migrate(vault, repo, hosts + args.disable, args.disable)
         except vault.Failure as error:
             raise MigrationError(str(error)) from None
     except (MigrationError, OSError, subprocess.CalledProcessError) as error:

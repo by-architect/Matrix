@@ -27,6 +27,8 @@ let
     (lib.filter (m: m.kind == kind && (lib.hasPrefix "modules/" m.path || lib.hasPrefix "matrix/" m.path)) modules);
   user = (import "${src}/matrix/helpers/network-helper.nix" { }).hosts.${host}.user;
   c = f.nixosConfigurations.${host}.extendModules {
+    # Local disks and hibernation are outside the reusable module catalog.
+    specialArgs.matrixHardwareDirectory = null;
     modules = importable "nixos" ++ [ { home-manager.users.${user}.imports = importable "hm"; } ];
   };
   hmOptions = c.options.home-manager.users.valueMeta.attrs.${user}.configuration.options;

@@ -2017,6 +2017,26 @@ Migration preserves saved overrides and comments. It copies an existing password
 
 The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to turn the pulled settings into a Nix module. Migrated hosts are discovered from the vault even without a host directory. Unmigrated machines continue to use their checkout files. Keep the original files until you have verified the migrated builds. Editing an old host file after migration has no effect.
 
+#### Local NixOS hardware
+
+The [NixOS loader](matrix/helpers/local-hardware.nix) reads the machine's own files from `/etc/nixos` at build time. Keep a backup of these files when reinstalling. Manual NixOS evaluations need `--impure`.
+
+- Keep the generated `hardware-configuration.nix` for drivers, mounts and swap.
+- A disko layout in `disk.nix` brings in disko automatically and can stand alone. If you also generate a hardware file, use `--no-filesystems` to avoid declaring the same mounts twice.
+- Add `hibernation.nix` only where needed. It can extend swap settings from the generated file.
+
+Keep reusable modules such as zram, NVIDIA and fingerprint support in `matrix config <host> --pick` or `--nvim`.
+
+Before the first build with this change, run the following once **on each existing NixOS machine**, as the usual user from the updated checkout.
+
+```sh
+./scripts/migrate-hosts.py --local-hardware
+```
+
+This uses the local hostname and the primary vault. It leaves the generated file alone. On nebuchadnezzar it installs the existing hibernation module, and on osiris it installs the disk layout. It asks for sudo only to create a missing file. It verifies the local copy before removing matching old imports from `main/host`. It leaves other hosts, module selections and login settings alone. The files under `scripts/hardware/` are one-time migration sources. Edit the installed copies for future changes.
+
+If interrupted, rerun the same command before rebuilding. A different local file or customized hardware block needs manual review. Preserve your changes in the local file and remove the corresponding import or inline block from `main/host` once the file is in place. Leave offline machines until they return.
+
 #### Edit a host or one module
 
 Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to search both main sections and every compatible module with fzf. Press Enter to edit or Esc to cancel. Saving writes one hidden `settings` field on the host note. The next build applies the changes.
@@ -2058,7 +2078,7 @@ matrix vault item add key-workstation-adb pub < ~/.android/adbkey.pub
 
 Paths can start with `${home}`, `${homeOf:server}` (replace `server` with another host’s name), or `${cardRoot}` for the phone’s SD card. Matrix resolves these at build time. A saved list or Syncthing folder map replaces the whole corresponding value. Use `[]` or `{}` to clear it. Rebuild peers that read changed shared settings.
 
-After migration, `main/host` contains the root Nix module, including hardware setup, any previous extra module and computed settings. The bridge supplies `matrixRoot` for paths in the current checkout. Keep the module and edit its options in place. For example, the following module illustrates how to set a time zone.
+After migration, `main/host` contains the root Nix module, any previous extra module and computed settings. The bridge supplies `matrixRoot` for paths in the current checkout. Keep the module and edit its options in place. For example, the following module illustrates how to set a time zone.
 
 ```nix
 { lib, ... }:
