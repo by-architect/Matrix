@@ -32,6 +32,7 @@ v = types.ModuleType("vault")
 exec(compile(evaluate(f"import {TOOL} {{ hostConfig = true; }}"), TOOL, "exec"), v.__dict__)
 
 
+migration = runpy.run_path(str(ROOT / "scripts/migrate-hosts.py"))
 DESKTOP = ROOT / "modules/home-manager/desktop/dank-material-shell"
 seed_desktop = runpy.run_path(str(DESKTOP / "seed.py"))["seed"]
 
@@ -626,6 +627,18 @@ class VaultNames(unittest.TestCase):
             self.assertEqual(edit.call_count, 3)
         self.assertFalse(self.writes)
 
+    def migrate(self, *args, fail=False):
+        out = io.StringIO()
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache.parent),
+                        MATRIX_VAULT_ACCESS=v.ACCESS_FILE, MATRIX_VAULT_FILE=v.COPY_FILE), \
+                patch.object(v, "api_login", wraps=v.api_login) as login, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = migration["main"](args, vault=v)
+        self.message = out.getvalue()
+        self.assertEqual(code, int(fail), self.message)
+        self.assertNotIn("hidden sample", self.message)
+        self.assertEqual(login.call_count, 1)
+
     def test_migrate_all_hosts_then_evaluate_without_a_hosts_directory(self):
         hosts = sorted(p.parent.name for p in (ROOT / "hosts").glob("*/default.nix"))
         for host in hosts:
@@ -641,10 +654,10 @@ class VaultNames(unittest.TestCase):
         self.add("config-services", fields=self.fields(settings='{"card":"ABCD-1234"}'))
         self.cli("pull")
         before = json.loads(evaluate("builtins.toJSON (import ./matrix/helpers/machines.nix {})", self.cache))
-        self.config("--migrate")
+        self.migrate("--all")
         writes = list(self.writes)
         self.assertEqual(len(writes), len(hosts) + 3)
-        self.config("--migrate")
+        self.migrate("--all")
         self.assertEqual(self.writes, writes)
         self.cli("pull")
         for name in hosts:
@@ -716,28 +729,42 @@ class VaultNames(unittest.TestCase):
             cwd=ROOT, env=env, text=True)
         self.assertEqual(names.splitlines(), sorted(name for name in before if before[name]["system"] == "android"))
 
-    def test_only_regular_primary_builds_migrate_the_target_once(self):
-        phone = self.add("host-samsung", fields=self.fields(user="example"))
-        self.add("host-logos", fields=self.fields(user="example"))
+    def test_builds_never_run_the_one_time_migration(self):
+        self.add("host-samsung", fields=self.fields(user="example", password="hidden sample"))
         with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="samsung", MATRIX_CONFIG_REPO=str(ROOT),
-                        MATRIX_CONFIG_ACTION="security-update", XDG_RUNTIME_DIR=str(self.cache.parent)):
-            self.cli("pull")
-            self.assertFalse(self.writes)
-            os.environ["MATRIX_CONFIG_ACTION"] = "build"
-            v.write_private(v.SERVERS_FILE, ["https://primary.example.invalid", SERVER])
-            self.cli("pull")
-            self.assertFalse(self.writes)
-            with patch.object(v, "fetch", side_effect=v.Unreachable("offline")):
+                        XDG_RUNTIME_DIR=str(self.cache.parent)):
+            for action in ("build", "update", "security-update"):
+                # Older installed workers may still export the action.
+                os.environ["MATRIX_CONFIG_ACTION"] = action
                 self.cli("pull")
                 self.assertNotIn("settings", self.saved("host-samsung"))
-            v.write_private(v.SERVERS_FILE, [SERVER])
-            self.cli("pull")
-            self.assertEqual(self.writes, [phone])
-            self.assertNotIn("settings", self.saved("host-logos"))
-            self.assertEqual(json.loads(self.saved("host-samsung")["settings"])["version"], 2)
-            os.environ["MATRIX_CONFIG_ACTION"] = "update"
-            self.cli("pull")
-            self.assertEqual(self.writes, [phone])
+                self.assertFalse(self.writes)
+        for host_config in ("true", "false"):
+            program = evaluate(f"import {TOOL} {{ hostConfig = {host_config}; }}")
+            self.assertNotIn("migrate_host", program)
+            self.assertNotIn("--migrate", program)
+            self.assertNotIn("MATRIX_CONFIG_ACTION", program)
+
+    def test_migration_resumes_after_login_limit_and_skips_completed_hosts(self):
+        completed = ("logos", "mjolnir", "nebuchadnezzar")
+        for host in completed:
+            doc = {"version": 2, "host": {}, "hostNix": "{ ... }: {}",
+                   "machine": {"system": "nixos", "architecture": "x86_64"},
+                   "user": {"name": "example"}, "modules": {}}
+            self.add("matrix-host-" + host, fields=self.fields(settings=json.dumps(doc)))
+        osiris = self.add("matrix-host-osiris", fields=self.fields(user="example", hashedPassword="hidden sample"))
+        phone = self.add("matrix-host-samsung", fields=self.fields(user="example"))
+        self.http.side_effect = lambda *args, **kw: (429, {"message": "Too many login requests"})
+        self.migrate("--all", fail=True)
+        self.assertIn("Too many login requests", self.message)
+        self.assertNotIn("refused the API key", self.message)
+        self.assertEqual(self.http.call_count, 1)
+        self.assertFalse(self.writes)
+        self.http.side_effect = self.request
+        self.migrate("--all")
+        self.assertEqual(self.writes, [self.saved("key-osiris-hashed-password")["_id"], osiris, phone])
+        for host in completed:
+            self.assertIn(f"Skipping {host}", self.message)
 
     def test_migrate_preserves_comments_overrides_and_extra_nix(self):
         source = """{
@@ -750,7 +777,7 @@ class VaultNames(unittest.TestCase):
           }
         }"""
         host = self.add("matrix-host-samsung", fields=self.fields(settings=source, password="hidden sample"))
-        self.config("samsung", "--migrate")
+        self.migrate("samsung")
         text = v.open_item(self.ciphers[host], self.key, {})["settings"]
         self.assertIn('/* login */ "key-samsung-password"', text)
         self.assertIn("// keep disabled", text)
@@ -761,22 +788,22 @@ class VaultNames(unittest.TestCase):
         self.assertFalse(spec["enabled"])
         self.assertFalse(spec["options"]["programs"]["tailscale"]["tailnetOnly"])
         self.config("samsung", "main/host", stdin="", fail=True)
-        self.config("samsung", "--migrate")
+        self.migrate("samsung")
         self.assertEqual(len(self.writes), 2)
 
     def test_login_migration_refuses_collision_and_recovers_after_interruption(self):
         host = self.add("host-samsung", fields=self.fields(user="example", password="hidden sample"))
         other = self.add("key-samsung-password", fields=self.fields(key="other"))
-        self.config("samsung", "--migrate", fail=True)
+        self.migrate("samsung", fail=True)
         self.assertIn("key-samsung-password", self.message)
         self.assertFalse(self.writes)
         self.ciphers.pop(other)
         self.reject = host
-        self.config("samsung", "--migrate", fail=True)
+        self.migrate("samsung", fail=True)
         self.assertEqual(self.writes, [other])
         self.assertNotIn("settings", v.open_item(self.ciphers[host], self.key, {}))
         self.reject = None
-        self.config("samsung", "--migrate")
+        self.migrate("samsung")
         self.assertEqual(self.writes, [other, host])
 
     def test_config_vim_only_opens_selected_json_and_keeps_the_other_settings(self):

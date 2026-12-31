@@ -419,8 +419,7 @@ EVERY_MACHINE_SETTINGS = r'''
 
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
-  # Once the host file and vault note are ready, run matrix config <name> --migrate.
-  # Later builds use the vault. Run matrix config <name> --pick to choose a section with fzf.
+  # Run matrix config <name> --pick to choose a section with fzf.
   # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.

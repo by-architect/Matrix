@@ -275,8 +275,8 @@ def resolve_target(args, opened):
     return name, None, {}
 
 
-def verify_changes(server, entry, device, changes):
-    latest, left, _, _ = fetch(server, entry, device)
+def verify_changes(server, entry, device, changes, *, token=None):
+    latest, left, _, _ = fetch(server, entry, device, token=token)
     by_id = dict(latest)
     for item_id, name, expected in changes:
         saved = by_id.get(item_id)

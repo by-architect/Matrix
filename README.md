@@ -1999,9 +1999,15 @@ Run `matrix vault pull` before using a server script or a manual build. The rebu
 
 #### Migrate existing hosts
 
-After installing the updated Matrix command, the first `matrix build` or `matrix update` with access to the primary Vaultwarden migrates the target host before evaluation. Security updates, backups and offline builds skip migration. Run `matrix config --migrate` to move all checkout hosts immediately, or `matrix config workstation --migrate` to move just one. Use a trusted, current checkout in `~/Matrix` or set `MATRIX_CONFIG_REPO`. Each host needs an existing `host-<host>` note in the Matrix folder.
+Run the [one-time migration script](scripts/migrate-hosts.py) from a trusted checkout on a machine with access to the primary Vaultwarden. The script uses the vault client from that checkout, so you can run it before rebuilding. Builds, updates and vault pulls never start the migration. Each host needs an existing `host-<host>` note in the Matrix folder.
 
-Migration works one host at a time. It reads the original host files, keeps saved overrides and comments, and verifies each write. If interrupted, rerun the command. It skips completed hosts. An existing password or hash is copied to `key-workstation-password` or `key-workstation-hashed-password` and verified before the host starts using it. A conflicting key stops migration. Explicit key choices stay in place. The old login fields remain for rollback. Change the dedicated key for future password updates.
+```sh
+./scripts/migrate-hosts.py --all
+```
+
+To move only selected hosts, pass their names instead of `--all`, for example `./scripts/migrate-hosts.py workstation server`. The script signs in once for the whole batch and verifies each write. If interrupted, rerun the same command. It skips completed hosts. If Vaultwarden reports too many login requests, wait for the limit to clear before retrying.
+
+Migration preserves saved overrides and comments. It copies an existing password or hash to `key-workstation-password` or `key-workstation-hashed-password` and verifies the key before the host starts using it. A conflicting key stops migration. Explicit key choices stay in place. The old login fields remain for rollback. Change the dedicated key for future password updates.
 
 The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to turn the pulled settings into a Nix module. Migrated hosts are discovered from the vault even without a host directory. Unmigrated machines continue to use their checkout files. Keep the original files until you have verified the migrated builds. Editing an old host file after migration has no effect.
 

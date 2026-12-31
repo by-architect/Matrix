@@ -50,7 +50,7 @@ def check_nix(source):
         raise Failure(f"Invalid Nix{where}. Nothing changed.")
 
 
-def config_options(repo, host, module="", check=None, schemas=None, machine=None, migrate=None):
+def config_options(repo, host, module="", check=None, schemas=None, machine=None):
     # The checkout supplies declarations, never the live vault or any of
     # the host's credentials. Keep even edited JSON out of argv and stderr.
     program = repo / "matrix/system/nx-vault/config-options.nix"
@@ -62,13 +62,6 @@ def config_options(repo, host, module="", check=None, schemas=None, machine=None
            "MATRIX_VAULT_FILE": "/dev/null/matrix-vault", "MATRIX_VAULT_ACCESS": "/dev/null/matrix-access"}
     try:
         with tempfile.TemporaryDirectory(prefix="matrix-options-", dir=os.getenv("XDG_RUNTIME_DIR") or "/dev/shm") as work:
-            if migrate is not None:
-                # Only the names of imported modules and a placeholder user
-                # are needed to locate option declarations in the old file.
-                cmd += ["--argstr", "migrate", json.dumps(migrate)]
-                sample = Path(work, "sample.json")
-                sample.write_text(json.dumps({"version": 3, "items": {"host-" + host: {"user": "example"}}}))
-                env["MATRIX_VAULT_FILE"] = str(sample)
             if check is not None or schemas is not None:
                 path = Path(work, "options.json")
                 path.touch(mode=0o600)
@@ -265,7 +258,7 @@ def pick_config(host, paths):
     return selected
 
 
-def configure_host(host, module, pick=False, migrate=False):
+def configure_host(host, module, pick=False):
     repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
     if not re.fullmatch(r"[\w][\w.-]*", host) or host in ("add", "create", "remove"):
         raise Failure("Expected an existing host name.")
@@ -280,11 +273,6 @@ def configure_host(host, module, pick=False, migrate=False):
     migrated = doc.data.get("version") == 2
     if not migrated and not (repo / "hosts" / host / "default.nix").is_file():
         raise Failure("No migrated configuration or host file. Check the name or MATRIX_CONFIG_REPO.")
-    if migrate:
-        if migrated:
-            say(f"{host} is already migrated.")
-            return 0
-        return migrate_host(repo, host, doc, server, entry, device, opened, token, user_key, item_id, item)
     machine = doc.data["machine"]
     selected = {}
     info = None
@@ -361,7 +349,7 @@ def save_config(server, entry, device, token, user_key, item_id, item, doc):
 
     name = item["name"]
     edit_item(server, entry, token, user_key, item_id, name, update, expected=item)
-    verify_changes(server, entry, device, [(item_id, name, {"name": name, "settings": doc.text})])
+    verify_changes(server, entry, device, [(item_id, name, {"name": name, "settings": doc.text})], token=token)
 
 
 def changed_settings(host, item):
@@ -402,15 +390,6 @@ def sync_host_config(host, server, entry, device, opened, left, token, user_key)
     item_id, item = found[0]
     configured = listed_servers()
     writable = configured and server == configured[0] and not is_bitwarden(server)
-    if writable and os.getenv("MATRIX_CONFIG_ACTION") in ("build", "update"):
-        check_note(item_id, item)
-        doc = host_document(item, host_login(host, item, opened))
-        if doc.data.get("version") != 2:
-            if left["unreadable"] or not re.fullmatch(r"[\w][\w.-]*", host):
-                raise Failure("Cannot safely migrate this host. Check the name and unreadable vault items.")
-            repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
-            migrate_host(repo, host, doc, server, entry, device, opened, token, user_key, item_id, item)
-            return True
     updated = changed_settings(host, item)
     if not updated:
         return False
@@ -431,26 +410,14 @@ def sync_host_config(host, server, entry, device, opened, left, token, user_key)
 
 def config_main():
     parser = argparse.ArgumentParser(prog="matrix config", description="Edit an existing host or one module in Vim.")
-    parser.add_argument("host", nargs="?")
+    parser.add_argument("host")
     parser.add_argument("module", nargs="?", help="main/host (Nix), main/matrix (JSONC), or a module name or path")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--pick", action="store_true", help="Choose a configuration with fzf")
-    mode.add_argument("--migrate", action="store_true", help="Import one host or all checkout hosts into Vaultwarden")
+    parser.add_argument("--pick", action="store_true", help="Choose a configuration with fzf")
     args = parser.parse_args()
     try:
-        if args.module and (args.pick or args.migrate):
-            raise Failure("Choose a module, --pick or --migrate.")
-        if not args.host:
-            if not args.migrate:
-                raise Failure("Expected a host name.")
-            repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
-            hosts = sorted(path.parent.name for path in (repo / "hosts").glob("*/default.nix"))
-            if not hosts:
-                raise Failure("No checkout hosts to migrate. Check MATRIX_CONFIG_REPO.")
-            for host in hosts:
-                configure_host(host, None, migrate=True)
-            return 0
-        return configure_host(args.host, args.module, args.pick, args.migrate)
+        if args.module and args.pick:
+            raise Failure("Choose a module or --pick.")
+        return configure_host(args.host, args.module, args.pick)
     except Failure as error:
         say(f"matrix config: {error}")
         return 1
