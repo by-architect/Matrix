@@ -213,7 +213,7 @@ class ProjectShellTest(unittest.TestCase):
             s.enter("codex")
         command = execute.call_args.args[1]
         self.assertEqual(command[-3:], ["--", "codex", "--no-daemon"])
-        self.assertIn("ADB_SERVER_SOCKET=tcp:host.openshell.internal:5037", command)
+        self.assertFalse(any(arg.startswith("ADB_SERVER_SOCKET=") for arg in command))
 
     def test_plain_codex_setting_is_applied_only_in_the_sandbox_when_needed(self):
         s = shell.Session(self.gateway, "Sample")
@@ -466,16 +466,16 @@ redo = ["ctrl-r"]
         s.port = "18000"
         s.create()
         self.assertEqual(volume.call_args_list[1].args[2], self.root / "Sample")
-        self.assertEqual(volume.call_args.args[2], sdk)
+        self.assertEqual(volume.call_count, 2)
         command = run.call_args.args
         mounts = json.loads(command[command.index("--driver-config-json") + 1])["docker"]["mounts"]
         self.assertEqual(mounts[0]["source"], s.key + "-state")
         self.assertEqual(mounts[1]["target"], "/sandbox/Projects/Sample")
-        self.assertTrue(mounts[2]["read_only"])
+        self.assertEqual(len(mounts), 2)
         self.assertIn("matrix-project=" + s.key, command)
         self.assertIn("PROJECT_WORKDIR=/sandbox/Projects/Sample", command)
         self.assertIn("PROJECT_LABEL=one / Sample", command)
-        self.assertIn("ADB_SERVER_SOCKET=tcp:host.openshell.internal:5037", command)
+        self.assertFalse(any(arg.startswith("ADB_SERVER_SOCKET=") for arg in command))
         self.assertIn("CODEX_HOME=/sandbox/data/codex", s.execute)
 
     def test_existing_session_reused_and_stopped_session_restarted(self):
@@ -486,11 +486,11 @@ redo = ["ctrl-r"]
                 patch.object(s, "wait_ready"), patch.object(s, "instructions"), patch.object(s, "t3"), \
                 patch.object(shell, "run") as run:
             s.ensure("open")
-            adb.assert_called_once()
+            adb.assert_not_called()
             run.assert_not_called()
             info["phase"] = "Stopped"
             s.ensure("open")
-            self.assertEqual(adb.call_count, 2)
+            adb.assert_not_called()
             run.assert_called_once_with(*s.sandbox, "start", s.name)
 
     def test_project_stop_also_stops_only_owned_legacy_branches_without_deleting(self):
@@ -799,11 +799,13 @@ redo = ["ctrl-r"]
             invoke.assert_called_with("two", "pair-running", "Sample")
 
     def test_health_checks_are_private_and_skip_inactive_shells(self):
+        shell.main(self.config, ["config", "adb", "on", "--project", "Sample"])
         s = shell.Session(self.gateway, "Sample")
         s.name = "sample"
         (s.state / (s.key + ".port")).write_text("18001")
         s.online.write_text(s.name)
-        inventory = {s.name: {"phase": "Ready", "labels": {"matrix-project": s.key}}}
+        inventory = {s.name: {"phase": "Ready", "labels": {"matrix-project": s.key,
+                                                          "matrix-settings": s.settings_id()}}}
         replies = [json.dumps({"environmentId": "test-id"}), "private github response",
                    shell.sp.TimeoutExpired("glab", 10), "List of devices attached\nserial\tdevice"]
         with patch.object(self.gateway, "inventory", return_value=inventory), \
@@ -827,13 +829,12 @@ redo = ["ctrl-r"]
         s.name = "sample"
         (s.state / (s.key + ".port")).write_text("18001")
         s.online.write_text(s.name)
-        with patch.object(s, "probe", side_effect=['{"environmentId":"sample-id"}', "", "",
-                                                   "List of devices attached"]), \
+        with patch.object(s, "probe", side_effect=['{"environmentId":"sample-id"}', "", ""]), \
                 patch.object(shell.sp, "run") as active, patch.object(shell, "run") as start, \
                 patch.object(shell, "output", return_value="not-found"):
             active.return_value.returncode = 3
             result = s.health()
-            self.assertEqual(result["android"], "no device")
+            self.assertEqual(result["android"], "off")
             self.assertTrue(result["github"] and result["gitlab"])
             self.assertEqual(start.call_args.args[-4:], ("forward", "start", "127.0.0.1:18001", "sample"))
             active.return_value.returncode = 0

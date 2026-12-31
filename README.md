@@ -848,6 +848,12 @@ The sidebar shows threads. To find a project with no threads, open **Filter thre
 
 Run `pm shell skill` in the project's **host** terminal. Use **Tab** to mark one or more skills in `fzf` and **Enter** to save. With nothing marked, Enter chooses the highlighted row. **Esc** keeps the previous selection. Run the command again to edit your choices.
 
+**For Android apps**, select [android](matrix/skills/android/SKILL.md). The picker shows the tools, variables, host shares and switches associated with each skill. Use `pm shell config` to check the result. After finishing work in a running project, run `pm shell stop` and reopen it with `pm shell`. This applies to every branch and T3 on the selected machine.
+
+The [Android settings](matrix/skills/android/shell.nix) add `aapt`, `android-tools`, `apksigner`, `bundletool` and `fdroidserver`. They set `ANDROID_HOME` and `ANDROID_SDK_ROOT` to `/sandbox/Opt/Android/Sdk` and enable `builds` and `adb`. **The whole host folder `~/Opt` is readable at `/sandbox/Opt`, and its programs can run there.** The mount is read-only. Both the terminal and T3 can access every device authorized on the host ADB server when networking is on. The skill tells the agent to test on one device you offer and to ask when you haven't chosen one, even if just one is connected.
+
+Explicit project settings take priority. For example, `pm shell config adb off` keeps device access off with Android selected. Run `pm shell config adb reset` to follow the skill again. Removing a skill drops its defaults. Choices you saved separately and defaults from other selected skills stay in effect. If a previous SDK removal blocks the broader share, review it before using `pm shell path reset ~/Opt/Android/Sdk`.
+
 For Matrix development, [`matrix shell config`](#edit-matrix-and-check-a-host) already includes the [Matrix skill](matrix/skills/matrix/SKILL.md). To use it in a project shell too, run `pm shell skill` there and choose `matrix`. If the project is running, finish work and run `pm shell stop` in its host folder. Reopen with `pm shell`. All branches use the same selection. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
 
 Both hosts offer the public skills in `services.t3code.skillPool`. To add your own without a rebuild, create `Common/skills/review/SKILL.md` under the host's projects folder. Give the folder and skill the same lowercase name.
@@ -862,6 +868,18 @@ Check that each new flag appears in the help and has a working example.
 ```
 
 Keep only public material in a skill. The launcher copies `SKILL.md` and files under `agents/`, `assets/`, `references/` and `scripts/`. It skips hidden files and symbolic links. A packaged skill takes priority over a Common skill of the same name. A skill you installed directly in an agent's home stays in place.
+
+To associate defaults with a skill in either pool, configure its name on the host and apply the host configuration. For example, the following settings give `review` a formatter and read-only tools.
+
+```nix
+services.t3code.skillSettings.review = {
+  packages = [ "nixfmt" ];
+  environment.REVIEW_TOOLS = "/sandbox/review";
+  paths = [ { source = "~/review"; target = "/sandbox/review"; mode = "rx"; } ];
+};
+```
+
+Only the host declares these settings. Editing a skill cannot grant more access. Package names follow `pm shell package add`. The launcher combines packages across selected skills, skips missing shares and rejects conflicting values for the same variable or share. Use `builds = true;` or `adb = true;` only for skills that need those permissions. Keep secrets out of environment defaults.
 
 #### Project settings
 
@@ -880,20 +898,22 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell config network off` | Keep Claude and Codex model access while blocking other outbound access, including GitHub, GitLab and Android devices |
 | `pm shell config network on` | Restore the host's internet proxy and tool sign-ins |
 | `pm shell config adb off` | Disable the direct Android device connection independently of the web proxy |
-| `pm shell config adb on` | Enable the direct connection when networking is on |
+| `pm shell config adb on` | Enable the direct connection when networking is on. The Android skill supplies the client |
+| `pm shell config adb reset` | Follow the skill selection. ADB is off without a skill that enables it |
 | `pm shell config builds on` | Enable device and system builds through `pmc` and share the host's build memory budget |
-| `pm shell config builds off` | Keep local builds and checks available and turn off device and system builds through `pmc` (default) |
-| `pm shell package list` | Show required, default, added and removed packages |
+| `pm shell config builds off` | Keep local builds and checks available and turn off device and system builds through `pmc` |
+| `pm shell config builds reset` | Follow the skill selection. Device and system builds are off without a skill that enables them |
+| `pm shell package list` | Show required, default, skill, added and removed packages |
 | `pm shell package add nixfmt nixd` | Add the Nix formatter and language server |
 | `pm shell package remove firefox nixd` | Remove a default package and an extra package |
 | `pm shell package reset firefox` | Restore the default package |
-| `pm shell skill` | Choose which shared skills this project can read and edit |
+| `pm shell skill` | Choose shared skills and their packages, environment and access |
 | `pm shell skill list` | Show saved and available skills on this machine |
 | `pm shell skill reset` | Detach all skills after a stop and reopen, keeping their shared edits |
 | `pm shell path list` | Show default and custom shares, their shell locations and permissions |
 | `pm shell path a-w ~/Projects/Kaizen` | Make Kaizen read-only in its own shell |
 | `pm shell path reset ~/Projects/Kaizen` | Restore the default read and write access |
-| `pm shell path remove ~/Opt/Android/Sdk` | Remove the default Android SDK mount |
+| `pm shell path remove ~/Opt` | Disable the Android skill's host share |
 | `pm shell path add a+rx ~/.mozbuild` | Read the Mozilla tools and run existing executables |
 | `pm shell path a+w ~/.mozbuild` | Also allow changes to those host files |
 | `pm shell path a-w ~/.mozbuild` | Drop write access while keeping read and execute access |
@@ -914,7 +934,7 @@ OpenShell allows 19 characters, so the launcher shortens long project names and 
 
 **By default each agent can read and change the entire selected project**, including sibling branches, assets, builds, scripts and secrets. Changes are live. Removing the project share leaves a private project directory inside the sandbox. The private data volume still holds the project's Claude, Codex and T3 history. The launcher copies the machine's global Claude instructions, Codex's own `AGENTS.md` when present and the three project script reference files from Common.
 
-Project shells and their T3 terminals include `pm`, `pmc`, Git, Git LFS, GitHub and GitLab tools, adb, Java, Gradle, Kotlin, Flutter, F-Droid, Node.js, Python with project script libraries, C/C++, Go, Rust and media tools. The selected machine's Android SDK at `~/Opt/Android/Sdk` is mounted read-only when present. Gradle keeps its cache with the sandbox's data.
+Project shells and their T3 terminals include `pm`, `pmc`, Git, Git LFS, GitHub and GitLab tools, Java, Gradle, Kotlin, Flutter, Node.js, Python with project script libraries, C/C++, Go, Rust and media tools. Gradle keeps its cache with the sandbox's data. Choose the [Android skill](#project-skills) for the SDK, device access and Android-specific commands.
 
 Extras come from the pinned Nix package collection. The host builds the selected tools into an image through `pmc limited` before saving a custom selection. Removing a package removes its commands from the image's program list. Other packages may still need it as a dependency. Use the network and path settings to control access. The host's Nix daemon and private store remain outside the sandbox.
 
@@ -965,7 +985,7 @@ gh api graphql -f query='mutation Check { __typename }'
 glab api -X POST markdown -f text=check
 ```
 
-Run `adb devices` inside the shell to see the phones attached to the **selected machine**. Choosing mjolnir from the laptop uses mjolnir's phones. The launcher starts that machine's local ADB server and lets the packaged and Android SDK copies of `adb` reach it through OpenShell. **Project agents can install apps, debug and control every device authorized on that server.** Approve a new phone's USB debugging prompt on the phone. No ADB key or USB device is mounted in the sandbox.
+With the Android skill and networking enabled, run `adb devices -l` inside the shell to see the devices attached to the **selected machine**. Choosing mjolnir from the laptop uses mjolnir's phones. The launcher starts that machine's local ADB server and lets the packaged and Android SDK copies of `adb` reach it through OpenShell. **Project agents can install apps, debug and control every device authorized on that server.** Approve a new phone's USB debugging prompt on the phone. No ADB key or USB device is mounted in the sandbox.
 
 `pm shell codex` runs the packaged Codex directly. The shared background server runs a copy from writable storage that OpenShell can block. If an older session keeps reconnecting, exit Codex and run `codex --no-daemon` inside the project shell.
 
@@ -983,7 +1003,7 @@ Project test scripts work both directly and through `pmc scripts`. Checks that i
 
 Nix writes results to a private store in the project's data volume. OpenShell filters system calls and blocks Nix from installing a second filter, so the project image disables Nix's extra filter. The host keeps its own settings. Standard binary caches use `/nix/store`, so the private store may need to compile dependencies from source. Use `pmc limited nix flake check --no-build` to check the configuration without building the test packages.
 
-**Device and system builds** start off for each project on each machine. This includes Android app builds and installs, building a NixOS system and switching a phone or computer through Matrix. To enable them for every branch of a project, finish any running work and use these commands in the project's **host terminal**.
+**Device and system builds** start off for each project on each machine. Selecting `android` enables them by default, including Android app builds and installs and NixOS system builds. To enable builds independently of the skill selection for every branch of a project, finish any running work and use these commands in the project's **host terminal**.
 
 ```sh
 pm shell config builds on
@@ -991,7 +1011,7 @@ pm shell stop
 pm shell
 ```
 
-The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. Use `pmc build debug` to build or `pmc run debug` to build, install and start the app. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
+The launcher checks the connection when opening the project. Inside the shell, `pmc limited cat /proc/self/cgroup` should show `/pmc.slice/`. For Android, use `pmc build debug` to build or `pmc run debug SERIAL` to build, install and start the app on the chosen device. Device access still depends on networking and the separate `adb` setting. For an offline build, the dependencies must already be available.
 
 **Manage Android repositories from any folder**
 

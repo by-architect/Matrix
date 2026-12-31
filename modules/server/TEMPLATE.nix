@@ -16,6 +16,15 @@
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude can edit. Stop and
 # reopen a running project after changing the selection.
+# Give a selected skill extra tools and access through the host configuration.
+#   services.t3code.skillSettings.android = import ../../matrix/skills/android/shell.nix;
+#   services.t3code.skillSettings.review = {
+#     packages = [ "nixfmt" ];
+#     environment.REVIEW_TOOLS = "/sandbox/review";
+#     paths = [ { source = "~/review"; target = "/sandbox/review"; mode = "rx"; } ];
+#   };
+# Project overrides take priority. Selecting android also turns on builds
+# and ADB by default and shares all of ~/Opt read-only with executable access.
 # Codex and Claude default to max effort in project shells. Local builds
 # and checks such as `pmc limited nix flake check` work with builds off.
 # For device or system builds, set services.project-manager.pmc.enable
@@ -957,6 +966,16 @@ in
 # services.t3code.port = 3773;                            # Port T3 Code answers on, on this machine's tailnet address
 # services.t3code.sandboxName = "t3";                     # Name of the OpenShell sandbox T3 Code runs in (openshell sandbox connect…
 # services.t3code.skillPool = null;                       # Folder of public skills to offer in pm shell skill
+# services.t3code.skillSettings = { };                    # Project shell defaults for each selected skill by name
+#   each named entry has:
+#     adb = false;                                        # Turn on the host ADB connection when online
+#     builds = false;                                     # Turn on device and system builds through pmc
+#     environment = { };                                  # Non-secret defaults for pm shell env
+#     packages = [ ];                                     # Package names accepted by pm shell package add
+#     paths = [ ];                                        # Host shares to mount when present
+#       paths.mode = "r";                                 # Access to existing host files and directories
+#       paths.source = …;                                 # Host path, absolute or starting with ~/ for the shell owner
+#       paths.target = …;                                 # Mount location under /sandbox
 # services.t3code.volume = "matrix-t3code";               # Docker volume with T3 Code's state, the projects and Claude Code's and…
 #
 # ---- modules/server/taiga ----------------------------------------------
