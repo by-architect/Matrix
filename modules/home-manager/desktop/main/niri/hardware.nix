@@ -26,24 +26,6 @@ let
   };
 in
 {
-  options.programs.desktop = {
-    monitors = lib.mkOption {
-      type = lib.types.attrsOf lib.types.number;
-      default = { };
-      description = "Display scales by connector name from `niri msg outputs`, with * for other screens.";
-    };
-    primaryMonitor = lib.mkOption {
-      type = lib.types.nullOr lib.types.str;
-      default = null;
-      description = "Screen to focus at login and place at the origin.";
-    };
-    workspaces = lib.mkOption {
-      type = lib.types.attrsOf lib.types.str;
-      default = { };
-      description = "Screen names for numbered workspaces, from 1 through 10.";
-    };
-  };
-
   config.wayland.windowManager.niri.settings = {
     _children = lib.mapAttrsToList output (removeAttrs cfg.monitors [ "*" ]) ++ map workspace (lib.range 1 10);
     spawn-at-startup = lib.getExe outputs;

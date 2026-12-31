@@ -54,12 +54,12 @@ in
 
     avoidPattern = lib.mkOption {
       type = lib.types.str;
-      default = "(^|/)(niri|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";
+      default = "(^|/)(Hyprland|niri|umbriel|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";
       description = ''
         Programs to close last: a pattern matched on the process name.
 
         Passed as earlyoom's `--avoid` (a POSIX extended regex). This is the
-        important half: killing niri closes every window, which is worse
+        important half: killing the compositor closes every window, which is worse
         than the freeze, and losing tmux or SSH makes the machine unreachable.
         If nothing else is left, earlyoom still closes one of these.
       '';

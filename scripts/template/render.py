@@ -370,8 +370,10 @@ def settings(indent, modules):
         out.append(module_rule(indent, m["path"]))
         if m["path"] == "modules/home-manager/desktop/main":
             out.extend(indent + "# " + line for line in [
-                "Niri example with a scaled laptop and an external display for Super+0.",
-                "Hold Ctrl+Super and press H/L for workspace up/down or J/K for column right/left.",
+                "Hyprland starts by default. After logout press F3 for Umbriel or Niri.",
+                "All three use these screen scales and Super+0 for the external display.",
+                "Hyprland and Umbriel use Super+Ctrl+J/K for the previous/next workspace.",
+                "In Niri, Super+Ctrl+H/L changes workspaces and Super+Ctrl+J/K changes columns.",
                 'programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };',
                 'programs.desktop.primaryMonitor = "eDP-1";',
                 'programs.desktop.workspaces."10" = "DP-2";',
