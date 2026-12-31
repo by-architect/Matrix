@@ -257,7 +257,7 @@ let
     null (homeCfg.git-sync.repos or [ ]);
   buildWorker = pkgs.writeShellApplication {
     name = "matrix-build-worker";
-    runtimeInputs = with pkgs; [ coreutils findutils git gnugrep openssh util-linux jq ];
+    runtimeInputs = with pkgs; [ android-tools coreutils findutils git gnugrep openssh util-linux jq ];
     runtimeEnv.MATRIX_SYSTEM_JOB = "${systemJob}";
     runtimeEnv.MATRIX_BUILD_LOCK = buildLock;
     runtimeEnv.MATRIX_MIN_BUILD_GIB = toString cfg.minBuildFreeGiB;
@@ -745,7 +745,7 @@ let
           desc = "Check for ${toString cfg.minBuildFreeGiB} GiB free on /nix/store and 2 GiB on /tmp. If low, collect unreferenced Nix files and check again.";
         } ++ lib.optional (name == "build") {
           action = "build <phone> [adb|adb:<serial>]";
-          desc = "Apply with Nixup over the configured connection. Use adb over USB to stay connected during Tailscale restarts.";
+          desc = "Apply with Nixup over the configured connection. Use adb for one authorized USB phone or adb:<serial> to select a device.";
         };
       }];
     }) [ "build" "update" "security-update" "clean" ] ++ [

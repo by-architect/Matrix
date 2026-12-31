@@ -87,6 +87,13 @@ pause() {
   done
 }
 case "$tool" in
+  adb)
+    case "$*" in
+      "-d get-serialno") echo "${USB_SERIAL:-example-usb}"; exit "${USB_RC:-0}" ;;
+      "-s example-usb get-state") echo "${USB_STATE:-device}" ;;
+      *) exit 93 ;;
+    esac
+    ;;
   ssh)
     if [[ ${!#} == *" clean --openshell" ]]; then [[ $1 == -t ]]; else [[ $1 == -nT ]]; fi
     [[ "$*" == *"BatchMode=yes"* ]]
@@ -407,7 +414,7 @@ class MatrixBuild(unittest.TestCase):
             path = bin_dir / name
             path.write_text("#!/usr/bin/env bash\n" + script)
             path.chmod(0o700)
-        for name in ("ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-store "
+        for name in ("adb ssh sudo git pmc nix nx-vault nixos-rebuild nix-collect-garbage nix-store "
                      "curl vulnix logger systemctl switch-to-configuration runuser findmnt df du journalctl systemd-tmpfiles").split():
             (bin_dir / name).symlink_to("stub")
         self.mounts()
@@ -1599,15 +1606,26 @@ esac
     def test_phone_targets_and_bad_arguments(self):
         self.call("build", "phone")
         self.call("build", "phone", "adb")
+        self.call("build", "mobile", "adb:chosen", USB_RC="1")
         calls = (self.local / "calls").read_text()
         self.assertIn("--target-host adb:192.0.2.2:5555", calls)
-        self.assertIn("--target-host adb\n", calls)
+        self.assertIn("--target-host adb:example-usb\n", calls)
+        self.assertIn("--target-host adb:chosen\n", calls)
+        self.assertEqual(calls.count("adb -d get-serialno"), 1)
         self.assertNotIn("nixos-rebuild", calls)
         self.assertNotIn("sudo ", calls)
         for args in [("clean", "phone"), ("update", "unknown"), ("build", "bad;name"),
                      ("build", "mjolnir", "extra"), ("--on-host", "mjolnir", "build")]:
             self.call(*args, code=2)
         self.assertEqual(calls, (self.local / "calls").read_text())
+
+    def test_usb_build_needs_one_authorized_device_before_starting_nixup(self):
+        for env in ({"USB_RC": "1"}, {"USB_SERIAL": "unknown"}, {"USB_STATE": "unauthorized"},
+                    {"USB_STATE": "offline"}, {"USB_SERIAL": "two\nphones"}):
+            output = self.call("build", "mobile", "adb", code=1, **env)
+            self.assertIn("adb devices", output)
+            self.assertIn("matrix build mobile adb:<serial>", output)
+        self.assertNotIn("nix run ", (self.local / "calls").read_text())
 
     def test_wrong_branch_or_local_lock_changes_stop_the_update(self):
         self.call("update", BRANCH="other", code=1)

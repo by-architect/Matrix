@@ -182,6 +182,16 @@ prepare_build() {
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 export GIT_TERMINAL_PROMPT=0
 export GIT_SSH_COMMAND="ssh -o BatchMode=yes"
+if [[ $phone == adb ]]; then
+  # Nixup's bare adb target opens a picker. The detached worker has no input.
+  # Pin the only USB phone before preparing the build, even with network peers.
+  if ! serial=$(adb -d get-serialno) || [[ $serial == unknown || ! $serial =~ ^[a-zA-Z0-9._-]+$ ]] ||
+     ! state=$(adb -s "$serial" get-state) || [[ $state != device ]]; then
+    echo "Connect and authorize one USB phone. Check adb devices or select one with matrix build $host adb:<serial>." >&2
+    exit 1
+  fi
+  phone="adb:$serial"
+fi
 if [[ $action == security-update ]]; then
   trial="$(mktemp -d)"
   pmc limited "$MATRIX_SECURITY_CHECK" scan "$trial"

@@ -239,7 +239,7 @@ Each host keeps the last three completed build and update logs, including failur
 
 Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Hosts without a sync entry for `~/Matrix` need an existing checkout on `main` with a configured upstream. To install the commands and permissions, run `pmc limited ~/Matrix/scripts/install.sh --update` once on each existing host. This first rebuild may ask for the current sudo password. The installer pulls and rebuilds the checkout without updating the flake inputs.
 
-For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. Use `matrix build samsung adb` for a USB cable.
+For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. With only the intended phone connected by USB and authorized, use `matrix build samsung adb` for Samsung. The worker selects the USB device even when other phones are connected over the network. With several USB phones, run `adb devices` and pass the desired serial, for example `matrix build samsung adb:SERIAL`.
 
 Restarting Tailscale can interrupt SSH while the phone continues applying changes. If the build exits with 255 after sending the configuration, run `matrix health check-android` when the phone reconnects. Check the generation time, last apply and services before retrying. If Logos needs another build once the switch has stopped, connect it by USB and run `matrix build logos adb`.
 
