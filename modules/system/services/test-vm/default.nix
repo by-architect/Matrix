@@ -6,7 +6,11 @@ let
   cfg = config.services.test-vm;
   access = "/var/lib/matrix-test-access";
   work = "/var/cache/matrix-test";
-  cleanup = "rm -f ssh.sock store.img matrix-test.qcow2";
+  # QEMU requires an absolute Unix socket path. Keep the forwarding rule's
+  # '-' separator out of the path and let systemd clean it up on exit.
+  runtime = "matrixtest";
+  socket = "/run/${runtime}/ssh.sock";
+  cleanup = "rm -f store.img matrix-test.qcow2";
   guest = import (pkgs.path + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
     modules = [
@@ -17,10 +21,15 @@ let
   # Wait for the guest, not just QEMU's listening socket. The first SSH
   # connection stays queued in systemd while the image and guest start.
   ready = pkgs.writeShellScript "wait-for-test-vm" ''
-    until ${pkgs.coreutils}/bin/timeout 3 ${pkgs.socat}/bin/socat -u UNIX-CONNECT:ssh.sock,readbytes=4 - 2>/dev/null |
-        ${pkgs.gnugrep}/bin/grep -qm1 '^SSH-'; do
+    while [[ -n ''${MAINPID:-} ]] && kill -0 "$MAINPID" 2>/dev/null; do
+      if ${pkgs.coreutils}/bin/timeout 3 ${pkgs.socat}/bin/socat -u UNIX-CONNECT:${socket},readbytes=4 - 2>/dev/null |
+          ${pkgs.gnugrep}/bin/grep -qm1 '^SSH-'; then
+        exit 0
+      fi
       sleep 1
     done
+    echo "The VM launcher exited before guest SSH was ready." >&2
+    exit 1
   '';
 in
 {
@@ -88,7 +97,7 @@ in
         User = "matrix-test";
         StandardInput = "socket";
         StandardOutput = "socket";
-        ExecStart = "${pkgs.socat}/bin/socat STDIO UNIX-CONNECT:${work}/ssh.sock";
+        ExecStart = "${pkgs.socat}/bin/socat STDIO UNIX-CONNECT:${socket}";
         RestrictAddressFamilies = [ "AF_UNIX" ];
         NoNewPrivileges = true;
         ProtectSystem = "strict";
@@ -100,7 +109,11 @@ in
       description = "Disposable NixOS build VM";
       requires = [ "matrix-test-key.service" ];
       after = [ "matrix-test-key.service" ];
-      environment = { TMPDIR = work; USE_TMPDIR = "1"; };
+      environment = {
+        TMPDIR = work;
+        USE_TMPDIR = "1";
+        QEMU_NET_OPTS = "ipv6=off,hostfwd=unix:${socket}-:22";
+      };
       # Start from a clean disk on every boot. Keep it for the whole session,
       # including between SSH connections. Never reuse an old store overlay.
       preStart = cleanup;
@@ -110,6 +123,8 @@ in
         SupplementaryGroups = [ "kvm" ];
         CacheDirectory = "matrix-test";
         CacheDirectoryMode = "0700";
+        RuntimeDirectory = runtime;
+        RuntimeDirectoryMode = "0700";
         WorkingDirectory = work;
         UMask = "0077";
         ExecStart = lib.getExe guest.config.system.build.vm;

@@ -24,6 +24,7 @@ let
   listener = host.systemd.sockets.matrix-test;
   proxy = host.systemd.services."matrix-test@";
   runner = host.systemd.services.matrix-test-vm;
+  socket = "/run/${runner.serviceConfig.RuntimeDirectory}/ssh.sock";
   errors = c: map (a: a.message) (lib.filter (a: !a.assertion) c.assertions);
 in
 assert lib.assertMsg (errors host == [ ]) (builtins.toJSON (errors host));
@@ -40,7 +41,10 @@ assert runner.serviceConfig.ExecStart == lib.getExe guest.system.build.vm;
 assert lib.hasInfix "run-matrix-test-vm" host.systemd.units."matrix-test-vm.service".text;
 assert vm.sharedDirectories == { } && !vm.mountHostNixStore && vm.useNixStoreImage;
 assert vm.writableStore && !vm.writableStoreUseTmpfs;
-assert vm.forwardPorts == [ ] && lib.any (lib.hasInfix "hostfwd=unix:ssh.sock-:22") vm.qemu.networkingOptions;
+assert vm.forwardPorts == [ ] && lib.any (lib.hasInfix "$QEMU_NET_OPTS") vm.qemu.networkingOptions;
+assert runner.serviceConfig.RuntimeDirectoryMode == "0700";
+assert runner.environment.QEMU_NET_OPTS == "ipv6=off,hostfwd=unix:${socket}-:22";
+assert lib.hasSuffix "UNIX-CONNECT:${socket}" proxy.serviceConfig.ExecStart;
 assert vm.credentials."ssh.authorized_keys.root".source == "/var/lib/matrix-test-access/id.pub";
 assert !ssh.PasswordAuthentication && !ssh.KbdInteractiveAuthentication;
 assert ssh.PermitRootLogin == "prohibit-password" && ssh.DisableForwarding;

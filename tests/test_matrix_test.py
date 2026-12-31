@@ -11,6 +11,20 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+READY = """
+let
+  module = import ./modules/system/services/test-vm {
+    config = {};
+    lib = {};
+    pkgs = {
+      writeShellScript = _: text: text;
+      coreutils = builtins.getEnv "COREUTILS";
+      gnugrep = builtins.getEnv "GREP";
+      socat = builtins.getEnv "ACCESS";
+    };
+  };
+in module.config.systemd.services.matrix-test-vm.serviceConfig.ExecStartPost
+"""
 RENDER = """
 let
   p = import <nixpkgs> {};
@@ -34,7 +48,8 @@ cmd=${!#}
 printf '%s\n' "$cmd" >> "$ACCESS/requests"
 case "$cmd" in
   *"exec bash -l") [[ "$*" == *"-t root@matrix-test"* ]]; exit ;;
-  "systemctl --no-block poweroff"|nixos-version) exit ;;
+  "systemctl --no-block poweroff") exit ;;
+  nixos-version) exit "${SSH_RESULT:-0}" ;;
 esac
 # Confine all guest paths to the temporary directory.
 cmd=${cmd//\/work/$ACCESS/work}
@@ -88,6 +103,33 @@ esac
                                 text=True, capture_output=True)
         self.assertEqual(result.returncode, code, result.stderr)
         return result.stdout
+
+    def test_ready_checks_launcher_and_ssh_banner(self):
+        env = dict(self.env, COREUTILS=str(Path(shutil.which("timeout")).parents[1]),
+                   GREP=str(Path(shutil.which("grep")).parents[1]), MAINPID=str(os.getpid()))
+        script = subprocess.check_output([shutil.which("nix"), "eval", "--impure", "--raw", "--expr", READY],
+                                         env=env, cwd=ROOT, text=True)
+        (self.base / "bin").mkdir()
+        self.write("bin/socat", r'''
+[[ $2 == UNIX-CONNECT:/run/matrixtest/ssh.sock,readbytes=4 ]] || exit 1
+printf 'SSH-'
+''')
+        subprocess.run(["bash", "-c", script], env=env, check=True, timeout=5)
+        # A reaped launcher must end startup even if the socket still exists.
+        with subprocess.Popen(["true"]) as launcher:
+            launcher.wait()
+        env["MAINPID"] = str(launcher.pid)
+        result = subprocess.run(["bash", "-c", script], env=env, capture_output=True,
+                                text=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("exited before guest SSH", result.stderr)
+
+    def test_start_reports_wait_and_connection_failure(self):
+        result = subprocess.run([self.script, "start"], env=dict(self.env, SSH_RESULT="255"),
+                                text=True, capture_output=True)
+        self.assertEqual(result.returncode, 255)
+        self.assertIn("Waiting for guest SSH", result.stderr)
+        self.assertIn("journalctl -b -u matrix-test-vm.service", result.stderr)
 
     def test_copy_and_run(self):
         self.cli("sync")

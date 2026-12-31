@@ -9,7 +9,7 @@ printer.mkApp {
   help = [ {
     section = "The first connection starts the local VM";
     items = [
-      { action = "start"; desc = "Wait for the guest and show its NixOS version."; }
+      { action = "start"; desc = "Wait up to five minutes for guest SSH and show the NixOS version."; }
       { action = "shell"; desc = "Open a root terminal in /work (default)."; }
       { action = "sync"; desc = "Replace /work with this Git checkout, including non-ignored new files."; }
       { action = "run COMMAND ..."; desc = "Run in /work without copying. Use bash -c for shell syntax."; }

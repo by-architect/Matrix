@@ -49,7 +49,16 @@ sync_checkout() (
 action=${1:-shell}
 if (( $# )); then shift; fi
 case "$action" in
-  start) guest -T root@matrix-test nixos-version ;;
+  start)
+    echo "Waiting for guest SSH. A fresh VM can take up to five minutes to start." >&2
+    guest -T root@matrix-test nixos-version || {
+      status=$?
+      prefix=""
+      if [[ $access == /sandbox/* ]]; then prefix="system-helper "; fi
+      echo "matrix-test: connection failed. Check startup with ${prefix}journalctl -b -u matrix-test-vm.service -n 30" >&2
+      exit "$status"
+    }
+    ;;
   shell) guest -t root@matrix-test 'cd /work && exec bash -l' ;;
   sync) sync_checkout ;;
   run)

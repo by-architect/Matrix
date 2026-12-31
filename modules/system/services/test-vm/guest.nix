@@ -14,11 +14,7 @@
     writableStore = true;
     writableStoreUseTmpfs = false;
     sharedDirectories = lib.mkForce { };
-    # QEMU runs in a private directory. Only the local socket proxy can reach SSH.
-    qemu.networkingOptions = lib.mkForce [
-      "-device virtio-net-pci,netdev=build"
-      "-netdev user,id=build,ipv6=off,hostfwd=unix:ssh.sock-:22"
-    ];
+    # The host service supplies its private SSH socket via QEMU_NET_OPTS.
     credentials."ssh.authorized_keys.root" = {
       source = "/var/lib/matrix-test-access/id.pub";
       mechanism = "fw_cfg";
