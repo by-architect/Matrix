@@ -2,6 +2,7 @@
 
 import errno
 import fcntl
+from functools import cached_property
 import hashlib
 import json
 import os
@@ -14,7 +15,7 @@ import time
 
 MANAGED_ENV = {"HOME", "USER", "SHELL", "SSL_CERT_FILE", "T3CODE_HOME", "CODEX_HOME",
                "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "LD_PRELOAD"}
-ACCESS_DEFAULTS = {"network": True, "adb": True, "builds": False}
+ACCESS_DEFAULTS = {"network": True, "adb": False, "builds": False}
 BUILD_DIR = "/sandbox/.pmc-builds"
 SKILL_DIR = "/sandbox/skills"
 
@@ -24,15 +25,17 @@ def managed_env(key):
 
 
 def host_path(value):
-    path = Path(value).expanduser()
+    path = Path.home() / value[2:].lstrip("/") if value.startswith("~/") else Path(value).expanduser()
     if not path.is_absolute() or ".." in path.parts or not value.isprintable():
         raise ValueError("Give an absolute path or a path starting with ~/")
-    if path == Path("/") or path == Path.home():
+    if len(path.parts) < 2 or path == Path.home():
         raise ValueError("Choose a specific file or folder inside the host filesystem")
     return path
 
 
 def sandbox_path(source, target):
+    if source.parts[1] in ("dev", "proc", "sys", "run"):
+        raise ValueError("Host devices, process files and service sockets cannot be mounted here")
     if target:
         if target.startswith("~/"):
             target = "/sandbox/" + target[2:]
@@ -42,9 +45,12 @@ def sandbox_path(source, target):
     else:
         dest = Path("/sandbox/shared") / source.name
     if (not str(dest).isprintable() or ".." in dest.parts or len(dest.parts) < 3
-            or dest.parts[1] != "sandbox" or not dest.is_absolute()
-            or dest.parts[2] in ("Projects", "data", "Opt", ".config", Path(BUILD_DIR).name, Path(SKILL_DIR).name)):
-        raise ValueError("Choose a target inside /sandbox outside Projects, data, Opt, skills, .config and .pmc-builds")
+            or dest.parts[:2] != ("/", "sandbox")
+            or dest.parts[2] in ("Projects", "data", ".config", Path(BUILD_DIR).name, Path(SKILL_DIR).name)):
+        raise ValueError("Choose a target inside /sandbox outside Projects, data, skills, .config and .pmc-builds")
+    # The ADB policy trusts the SDK binary at this exact location.
+    if dest.parts[2] == "Opt" and source != Path.home() / dest.relative_to("/sandbox"):
+        raise ValueError("Only the matching path under ~/Opt can be mounted under /sandbox/Opt")
     return str(dest)
 
 
@@ -64,15 +70,43 @@ def env_key(key):
         raise ValueError("Use an OpenShell provider for credentials. Shell variables are public to tools.")
 
 
+def env_value(key, value):
+    if (value and not value.isprintable()) or len((key + "=" + value).encode()) > 8192:
+        raise ValueError("Environment entries must fit on one line and in 8 KiB")
+    return value
+
+
+def skill_default(values, key, value):
+    if values.setdefault(key, value) != value:
+        raise ValueError(f"Selected skills give conflicting defaults for {key}")
+
+
 class Access:
-    def __init__(self, state, project_id, project, workdir):
+    def __init__(self, state, project_id, project, workdir, profiles=()):
         self.record = state / (project_id + ".access.json")
-        self.sdk = Path.home() / "Opt/Android/Sdk"
-        self.defaults = {
-            str(project): dict(target=workdir, mode="rwx"),
-            str(self.sdk): dict(target="/sandbox/Opt/Android/Sdk", mode="rx"),
-        }
+        self.project = str(project)
+        self.workdir = workdir
+        self.profiles = profiles
         self.settings = self.read()
+
+    @cached_property
+    def defaults(self):
+        paths = {self.project: dict(target=self.workdir, mode="rwx")}
+        for profile in self.profiles:
+            for share in profile.get("paths", []):
+                source = host_path(share["source"])
+                target = sandbox_path(source, share["target"])
+                skill_default(paths, str(source), dict(target=target, mode=share["mode"]))
+        return paths
+
+    @cached_property
+    def skill_env(self):
+        values = {}
+        for profile in self.profiles:
+            for key, value in profile.get("environment", {}).items():
+                env_key(key)
+                skill_default(values, key, env_value(key, value))
+        return values
 
     def read(self):
         settings = {"paths": {}, "env": {}, "config": {}}
@@ -80,20 +114,43 @@ class Access:
             settings.update(json.loads(self.record.read_text()))
         return settings
 
+    @cached_property
+    def missing_shares(self):
+        # Use the same availability for validation, the mounts and their labels.
+        return {source for source in self.defaults if source != self.project and not Path(source).exists()}
+
     @property
     def paths(self):
-        # A null entry explicitly revokes a default, including when the
-        # optional Android SDK is installed after the setting was saved.
+        # A null entry revokes a default even when the source appears later.
         merged = self.defaults | self.settings["paths"]
-        if not self.sdk.is_dir() or self.sdk.resolve() != self.sdk:
-            merged.pop(str(self.sdk), None)
-        return {key: spec for key, spec in merged.items() if spec is not None}
+        return {key: spec for key, spec in merged.items() if spec is not None and key not in self.missing_shares}
+
+    def validate_paths(self):
+        paths = self.paths
+        for source, spec in paths.items():
+            if source in self.defaults and source != self.project:
+                checked_source(Path(source))
+                # A broader grant must not silently undo a previous removal,
+                # e.g. ~/Opt after the owner removed ~/Opt/Android/Sdk.
+                for child, override in self.settings["paths"].items():
+                    if override is None and Path(child).is_relative_to(source):
+                        raise ValueError(f"{source} would expose removed path {child}. "
+                                         "Review the shares with pm shell path list.")
+            for other, share in paths.items():
+                if source != other and Path(spec["target"]).is_relative_to(share["target"]):
+                    raise ValueError(f"Target {spec['target']} overlaps {share['target']}")
 
     def enabled(self, key):
-        return self.settings["config"].get(key, ACCESS_DEFAULTS[key]) is True
+        default = ACCESS_DEFAULTS[key] or any(profile.get(key) is True for profile in self.profiles)
+        return self.settings["config"].get(key, default) is True
 
     def revision(self):
-        return [self.settings] if any(self.settings.values()) else []
+        # The project already has its own identity. Include changes to its
+        # access, and to the availability and permissions of skill shares.
+        paths = self.paths
+        project = paths.pop(self.project, None)
+        return [project and project["mode"], paths, self.settings["env"], self.skill_env,
+                {key: self.enabled(key) for key in ACCESS_DEFAULTS}]
 
     def change(self, kind, action, args, env_defaults):
         with self.record.with_suffix(".lock").open("a") as lock:
@@ -105,14 +162,13 @@ class Access:
                 if args:
                     raise ValueError("list takes no additional arguments")
             elif kind == "config":
-                if action not in ACCESS_DEFAULTS or args not in ([], ["on"], ["off"]):
-                    raise ValueError("Use pm shell config network|adb|builds on|off")
+                if action not in ACCESS_DEFAULTS or args not in ([], ["on"], ["off"], ["reset"]):
+                    raise ValueError("Use pm shell config network|adb|builds on|off|reset")
                 if args:
-                    enabled = args == ["on"]
-                    if enabled == ACCESS_DEFAULTS[action]:
+                    if args == ["reset"]:
                         self.settings["config"].pop(action, None)
                     else:
-                        self.settings["config"][action] = enabled
+                        self.settings["config"][action] = args == ["on"]
             elif kind == "path":
                 self.change_path(action, args)
             else:
@@ -133,13 +189,20 @@ class Access:
                 print(f"[{status}] {source} -> {default['target']} (default a+{default['mode']})")
                 continue
             spec = paths[source]
-            status = "default" if spec == default else "custom"
+            status = "default" if source == self.project else "skill"
+            if spec != default:
+                status = "custom"
             note = f" (default a+{default['mode']})" if default and spec != default else ""
             if source == "/dev/shm":
                 note = " (private shared memory)"
             print(f"[{status}] a+{spec['mode']}  {source} -> {spec['target']}{note}")
 
     def remove_path(self, key):
+        paths = self.paths
+        if key not in paths:
+            for source in paths:
+                if Path(key).is_relative_to(source):
+                    raise ValueError(f"{key} is shared through {source}. Remove the parent share to revoke access.")
         if key in self.defaults:
             self.settings["paths"][key] = None
         else:
@@ -192,8 +255,6 @@ class Access:
                 raise ValueError("Use path add a+rw /dev/shm for private shared memory")
             target = key
         else:
-            if path.parts[1] in ("dev", "proc", "sys", "run"):
-                raise ValueError("Host devices, process files and service sockets cannot be mounted here")
             checked_source(path)
             target = sandbox_path(path, args[1] if len(args) == 2 else old.get("target"))
         for other, spec in self.paths.items():
@@ -226,14 +287,14 @@ class Access:
                 if key not in os.environ:
                     raise ValueError(f"{key} is unset on this machine")
                 value = os.environ[key]
-            if (value and not value.isprintable()) or len((key + "=" + value).encode()) > 8192:
-                raise ValueError("Environment entries must fit on one line and in 8 KiB")
-            self.settings["env"][key] = value
+            self.settings["env"][key] = env_value(key, value)
 
-    def env(self, defaults):
+    def env(self, defaults, overrides=None):
         result = defaults.copy()
         paths = self.paths
-        for key, value in self.settings["env"].items():
+        if overrides is None:
+            overrides = self.settings["env"]
+        for key, value in overrides.items():
             if value is None:
                 result.pop(key, None)
                 continue
@@ -250,7 +311,7 @@ class Access:
             result[key] = value
         return result
 
-    def mounts(self, session_id, volume, *, host=None):
+    def mounts(self, session_id, volume, *, create=False):
         # Creation includes the original named volumes. On restart only
         # custom shares need their file links and no-execute views refreshed.
         mounts = []
@@ -260,10 +321,9 @@ class Access:
             path = Path(source)
             checked_source(path)
             mode = spec["mode"]
-            if spec == self.defaults.get(source):
-                if host:
-                    name = f"pm-{host}-android-sdk" if path == self.sdk else session_id + "-files"
-                    mounts.append(volume(name, spec["target"], path, read_only="w" not in mode))
+            if source == self.project and spec == self.defaults.get(source):
+                if create:
+                    mounts.append(volume(session_id + "-files", spec["target"], path, read_only=False))
                 continue
             tag = hashlib.sha256(json.dumps([source, mode, spec["target"]]).encode()).hexdigest()[:16]
             name = f"{session_id}-share-{tag}"
