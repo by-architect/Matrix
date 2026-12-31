@@ -345,7 +345,12 @@ if [[ -f $script ]]; then
   tool="$(mktemp --suffix=.py)"
   nix-instantiate --store dummy:// --eval --strict --raw --argstr file "$script" \
     -E '{ file }: import (/. + file) { }' > "$tool"
-  NX_VAULT_TOOL="$tool" nx-vault pull
+  # Only a build reconciles the target host's saved module options. Use
+  # the same checkout as the system being evaluated, including phone builds.
+  stop_if_asked
+  NX_VAULT_TOOL="$tool" MATRIX_CONFIG_REPO="$repo" MATRIX_CONFIG_BUILD_HOST="$host" \
+    NIX_PATH="${MATRIX_CONFIG_NIX_PATH:-${NIX_PATH:-}}" nx-vault pull
+  stop_if_asked
 else
   nx-vault pull
 fi

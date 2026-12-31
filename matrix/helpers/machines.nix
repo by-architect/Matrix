@@ -21,6 +21,7 @@
 
 let
   hostsDir = ../../hosts;
+  vault = import ./vault.nix { optional = true; };
   entries = builtins.readDir hostsDir;
   names = builtins.filter
     (name: entries.${name} == "directory" && builtins.pathExists (hostsDir + "/${name}/default.nix"))
@@ -50,7 +51,9 @@ let
         The flake and the other machines read it without building ${name}, where ${arg} is not there.'';
       args = builtins.mapAttrs (arg: _: if arg == "hostName" then name else standIn arg) wanted;
       body = if builtins.isFunction file then file args else file;
-      given = body.matrix.machine or { };
+      # These choices are also read before module evaluation (routing,
+      # access and sync), so apply the same overrides as the host module.
+      given = (body.matrix.machine or { }) // ((vault.hostSettings name).machine or { });
     in
     defaults // given // {
       sync = defaults.sync // (given.sync or { });

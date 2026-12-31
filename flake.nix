@@ -70,6 +70,11 @@
       # phone by nixup-rebuild), "nix" Nix on another Linux (its user's Home
       # Manager alone); architecture is its processor.
       machines = import ./matrix/helpers/machines.nix { };
+      hostModule = name: import ./matrix/helpers/configured-host.nix {
+        inherit lib;
+        hostName = name;
+        system = machines.${name}.system;
+      };
       namesOf = kind: builtins.attrNames (lib.filterAttrs (_: machine: machine.system == kind) machines);
       # The Nix system a NixOS or Nix machine is built for: x86_64-linux, aarch64-linux, …
       systemOf = name: "${machines.${name}.architecture}-linux";
@@ -86,7 +91,7 @@
       # module, so a phone has home-manager.users.<user> like they do.
       mkPhone = name: nixup.lib.nixupSystem {
         modules = [
-          ./hosts/${name}/default.nix
+          (hostModule name)
           home-manager.nixosModules.home-manager
         ];
         specialArgs = { inherit inputs; hostName = name; };
@@ -98,7 +103,7 @@
           inherit system;
           specialArgs = { inherit inputs system; pkgs-unstable = pkgsUnstable.${system}; hostName = name; };
           modules = [
-            ./hosts/${name}/default.nix
+            (hostModule name)
             ./matrix/system/system-helper
             home-manager.nixosModules.home-manager
           ];
@@ -111,7 +116,7 @@
         home-manager.lib.homeManagerConfiguration {
           pkgs = import nixpkgs { inherit system; config.allowUnfree = true; };
           extraSpecialArgs = { inherit inputs system; pkgs-unstable = pkgsUnstable.${system}; hostName = name; };
-          modules = [ ./hosts/${name}/default.nix ];
+          modules = [ (hostModule name) ];
         };
     in
     {

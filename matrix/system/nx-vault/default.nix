@@ -19,7 +19,7 @@
 #      one-time code secret, passkey), and `nx-vault check-password` checks the master password: what
 #      qutebrowser's Bitwarden commands save, and how they check the person before a passkey signs in.
 #   7. `matrix vault` (matrix-vault-script.nix; `matrix-vault` where there is no `matrix`) is how a person uses
-#      it. Manage settings with config, secrets with key and other notes with item. create-key uses the
+#      it. Use matrix config for hosts, key for secrets and item for other notes. create-key uses the
 #      installed makers and each vault item's generate field. Websites need a replacement from the user.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/nx-vault ];
@@ -40,24 +40,51 @@ let
   # form that checkout's vault.nix reads.
   printer = import ../../helpers/printer-helper.nix { inherit pkgs lib; };
 
+  # Share the vault reader and revision-checked writer, with a separate entry
+  # point so the host editor isn't also a subcommand of matrix vault.
+  configProgram = pkgs.writeText "matrix-config.py" (import ./vault-script.nix { hostConfig = true; });
+  matrixConfig = printer.mkApp {
+    name = "matrix-config";
+    displayName = "matrix config";
+    description = "Edit an existing host in Vaultwarden. Changes take effect on the next build.";
+    usage = "matrix config <host> [module]";
+    help = [
+      {
+        section = "Commands";
+        items = [
+          { action = "<host>"; desc = "Open the host JSONC in Vim, including user settings and modules"; }
+          { action = "<host> <module>"; desc = "Edit one module or start with its declared defaults"; }
+        ];
+      }
+      {
+        section = "Editing";
+        items = [
+          { action = "enabled"; desc = "Set false to stop importing the module and keep its options"; }
+          { action = "options"; desc = "The next build adds new defaults and comments out removed options"; }
+          { action = "null"; desc = "Leave the value to the host file or the Nix default"; }
+          { action = "-vault"; desc = "Use a key- item name or its vault ID. Never type a secret here."; }
+          { action = ":wq"; desc = "Save and quit. Use :q! to abandon unsaved changes."; }
+          { action = "MATRIX_CONFIG_REPO"; desc = "Matrix checkout to scan, normally ~/Matrix"; }
+        ];
+      }
+    ];
+    runtimeInputs = [ pkgs.vim pkgs.nix ];
+    text = ''
+      if [ "$#" -eq 0 ] || help_wanted "$@"; then help_output; exit 0; fi
+      export NIX_PATH="nixpkgs=${pkgs.path}"
+      exec ${python}/bin/python3 -I ${configProgram} "$@"
+    '';
+  };
+
   # `matrix vault`: nx-vault's commands, and create-key with the makers below and the modules'.
   keyMakersJson = pkgs.writeText "matrix-vault-key-makers.json" (builtins.toJSON
     (lib.mapAttrs (_: maker: { inherit (maker) description; program = lib.getExe maker.program; }) cfg.keyMakers));
   matrixVault = printer.mkApp {
     name = "matrix-vault";
     displayName = "matrix vault";
-    description = "Manage private settings and keys in Vaultwarden.";
+    description = "Manage items and keys in Vaultwarden.";
     usage = "matrix vault <command>";
     help = [
-      {
-        section = "Settings";
-        items = [
-          { action = "config list [name]"; desc = "List configuration notes and setting names without values"; }
-          { action = "config add <name> [setting]"; desc = "Add a note or one setting in Vim or from piped JSON"; }
-          { action = "config edit <name> [setting]"; desc = "Edit a note or one setting in Vim or from piped JSON"; }
-          { action = "config remove <name> [setting]"; desc = "Remove one setting or move a whole note to the trash"; }
-        ];
-      }
       {
         section = "Keys";
         items = [
@@ -95,7 +122,7 @@ let
         ];
       }
     ];
-    runtimeInputs = [ pkgs.gawk pkgs.gnused pkgs.gnugrep pkgs.vim ];
+    runtimeInputs = [ pkgs.gawk pkgs.gnused pkgs.gnugrep ];
     preamble = ''
       NX_VAULT=${nxVault}/bin/nx-vault
       KEY_MAKERS_JSON=${keyMakersJson}
@@ -158,6 +185,13 @@ let
 in
 {
   options.programs.nx-vault = {
+    configCli = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = matrixConfig;
+      description = "The matrix config host and module editor.";
+    };
+
     keyMakers = lib.mkOption {
       type = lib.types.attrsOf (lib.types.submodule {
         options = {
