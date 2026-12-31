@@ -33,11 +33,6 @@ build() {
   cargo build --release --manifest-path "$CRATE/Cargo.toml"
 }
 
-# A phone (matrix.machine.system = "android" in its host file) is no NixOS host.
-is_phone() {
-  [ "$(nix-instantiate --eval --strict --argstr name "$1" -E "{ name }: ((import $REPO/matrix/helpers/machines.nix { }).\${name} or { }).system or \"nixos\"" 2>/dev/null)" = '"android"' ]
-}
-
 # The registries the matrix command hands over, made from this checkout:
 # the same shapes default.nix bakes in.
 registries() {
@@ -53,16 +48,7 @@ registries() {
          reaches: (if $access == "all" then $all - [$h] elif ($access | type) == "array" then $access else [] end)}]' "$hosts_dir"/*.json > "$dir/devices.json" \
     || { rm -rf "$hosts_dir"; exit 1; }
   rm -rf "$hosts_dir"
-  # NixOS hosts are the folders in hosts/ with a default.nix that are not
-  # a phone — the same rule as the flake and the matrix module.
-  local nixos=() d
-  for d in "$REPO"/hosts/*/; do
-    if [ -f "$d/default.nix" ] && ! is_phone "$(basename "$d")"; then
-      nixos+=("$(basename "$d")")
-    fi
-  done
-  jq --args '[.[] | select(.hostName as $h | $ARGS.positional | index($h))]' "${nixos[@]}" \
-    < "$dir/devices.json" > "$dir/hosts.json"
+  jq '[.[] | select(.system == "nixos")]' "$dir/devices.json" > "$dir/hosts.json"
   # A phone's apps by package, named as their modules name them (default.nix
   # makes the same list).
   grep -hE '^[[:space:]]+[a-z][a-zA-Z0-9_]*([.][a-zA-Z0-9_]+)+[[:space:]]+#[[:space:]]' "$REPO"/modules/android/apps/*/default.nix \
@@ -103,14 +89,8 @@ case "$cmd" in
     ;;
   check)
     HOST="${1:-}"
-    if [ -z "$HOST" ]; then
-      for dir in "$REPO"/hosts/*/; do
-        if [ -f "$dir/default.nix" ] && ! is_phone "$(basename "$dir")"; then
-          HOST="$(basename "$dir")"
-          break
-        fi
-      done
-    fi
+    if [ -z "$HOST" ]; then HOST="$(matrix_host_names "$REPO" nixos | head -n1)"; fi
+    [ -n "$HOST" ] || { echo "No NixOS host found" >&2; exit 1; }
     TMP="$(mktemp -d)"
     trap 'rm -rf "$TMP"' EXIT
     # Everything but git's own data, the cloned reference repos and an old

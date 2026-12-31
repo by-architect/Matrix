@@ -119,20 +119,20 @@ let
   accessOf = name:
     let
       access = (machines.${name} or { }).access or "none";
-      where = "hosts/${name}/default.nix (matrix.machine.access)";
+      where = "matrix config ${name} main/matrix (machine.access)";
     in
     if access == "all" then "all"
     else if access == "none" then [ ]
     else if builtins.isList access then
       let unknown = builtins.filter (other: !(hostData ? ${other})) access; in
       if unknown == [ ] then access
-      else throw "${where}: ${name} may reach ${joinNames unknown}, which has no host file added to git (the flake build needs it), or no note host-<name> in the vault (setup-vault-hosts.sh makes one)."
+      else throw "${where}: ${name} may reach ${joinNames unknown}, which has no machine configuration or host note in the vault."
     else throw "${where}: access is \"all\", \"none\" or a list of machines, not ${builtins.toJSON access}.";
 
   record = name:
     let
       h = hostData.${name};
-      built = builtins.pathExists (../../hosts + "/${name}/default.nix");
+      built = machines ? ${name};
       machine = machines.${name} or noMachine;
       android = machine.system == "android";
     in {

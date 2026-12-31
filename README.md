@@ -1991,21 +1991,30 @@ This module backs up a manually installed debug copy of DicioAndroid. Logos now 
 
 Run `matrix vault pull` before using a server script or a manual build. The rebuild commands do this automatically. On a machine without the Matrix command, use `nx-vault pull`. Use `matrix vault status` to check the local copy without displaying passwords.
 
+#### Migrate existing hosts
+
+After installing the updated Matrix command, the first `matrix build` or `matrix update` with access to the primary Vaultwarden migrates the target host before evaluation. Security updates, backups and offline builds skip migration. Run `matrix config --migrate` to move all checkout hosts immediately, or `matrix config workstation --migrate` to move just one. Use a trusted, current checkout in `~/Matrix` or set `MATRIX_CONFIG_REPO`. Each host needs an existing `host-<host>` note in the Matrix folder.
+
+Migration works one host at a time. It reads the original host files, keeps saved overrides and comments, and verifies each write. If interrupted, rerun the command. It skips completed hosts. An existing password or hash is copied to `key-workstation-password` or `key-workstation-hashed-password` and verified before the host starts using it. A conflicting key stops migration. Explicit key choices stay in place. The old login fields remain for rollback. Change the dedicated key for future password updates.
+
+The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to turn the pulled settings into a Nix module. Migrated hosts are discovered from the vault even without a host directory. Unmigrated machines continue to use their checkout files. Keep the original files until you have verified the migrated builds. Editing an old host file after migration has no effect.
+
 #### Edit a host or one module
 
-Run `matrix config <host>` to open the host’s JSONC in Vim. The host needs a checkout entry in `hosts/<host>/default.nix` and an existing `host-<host>` note in the Matrix folder on Vaultwarden. The first edit starts from its user, network details and machine settings. Saving writes one hidden `settings` field on that note. Existing credentials and shared `config-*` notes stay in place.
+Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to search both main sections and every compatible module with fzf. Press Enter to edit or Esc to cancel. Saving writes one hidden `settings` field on the host note. The next build applies the changes.
 
 ```sh
 matrix config workstation
+matrix config workstation --pick
 matrix config workstation main/matrix
 matrix config workstation main/host
 matrix config workstation modules/home-manager/apps/glab
 matrix config workstation earlyoom
 ```
 
-Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. Both JSONC views start with the host file’s `matrix.machine` values and keep existing vault overrides. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
+Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
 
-If the workstation already has a login password, the editor shows `"password-vault": "host-workstation"` under `user`. A stored hash appears under `hashedPassword-vault` the same way. Only these two fields can refer to the host’s own note. Each reads its corresponding field, including a login still stored in a legacy item. Save with `:wq` to fill in older blank references. This does not change the password. A field with no stored value stays `null`.
+After migration the editor shows `"password-vault": "key-workstation-password"` under `user` for a stored login password. A hash uses `hashedPassword-vault`. An unused field stays `null`. Before migration the same fields may refer to `host-workstation`.
 
 To supply a separate password, run `matrix vault key add workstation-password` and enter it at the hidden prompt. Set `user.password-vault` to `"key-workstation-password"` in `matrix config workstation main/matrix`. For a host that uses `hashedPassword`, store the hash and set `user.hashedPassword-vault` instead. Explicit key references take precedence. Prefer names when using a backup vault, since its item IDs can differ.
 
@@ -2013,7 +2022,7 @@ To supply a separate password, run `matrix vault key add workstation-password` a
 
 Paths can start with `${home}`, `${homeOf:server}` (replace `server` with another host’s name), or `${cardRoot}` for the phone’s SD card. Matrix resolves these at build time. A saved list or Syncthing folder map replaces the whole corresponding value. Use `[]` or `{}` to clear it. Rebuild peers that read changed shared settings.
 
-Use `main/host` to add root options in a separate Nix module. For example, to override the time zone in the checkout, save this in Vim.
+After migration, `main/host` contains the root Nix module, including hardware setup, any previous extra module and computed settings. The bridge supplies `matrixRoot` for paths in the current checkout. Keep the module and edit its options in place. For example, the following module illustrates how to set a time zone.
 
 ```nix
 { lib, ... }:
@@ -2022,7 +2031,7 @@ Use `main/host` to add root options in a separate Nix module. For example, to ov
 }
 ```
 
-Matrix checks syntax on save and imports the module at build time. Normal Nix module merging applies. Clear the buffer and save to remove the extra module. Its source stays in the same vault document, hidden from the JSONC editors. A pull writes a private `.nix` file beside the local vault cache. Anyone who can change that host note can supply code to the build. Treat it as trusted source, keep secrets out of it, and use `main/matrix` for settings other machines need before module evaluation.
+Matrix checks syntax on save and imports the module at build time. Normal Nix module merging applies. Before migration this is an optional extra module that can be removed by clearing the buffer. Its source stays in the same vault document, hidden from the JSONC editors. A pull writes a private `.nix` file beside the local vault cache. Anyone who can change that host note can supply code to the build. Treat it as trusted source, keep secrets out of it, and use `main/matrix` for settings other machines need before module evaluation.
 
 The module command opens only that module. When you first open it, Matrix reads its editable options from the Nix declarations in `~/Matrix`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
 
@@ -2045,7 +2054,7 @@ For example, run `matrix vault key add demo` to store a token privately. In `mat
 
 - Use `:wq` to save for the next build or `:q!` to discard unsaved changes. The editor accepts line and block comments and trailing commas. You can also pipe in a complete JSONC object for the selected host or module.
 - Set `enabled` to `false` to drop the host’s import and its settings while keeping the saved options. Other modules can still require that import. Home Manager modules apply to the main user.
-- A `null` placeholder leaves the host file or Nix default in control. Fill in required options that have neither. Package values and defaults that need a running configuration stay in Nix.
+- Migration moves simple module assignments and direct key references into JSONC. A `null` placeholder keeps a computed value from `main/host` or the module’s Nix default. Fill in required options that have neither. Packages, scripts and other Nix expressions stay in Nix.
 - Use key references for credentials, including nested fields such as `pass-vault` in an rclone section’s `settings`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
 - Before evaluating the selected host, `matrix build` and `matrix update` compare each saved module with the checkout. They add new options with their defaults and comment out removed options for recovery. They preserve existing values, comments and disabled modules. Only changes trigger a write to the primary Vaultwarden. With a backup or offline cache, Matrix adjusts the local copy and defers the vault update until a build can reach the primary.
 
@@ -2126,7 +2135,7 @@ A key or token goes in the field `key`, never in the password. Give it an `expir
 
 Conflicting names stop the batch before the first change. An approval applies only to the listed items and their current versions. The old copy of a moved secret is removed last, after the new one has been read back. An old machine login goes to the trash. If interrupted, preview again to see what remains. The normal sync handles the Bitwarden backup.
 
-Each machine needs a file at `hosts/<name>/default.nix` and a vault note named `host-<name>`. The note supplies `user`, `fullName`, `ip` and `sshPort`. Use a checkbox for `public` and enable it for a machine exposed to the internet. Other fields are listed in [host-data.nix](matrix/helpers/host-data.nix). A missing note leaves that machine out of the list.
+Each machine needs a vault note named `host-<name>`. Until migration, it also needs `hosts/<name>/default.nix`. The note supplies `user`, `fullName`, `ip` and `sshPort`. Use a checkbox for `public` and enable it for a machine exposed to the internet. Other fields are listed in [host-data.nix](matrix/helpers/host-data.nix). A missing note leaves that machine out of the list.
 
 Keep local credentials and recovery copies in `~/Projects/MatrixProject/secrets/`, outside branch folders. Use the project’s `test-vault-settings.sh` script to check the selected branch with sample data. The optional import scripts `setup-vault-hosts.sh` and `setup-vault-lists.sh` read archived files only from `secrets/legacy/hosts/` and `secrets/legacy/apps/` under the project. Running an import can replace current vault settings.
 

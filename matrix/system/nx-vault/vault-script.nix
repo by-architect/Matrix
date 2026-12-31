@@ -2114,6 +2114,7 @@ def import_settings(text, apply=False):
 ${builtins.readFile ./manage.py}
 ${builtins.readFile ./jsonc.py}
 ${builtins.readFile ./config.py}
+${builtins.readFile ./migrate.py}
 
 # ---------------------------------------------------------------- main
 

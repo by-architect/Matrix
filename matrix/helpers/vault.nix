@@ -168,6 +168,17 @@ let
   # Keep every existing reader of host-<name> (including network-helper and
   # the host files) on the same view. Older notes still supply omitted fields.
   hostSettings = name: builtins.fromJSON (named."host-${name}".settings or "{}");
+  # Only a migrated Matrix note can introduce a machine. Ignore unrelated
+  # notes, aliases, and old partial overlays during inventory discovery.
+  hostNames = builtins.concatMap (n:
+    let
+      match = builtins.match "host-([a-zA-Z0-9_][a-zA-Z0-9_.-]*)" n;
+      host = builtins.head match;
+      note = named.${n};
+    in if match != null && (note.kind or "") == "note" && !(note._archived or false)
+      && builtins.match "Matrix(/.*)?" (note.folder or "") != null
+      && ((hostSettings host).version or 1) == 2 then [ host ] else [ ]
+  ) (builtins.attrNames named);
   # nx-vault writes the trusted main/host module next to its private cache.
   # Refuse a stale file if a pull was interrupted between the two writes.
   hostImports = name:
@@ -183,6 +194,7 @@ let
       match = builtins.match "host-(.+)" (canonical name);
       settings = hostSettings (builtins.head match);
       user = settings.user or { };
+      migrated = (settings.version or 1) == 2;
       # Resolve the host's own reference before applying settings, including
       # any inherited login. Never let a module read a host note as a key.
       credential = field:
@@ -190,14 +202,17 @@ let
           ref = user."${field}-vault" or null;
           value = item.${field} or "";
         in if ref == null then { } else {
-          ${field} = if ref != canonical name then configKey field ref
+          ${field} = if migrated || ref != canonical name then configKey field ref
             else if item._archived or false || !builtins.isString value || value == "" then
               throw "matrix config: the host login field ${field} is missing, empty or archived"
             else value;
         };
       pick = attrs: keys: builtins.intersectAttrs
         (builtins.listToAttrs (map (n: { name = n; value = null; }) keys)) attrs;
-    in if match == null then item else item
+      # Old values remain available for rollback, never as an implicit
+      # fallback to a previous password after a migrated key is changed.
+      base = if migrated then builtins.removeAttrs item [ "password" "hashedPassword" ] else item;
+    in if match == null then item else base
       // pick (settings.host or { }) [
         "description" "ip" "sshPort" "public" "adbKey" "adbPort" "hostKeyPub" "interface" "ipv4" "ipv6"
       ]
@@ -208,7 +223,7 @@ let
   items = builtins.mapAttrs configured named;
 
   helpers = {
-    inherit items configKey hostSettings hostImports;
+    inherit items configKey hostSettings hostImports hostNames;
     available = present;
     # A field that holds a list as JSON (the Wi-Fi networks, the sudo rules: what is private but is no single
     # secret), read as Nix. `nx-vault set <item> <field>` stores one. A missing item or field stops the build and

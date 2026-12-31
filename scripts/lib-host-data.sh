@@ -7,7 +7,7 @@
 #      adbKey, adbPort, hostKeyPub, interface, ipv4, ipv6 (setup-vault-hosts.sh in the project's scripts made
 #      them). matrix/helpers/host-data.nix reads them from the vault's copy
 #      (${MATRIX_VAULT_FILE:-/run/matrix-vault/vault.json}, which nx-vault pull fetches), for every machine with
-#      a host folder hosts/<name>/default.nix and a note.
+#      a machine configuration and a note.
 #   2. host_data_dir <repo> [<parent>] writes each one as <folder>/<name>.json, and prints the folder:
 #        { hostName, description, user: { name, description }, ssh: { ip, port, hostKeyPub? }, public?,
 #          adb: { publicKey?, port? }?, network: { interface, ipv4, ipv6 }? }
@@ -21,6 +21,18 @@
 #              hosts_dir="$(host_data_dir "$REPO")" || exit 1
 #              trap 'rm -rf "$hosts_dir"' EXIT
 #              jq -r '.ssh.ip' "$hosts_dir/mjolnir.json"
+
+# Query the flake inventory without evaluating a host or printing its settings.
+matrix_host_names() {
+  nix-instantiate --store dummy:// --eval --strict --raw \
+    --argstr file "$1/matrix/helpers/machines.nix" --argstr kind "${2:-}" -E '
+      { file, kind }:
+      let
+        machines = import (/. + file) { };
+        names = builtins.filter (n: kind == "" || machines.${n}.system == kind)
+          (builtins.attrNames machines);
+      in builtins.concatStringsSep "" (map (n: n + "\n") names)'
+}
 
 # The cache contains the real name only. Stop before using an ambiguous or missing key.
 vault_ssh_field() {
@@ -39,7 +51,7 @@ host_data_dir() {
     return 1
   fi
   if ! names="$(jq -r 'keys[]' <<< "$json")" || [ -z "$names" ]; then
-    echo "The vault's copy has no note host-<name> for any machine in $repo/hosts (setup-vault-hosts.sh makes them)." >&2
+    echo "The vault copy has no host-<name> note for a configured machine." >&2
     return 1
   fi
   if [ -n "$parent" ]; then dir="$(mktemp -d "$parent/hosts.XXXXXX")"; else dir="$(mktemp -d)"; fi || return 1

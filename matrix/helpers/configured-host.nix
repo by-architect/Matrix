@@ -1,16 +1,20 @@
-# Apply one host's vault settings at the same boundary as default.nix. Keep
-# imports independent of the module system's config fixed point.
+# Convert a pulled host note to a module for NixOS, Nixup or Home Manager.
+# Only older, partial configurations still need the checkout's host file.
 { lib, hostName, system, root ? ../.., vault ? import ./vault.nix { optional = true; } }:
 let
   file = root + "/hosts/${hostName}/default.nix";
   settings = vault.hostSettings hostName;
+  migrated = (settings.version or 1) == 2;
   machine = settings.machine or { };
   applyMachine = import ./machine-settings.nix { inherit vault hostName; };
   extra = if settings ? hostNix then vault.hostImports hostName else [ ];
   modules = settings.modules or { };
   registry = import ./config-modules.nix { inherit lib root hostName system; };
   kind = path: registry.catalog.${path} or (throw "matrix config: unknown module on ${hostName}");
-  paths = builtins.attrNames modules;
+  # Nix sorts attribute names. Preserve the original order of imported
+  # modules (including list merges) from the private JSONC build copy.
+  paths = if migrated then vault."host-${hostName}"._moduleOrder or (builtins.attrNames modules)
+    else builtins.attrNames modules;
   homes = builtins.filter (path: kind path == "home") paths;
   systems = builtins.filter (path: kind path != "home") paths;
 
@@ -47,8 +51,18 @@ let
           ${user} = wrap (configure homes) (users.${user} or { });
         }; };
       };
-  base = if modules == { } && machine == { } then file
+  # main/host runs next to the in-memory cache. Give it the actual flake
+  # root for helpers and assets, never a path from an editor's checkout.
+  native = if !migrated then import file
+    else if !(builtins.elem hostName vault.hostNames) || extra == [ ] then
+      throw "matrix config: missing trusted main/host for ${hostName}"
+    else import (builtins.head extra);
+  source = if migrated && lib.isFunction native && lib.functionArgs native ? matrixRoot then
+    lib.setFunctionArgs (args: native (args // { matrixRoot = root; }))
+      (builtins.removeAttrs (lib.functionArgs native) [ "matrixRoot" ])
+    else native;
+  base = if !migrated && modules == { } && machine == { } then file
     else if system == "nix" && systems != [ ] then throw "matrix config: expected Home Manager modules"
-    else wrap (if system == "nix" then configure homes else host) (import file);
+    else wrap (if system == "nix" then configure homes else host) source;
 in
-if extra == [ ] then base else { imports = [ base ] ++ extra; }
+if migrated || extra == [ ] then base else { imports = [ base ] ++ extra; }
