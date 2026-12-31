@@ -1,47 +1,53 @@
-# test-vm — an on-demand NixOS build machine with a private local SSH socket.
+# test-vm — a pool of NixOS guests reserved on request by individual shells.
 # Use it: imports = [ …/modules/system/services/test-vm ];
-# Set services.test-vm.user to the local user who may become root in the guest.
+# Set services.test-vm.user to the developer who may become root in the guests.
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.test-vm;
-  access = "/var/lib/matrix-test-access";
-  work = "/var/cache/matrix-test";
-  # QEMU requires an absolute Unix socket path. Keep the forwarding rule's
-  # '-' separator out of the path and let systemd clean it up on exit.
-  runtime = "matrixtest";
-  socket = "/run/${runtime}/ssh.sock";
-  cleanup = "rm -f store.img matrix-test.qcow2";
-  guest = import (pkgs.path + "/nixos/lib/eval-config.nix") {
-    system = pkgs.stdenv.hostPlatform.system;
-    modules = [
-      ./guest.nix
-      { virtualisation = { inherit (cfg) cores memorySize diskSize; }; }
-    ];
+  access = "/var/lib/matrix-test-control";
+  host = config.networking.hostName;
+  routes = pkgs.writeText "test-vm-routes.json" (builtins.toJSON { inherit host; inherit (cfg) peers; });
+  settings = pkgs.writeText "test-vm-images.json" (builtins.toJSON {
+    inherit host;
+    inherit (cfg) memorySize cores diskSize maxGuests;
+    images = import ./images.nix { inherit lib pkgs cfg; };
+  });
+  restricted = {
+    NoNewPrivileges = true;
+    CapabilityBoundingSet = "";
+    ProtectSystem = "strict";
+    PrivateTmp = true;
+    ProtectKernelTunables = true;
+    ProtectControlGroups = true;
+    InaccessiblePaths = [ "-/run/matrix-vault" "-/var/lib/matrix-vault" "-/run/docker.sock" "-/nix/var/nix/daemon-socket" ];
   };
-  # Wait for the guest, not just QEMU's listening socket. The first SSH
-  # connection stays queued in systemd while the image and guest start.
-  ready = pkgs.writeShellScript "wait-for-test-vm" ''
-    while [[ -n ''${MAINPID:-} ]] && kill -0 "$MAINPID" 2>/dev/null; do
-      if ${pkgs.coreutils}/bin/timeout 3 ${pkgs.socat}/bin/socat -u UNIX-CONNECT:${socket},readbytes=4 - 2>/dev/null |
-          ${pkgs.gnugrep}/bin/grep -qm1 '^SSH-'; then
-        exit 0
-      fi
-      sleep 1
-    done
-    echo "The VM launcher exited before guest SSH was ready." >&2
-    exit 1
-  '';
 in
 {
   options.services.test-vm = {
     user = lib.mkOption {
       type = lib.types.str;
-      description = "Local user with root access to the test guest.";
+      description = "Local user with root access to the test guests.";
+    };
+    peers = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule {
+        options = {
+          ip = lib.mkOption { type = lib.types.str; description = "Trusted peer address."; };
+          user = lib.mkOption { type = lib.types.str; description = "Peer login user."; };
+          sshPort = lib.mkOption { type = lib.types.port; description = "Peer SSH port."; };
+        };
+      });
+      default = { };
+      description = "Other hosts that accept test reservations over SSH.";
+    };
+    maxGuests = lib.mkOption {
+      type = lib.types.ints.positive;
+      default = 4;
+      description = "Maximum running VMs on this host, including both network nodes.";
     };
     cores = lib.mkOption {
       type = lib.types.ints.positive;
       default = 2;
-      description = "Virtual CPU cores.";
+      description = "Virtual CPU cores per guest.";
     };
     memorySize = lib.mkOption {
       type = lib.types.ints.positive;
@@ -51,97 +57,76 @@ in
     diskSize = lib.mkOption {
       type = lib.types.ints.positive;
       default = 65536;
-      description = "Maximum size of the disposable guest disk in MiB.";
+      description = "Maximum size of each sparse guest disk in MiB.";
     };
   };
 
   config = {
     users.groups.matrix-test = { };
     users.users.matrix-test = { isSystemUser = true; group = "matrix-test"; };
-
-    # Only this directory is visible to the client. The owner can read the
-    # identity but cannot replace the listener or the public key.
     systemd.tmpfiles.rules = [ "d ${access} 0711 root root -" ];
-    systemd.services.matrix-test-key = {
-      description = "Prepare the local test VM login";
-      wantedBy = [ "multi-user.target" ];
-      path = [ pkgs.openssh ];
-      serviceConfig = { Type = "oneshot"; RemainAfterExit = true; };
-      script = ''
-        cd ${access}
-        if [ ! -f id ]; then
-          ssh-keygen -q -t ed25519 -N "" -C test-vm -f id
-        fi
-        chmod 0644 id.pub
-        chmod 0400 id
-        chown -- ${lib.escapeShellArg cfg.user} id
-      '';
-    };
-
+    # The shell sees just this socket. The relay may only contact a configured
+    # peer's local receiver. It has neither QEMU access nor the VM state.
     systemd.sockets.matrix-test = {
       wantedBy = [ "sockets.target" ];
-      listenStreams = [ "${access}/ssh.sock" ];
+      listenStreams = [ "${access}/control.sock" ];
       socketConfig = {
         Accept = true;
         SocketUser = cfg.user;
         SocketMode = "0600";
         DirectoryMode = "0711";
-        MaxConnections = 16;
+        MaxConnections = 64;
+        TriggerLimitIntervalSec = 0;
       };
     };
     systemd.services."matrix-test@" = {
-      description = "Connect to the local NixOS test guest";
-      requires = [ "matrix-test-vm.service" ];
-      after = [ "matrix-test-vm.service" ];
-      serviceConfig = {
-        User = "matrix-test";
+      description = "Route a Matrix test request";
+      path = [ pkgs.socat pkgs.openssh ];
+      environment.HOME = config.users.users.${cfg.user}.home;
+      serviceConfig = restricted // {
+        User = cfg.user;
         StandardInput = "socket";
         StandardOutput = "socket";
-        ExecStart = "${pkgs.socat}/bin/socat STDIO UNIX-CONNECT:${socket}";
-        RestrictAddressFamilies = [ "AF_UNIX" ];
-        NoNewPrivileges = true;
-        ProtectSystem = "strict";
-        ProtectHome = true;
+        StandardError = "journal";
+        ExecStart = "${pkgs.python3}/bin/python3 -I ${./route.py} ${routes}";
+        ProtectHome = "read-only";
+        PrivateDevices = true;
+        IPAddressDeny = "any";
+        IPAddressAllow = lib.mapAttrsToList (_: peer: peer.ip) cfg.peers;
       };
     };
 
+    environment.systemPackages = [
+      (pkgs.writeShellScriptBin "matrix-test-local" ''
+        exec ${pkgs.socat}/bin/socat STDIO UNIX-CONNECT:/run/matrixtest.sock
+      '')
+    ];
+    systemd.sockets.matrix-test-vm = {
+      wantedBy = [ "sockets.target" ];
+      listenStreams = [ "/run/matrixtest.sock" ];
+      socketConfig = { SocketUser = cfg.user; SocketMode = "0600"; };
+    };
     systemd.services.matrix-test-vm = {
-      description = "Disposable NixOS build VM";
-      requires = [ "matrix-test-key.service" ];
-      after = [ "matrix-test-key.service" ];
-      environment = {
-        TMPDIR = work;
-        USE_TMPDIR = "1";
-        QEMU_NET_OPTS = "ipv6=off,hostfwd=unix:${socket}-:22";
-      };
-      # Start from a clean disk on every boot. Keep it for the whole session,
-      # including between SSH connections. Never reuse an old store overlay.
-      preStart = cleanup;
-      postStop = cleanup;
-      serviceConfig = {
+      description = "Manage reserved NixOS test guests";
+      requires = [ "matrix-test-vm.socket" ];
+      after = [ "matrix-test-vm.socket" ];
+      path = [ pkgs.socat pkgs.qemu-utils pkgs.e2fsprogs pkgs.coreutils ];
+      serviceConfig = restricted // {
         User = "matrix-test";
         SupplementaryGroups = [ "kvm" ];
-        CacheDirectory = "matrix-test";
-        CacheDirectoryMode = "0700";
-        RuntimeDirectory = runtime;
+        StateDirectory = "matrix-test";
+        StateDirectoryMode = "0700";
+        RuntimeDirectory = "matrixtest";
         RuntimeDirectoryMode = "0700";
-        WorkingDirectory = work;
         UMask = "0077";
-        ExecStart = lib.getExe guest.config.system.build.vm;
-        ExecStartPost = ready;
-        TimeoutStartSec = "5min";
-        NoNewPrivileges = true;
-        ProtectSystem = "strict";
+        ExecStart = "${pkgs.python3}/bin/python3 -I ${./manager.py} ${settings}";
         ProtectHome = true;
-        PrivateTmp = true;
-        # QEMU's user network can otherwise reach host listeners via 10.0.2.2.
         IPAddressDeny = [
           "localhost" "link-local" "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16"
           "100.64.0.0/10" "fc00::/7"
         ];
         DevicePolicy = "closed";
         DeviceAllow = [ "/dev/kvm rw" ];
-        CapabilityBoundingSet = "";
         Nice = 10;
       };
     };

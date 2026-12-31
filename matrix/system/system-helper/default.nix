@@ -66,7 +66,9 @@ in
         Use only system-helper and the two matrix --log commands for host checks.
         Give the user commands for live repairs to run outside this shell.
       '' + lib.optionalString testVM ''
-        Use matrix-test inside this shell for root access to the local disposable NixOS guest.
+        Start test guests only at the user's request. Use matrix-test for guest root access.
+        Default to minimal for builds and CLI work. Only request graphical profiles for UI tests.
+        Keep guests until the owning shell exits or the user asks to stop them. Stop preserves disks and snapshots.
         Run matrix-test --help for builds, checkout copies, commands and logs.
         Keep host secrets out of the guest. Leave host activation to the user.
       '';
@@ -88,7 +90,7 @@ in
           optional = true;
         }
       ] ++ lib.optional testVM {
-        source = "/var/lib/matrix-test-access";
+        source = "/var/lib/matrix-test-control";
         target = testAccess;
         readOnly = true;
       };
@@ -111,8 +113,8 @@ in
     };
   };
   systemd.services.matrix-openshell-shell-config = {
-    after = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-key.service" ];
-    requires = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-key.service" ];
+    after = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-vm.socket" ];
+    requires = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-vm.socket" ];
   };
   systemd.services."matrix-system-helper@" = {
     description = "Read diagnostics for one system-helper request";

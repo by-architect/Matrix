@@ -465,9 +465,11 @@ EVERY_MACHINE_SETTINGS = r'''
   # or system-helper --host PHONE adb nixup log mpd over an existing ADB connection.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.
 
-  # Import ../../matrix/system/matrix-test for a disposable local NixOS VM.
+  # Import ../../matrix/system/matrix-test for on-demand NixOS test guests.
   # services.test-vm.user = user;
-  # Run matrix-test build in a Matrix checkout, then matrix-test logs build.
+  # services.test-vm.peers.builder = { inherit (net.peers.builder) ip user sshPort; };
+  # matrix-test build uses a headless VM. Request a desktop with matrix-test start desktop.
+  # Closing this shell frees the guest and preserves its disk.
 
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
   # copies here and to available clipboards on trusted machines that allow

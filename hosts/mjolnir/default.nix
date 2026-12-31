@@ -77,7 +77,7 @@ in
     ../../matrix/system/tailscale.nix
 
     # ── System services ─────────────────────────────────────────────────────
-    ../../matrix/system/matrix-test      # disposable local NixOS build guest
+    ../../matrix/system/matrix-test      # on-demand NixOS test environments
     # What the agent tools may do on this machine: status, files, logs,
     # backups, music installs (matrix-agent-host, reached over SSH with the
     # agent's own restricted key).
@@ -618,7 +618,11 @@ in
   services.stemdeck.user = user;
   services.synapse.user = user;      # every bridge too
   services.serverApps.user = user;   # ~/Storage/Data/AppData/server, where they all keep their data
-  services.test-vm.user = user;
+  services.test-vm = {
+    inherit user;
+    peers = lib.mapAttrs (_: peer: { inherit (peer) ip user sshPort; })
+      (lib.getAttrs [ "nebuchadnezzar" ] net.peers);
+  };
 
   services.openshell.user = user;
   # The shell can start before the first project sync. Leave existing permissions alone.

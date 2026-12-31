@@ -1,24 +1,10 @@
-case "${1:-shell}" in
-  help) help_output; exit 0 ;;
-  -h|--help) help_output "$@"; exit 0 ;;
-  start|shell|sync|stop) if (( $# > 1 )); then help_output >&2; exit 2; fi ;;
-  run) if (( $# < 2 )); then help_output >&2; exit 2; fi ;;
-  build|logs) ;;
-  *) help_output >&2; exit 2 ;;
-esac
-
-if [[ ! -S $access/ssh.sock || ! -r $access/id ]]; then
-  echo "matrix-test: no access to the local VM. Check matrix-test.socket and matrix-test-key.service on the host." >&2
-  exit 1
-fi
-
-# The root-owned directory and systemd socket identify the local guest.
-# Every new disk has a fresh SSH host key. Never use a personal SSH agent.
+# Run inside the reservation selected by session.py. Only stdout from SSH
+# carries guest data, including binary screenshots produced by NixOS tests.
 guest() {
   ssh -F /dev/null -o BatchMode=yes -o IdentitiesOnly=yes -o IdentityAgent=none \
-    -o "ProxyCommand=socat STDIO UNIX-CONNECT:$access/ssh.sock" \
+    -o "ProxyCommand=$MATRIX_TEST_PROXY" \
     -o UserKnownHostsFile=/dev/null -o StrictHostKeyChecking=no -o LogLevel=ERROR \
-    -o ConnectTimeout=320 -i "$access/id" "$@"
+    -o ConnectTimeout=320 -i "$MATRIX_TEST_LOGIN" "$@"
 }
 
 sync_checkout() (
@@ -30,7 +16,9 @@ sync_checkout() (
   # shellcheck disable=SC2016
   git ls-files -z --cached --others --exclude-standard --deduplicate |
     while IFS= read -r -d '' path; do
-      case "/$path/" in */secrets/*|*/.git/*) continue ;; esac
+      case "/$path/" in
+        */secrets/*|*/.git/*|*/.ssh/*|*/.gnupg/*|*/.env/|*/.env.local/|*/.env.*.local/) continue ;;
+      esac
       parent=$path
       while [[ $parent == */* ]]; do
         parent=${parent%/*}
@@ -49,16 +37,7 @@ sync_checkout() (
 action=${1:-shell}
 if (( $# )); then shift; fi
 case "$action" in
-  start)
-    echo "Waiting for guest SSH. A fresh VM can take up to five minutes to start." >&2
-    guest -T root@matrix-test nixos-version || {
-      status=$?
-      prefix=""
-      if [[ $access == /sandbox/* ]]; then prefix="system-helper "; fi
-      echo "matrix-test: connection failed. Check startup with ${prefix}journalctl -b -u matrix-test-vm.service -n 30" >&2
-      exit "$status"
-    }
-    ;;
+  start) guest -T root@matrix-test nixos-version ;;
   shell) guest -t root@matrix-test 'cd /work && exec bash -l' ;;
   sync) sync_checkout ;;
   run)
@@ -70,7 +49,7 @@ case "$action" in
     if (( $# )); then
       printf -v command '%q ' nix build -L --no-link --print-out-paths "$@"
     else
-      command="nix-build '<nixpkgs/nixos>' -A system --no-out-link -I nixos-config=/work/modules/system/services/test-vm/guest.nix"
+      printf -v command 'nix-build modules/system/services/test-vm/build.nix --no-out-link --argstr profile %q' "$MATRIX_TEST_PROFILE"
     fi
     guest -T root@matrix-test "set -o pipefail; cd /work && $command 2>&1 | tee /var/log/matrix-test-build.log"
     ;;
@@ -82,5 +61,16 @@ case "$action" in
       guest -T root@matrix-test "$command"
     fi
     ;;
-  stop) guest -T root@matrix-test 'systemctl --no-block poweroff' ;;
+  test)
+    sync_checkout
+    case "$1" in
+      visual|network) command="nix-build tests/matrix-test-scenarios.nix -A $1" ;;
+      *) printf -v command 'nix-build %q' "$1" ;;
+    esac
+    guest -T root@matrix-test "set -o pipefail; cd /work && $command 2>&1 | tee /var/log/matrix-test-build.log"
+    if [[ $1 == visual ]]; then
+      guest -T root@matrix-test 'cat /work/result/desktop.png' > matrix-test-visual.png
+      echo "Saved matrix-test-visual.png"
+    fi
+    ;;
 esac
