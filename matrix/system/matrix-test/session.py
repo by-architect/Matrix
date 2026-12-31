@@ -321,15 +321,86 @@ def wait_ready(access, lease):
         raise
 
 
+def live_wayland(runtime, name):
+    if not name:
+        return False
+    path = runtime / name  # An absolute WAYLAND_DISPLAY overrides runtime.
+    try:
+        if not path.is_socket() or path.stat().st_uid != os.getuid():
+            return False
+        # A compositor that crashed can leave a socket with no listener.
+        with socket.socket(socket.AF_UNIX) as probe:
+            probe.settimeout(0.25)
+            probe.connect(str(path))
+        return True
+    except OSError:
+        return False
+
+
+def desktop_settings(env):
+    # Only copy display variables. Never source the user manager's output.
+    try:
+        result = subprocess.run(["systemctl", "--user", "show-environment"], env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                text=True, errors="replace", timeout=3, check=True)
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    settings = {}
+    for line in result.stdout.splitlines():
+        key, _, value = line.partition("=")
+        if key in ("WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY") and value:
+            settings[key] = value
+    return settings
+
+
+def viewer_environment():
+    env = os.environ.copy()
+    env.pop("WAYLAND_SOCKET", None)  # Popen closes inherited descriptors.
+    display = env.get("DISPLAY")
+    wayland = env.get("WAYLAND_DISPLAY")
+    if display and not display.startswith(":"):
+        env.pop("WAYLAND_DISPLAY", None)
+        env["GDK_BACKEND"] = "x11"
+        return env  # Preserve explicit X11 forwarding.
+    default = Path(f"/run/user/{os.getuid()}")
+    runtime = Path(env.get("XDG_RUNTIME_DIR") or default)
+    if not runtime.is_dir():
+        runtime = default
+    env["XDG_RUNTIME_DIR"] = str(runtime)
+    current = live_wayland(runtime, wayland)
+    if not current and os.getenv("SSH_CONNECTION") and not display and not wayland:
+        raise ValueError("Run matrix-test view --pick locally on the graphical host.")
+    settings = desktop_settings(env) if not current or not display else {}
+    if not current:
+        env.pop("WAYLAND_DISPLAY", None)
+        wayland = settings.get("WAYLAND_DISPLAY")
+        if not live_wayland(runtime, wayland):
+            sockets = [p.name for p in runtime.glob("wayland-*")
+                       if re.fullmatch(r"wayland-[0-9]+", p.name) and live_wayland(runtime, p.name)]
+            wayland = sockets[0] if len(sockets) == 1 else None
+    if settings.get("DISPLAY", "").startswith(":") and (not display or not current):
+        env["DISPLAY"] = settings["DISPLAY"]
+        if "XAUTHORITY" in settings:
+            env["XAUTHORITY"] = settings["XAUTHORITY"]
+    if wayland:
+        env["WAYLAND_DISPLAY"] = wayland
+        env["GDK_BACKEND"] = "wayland,x11"
+    elif env.get("DISPLAY"):
+        env["GDK_BACKEND"] = "x11"
+    else:
+        raise ValueError("No active display found. Run matrix-test view --pick in a fresh desktop terminal.")
+    return env
+
+
 def viewer(access, lease):
-    check(shutil.which("remote-viewer") and (os.getenv("DISPLAY") or os.getenv("WAYLAND_DISPLAY")),
-          "Run matrix-test view --pick in a graphical host terminal.")
+    check(shutil.which("remote-viewer"), "Run matrix-test view --pick in a graphical host terminal.")
+    env = viewer_environment()
     with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as server:
         address = folder + "/spice"
         server.bind(address)
         server.listen()
         children = []
-        proc = subprocess.Popen(["remote-viewer", "spice+unix://" + address])
+        proc = subprocess.Popen(["remote-viewer", "spice+unix://" + address], env=env)
         try:
             while proc.poll() is None:
                 if not select.select([server], [], [], 0.25)[0]:
@@ -340,6 +411,9 @@ def viewer(access, lease):
                         dest.setblocking(True)
                         pair = (viewer_conn.fileno(), dest.fileno())
                         children.append(subprocess.Popen(["socat", f"FD:{pair[0]}", f"FD:{pair[1]}"], pass_fds=pair))
+            if proc.returncode and not children:
+                print("matrix-test: Viewer exited before connecting. Try matrix-test view --pick "
+                      "in a new graphical terminal outside tmux.", file=sys.stderr)
             return proc.returncode
         finally:
             for child in [proc, *children]:

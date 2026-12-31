@@ -51,7 +51,7 @@ printer.mkApp {
     }
   ];
   runtimeInputs = with pkgs; [ gitMinimal gnutar openssh socat python3 bash fzf ]
-    ++ lib.optional (access != "/sandbox/.matrix-test") pkgs.virt-viewer;
+    ++ lib.optionals (access != "/sandbox/.matrix-test") [ pkgs.virt-viewer pkgs.systemd ];
   text = ''
     case "''${1:-}" in
       help) help_output; exit 0 ;;

@@ -436,6 +436,8 @@ matrix-test view mjolnir-desktop-1
 matrix-test view ui-test
 ```
 
+If an old tmux pane still points to a previous login, the viewer checks the current desktop settings and looks for a single live Wayland socket. If GTK reports `cannot open display`, try `matrix-test view --pick` in a fresh terminal opened directly from the desktop. The VM stays running.
+
 Use the ID from `list`, a unique saved disk name, or an agent name set by `matrix-test start --agent ui-test desktop`. Use the ID or picker if two agents have the same name. The host account connects through a dedicated socket outside the sandbox. No ticket is needed. The older `share` and `view --ticket` commands still work.
 
 **Guest passwords.** The test desktops log in as `tester`, skip the login keyring and allow unattended sudo and local desktop administration. Xfce's locking screensaver is disabled. Treat access to the desktop or a ticket as administrative access inside the guest. SSH still requires the reservation key. For a password-specific NixOS test, import the desktop profile, set `matrixTest.passwordTests = true;` in the test node and supply test-only credentials.

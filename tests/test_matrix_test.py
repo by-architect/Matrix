@@ -160,6 +160,8 @@ class MatrixTest(unittest.TestCase):
         body = subprocess.check_output(["nix", "eval", "--impure", "--raw", "--expr", RENDER],
                                        env=self.env, cwd=ROOT, text=True)
         self.write("matrix-test", "set -euo pipefail\n" + body)
+        self.write("systemctl", 'exit 1')
+        self.env["XDG_RUNTIME_DIR"] = tmp.name
         self.write("fzf", r'''
 cat > "$ACCESS/choices"
 while IFS= read -r line; do
@@ -290,6 +292,37 @@ esac
         self.assertIn("large-desktop", self.cli("status", "large-desktop"))
         self.env["PICK"] = "small"
         self.assertNotIn("large-desktop", self.cli("list", "--pick"))
+
+    def test_viewer_recovers_stale_tmux_display_only_for_the_viewer(self):
+        self.cli("start", "desktop")
+        self.env.pop("SSH_CONNECTION", None)
+        self.env.update(WAYLAND_DISPLAY="wayland-0", WAYLAND_SOCKET="99", DISPLAY="", GDK_BACKEND="x11")
+        self.write("remote-viewer", r'''
+printf '%s\n' "$WAYLAND_DISPLAY" "$DISPLAY" "$GDK_BACKEND" "$XAUTHORITY" "$WAYLAND_SOCKET" "$EXTRA"
+''')
+        self.env.update(XAUTHORITY="", EXTRA="")
+        # A stale socket file still passes a file-type check.
+        with socket.socket(socket.AF_UNIX) as old:
+            old.bind(str(self.base / "wayland-0"))
+        self.cli("view", "desktop", code=1)
+        live = self.enterContext(socket.socket(socket.AF_UNIX))
+        live.bind(str(self.base / "wayland-2"))
+        live.listen()
+        self.assertEqual(self.cli("view", "desktop"), "wayland-2\n\nwayland,x11\n\n\n\n")
+        other = self.enterContext(socket.socket(socket.AF_UNIX))
+        other.bind(str(self.base / "wayland-3"))
+        other.listen()
+        self.cli("view", "desktop", code=1)  # Do not guess between sessions.
+        self.write("systemctl", r'''
+[[ "$*" == "--user show-environment" ]] || exit 1
+printf '%s\n' WAYLAND_DISPLAY=wayland-3 DISPLAY=:7 XAUTHORITY=/example/auth EXTRA=ignored
+''')
+        self.assertEqual(self.cli("view", "desktop"), "wayland-3\n:7\nwayland,x11\n/example/auth\n\n\n")
+        self.env.update(WAYLAND_DISPLAY=str(self.base / "wayland-2"), DISPLAY=":4")
+        self.assertEqual(self.cli("view", "desktop"), f"{self.base}/wayland-2\n:4\nwayland,x11\n\n\n\n")
+        self.env.update(DISPLAY="localhost:10.0", XAUTHORITY="/example/forward")
+        self.assertEqual(self.cli("view", "desktop"), "\nlocalhost:10.0\nx11\n/example/forward\n\n\n")
+        self.launch.assert_called_once()
 
     def test_host_viewer_uses_only_the_selected_remote_session(self):
         self.cli("create", "ui-test", "desktop", "--agent", "alice")
