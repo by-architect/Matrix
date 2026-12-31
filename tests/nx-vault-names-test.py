@@ -238,8 +238,13 @@ class VaultNames(unittest.TestCase):
             host = name: let f = import (./hosts + "/${name}/default.nix");
                          in f (builtins.mapAttrs (_: _: {}) (builtins.functionArgs f));
             server = (host "mjolnir").services;
+            # Nixup's backup module reads passwordFile before it can form android.secrets.
+            android.backup = phone.android.backup;
+            android.secrets = builtins.seq android.backup.passwordFile {
+              backup-password.path = "/data/adb/nixup/secrets/backup-password";
+            };
             phone = import ./hosts/logos {
-              config.android.secrets.backup-password.path = "/run/example/backup-password";
+              config = { inherit android; };
               lib = {}; pkgs = {}; inputs = {}; hostName = "logos";
             };
             private = import ./matrix/helpers/private-settings.nix {};
@@ -250,7 +255,8 @@ class VaultNames(unittest.TestCase):
              assert server.assistant.reminders.calendars == ["work"];
              assert phone.android.playstore.tokenFile == "test";
              assert phone.android.secrets.backup-password.text == "sample-password";
-             assert phone.android.backup.passwordFile == "/run/example/backup-password";
+             assert phone.android.backup.passwordFile == android.secrets.backup-password.path;
+             assert builtins.all (check: check.assertion) phone.assertions;
              assert phone.android.backup.repository == "/storage/ABCD-1234/Backup/Seraph";
              assert phone.services.mpd.musicDirectory == "/storage/ABCD-1234/Music";
              "ok"

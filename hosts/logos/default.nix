@@ -535,7 +535,8 @@ in
   # with android.backup.repository: Nixup will not back an app up into nothing.
   android.backup = {
     repository = "${private.cardRoot}/Backup/Seraph";   # the SD card's Backup folder; made at the first backup
-    passwordFile = config.android.secrets."backup-password".path;
+    # Nixup reads passwordFile while defining android.secrets. Check the path after both are defined.
+    passwordFile = "/data/adb/nixup/secrets/backup-password";
     environmentFile = null;                       # a remote repository's keys (NAME=value): none for a folder
     initialize = true;                            # make the repository at the first backup
     apps = lib.unique fromRepositories;           # every app from a repository (see the top); the others: their modules
@@ -562,6 +563,10 @@ in
 
   # Nixup keeps the password in a root-only file off the backup card.
   android.secrets."backup-password".text = vault."service-backup-logos".key;   # from the vault
+  assertions = [{
+    assertion = config.android.backup.passwordFile == config.android.secrets."backup-password".path;
+    message = "The backup password file must match Nixup's path for the backup-password secret.";
+  }];
 
   # ==== 5. Scripts and services ================================================================
   # Services with NixOS's names and options, run by root from Nix packages, which the phone fetches
