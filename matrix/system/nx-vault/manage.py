@@ -124,8 +124,14 @@ def website_keys(opened):
 
 
 def generation_rule(name, item):
-    # A Deezer ARL comes from an existing browser session. A random string cannot replace it.
-    return item.get("generate") or ("https://www.deezer.com/" if name == "key-deezer" else "manual")
+    spec = item.get("generate")
+    if name == "key-deezer":
+        # Older logins can contain free-form instructions instead of a generator.
+        try:
+            generator(spec)
+        except Failure:
+            return "https://www.deezer.com/"
+    return spec or "manual"
 
 
 def catalog(group, requested=None):
@@ -256,11 +262,7 @@ def resolve_target(args, opened):
             name = canonical_target("key", args.name, names)
     else:
         name = canonical_target(group, args.name, names)
-    _, found = named_items(opened, name)
-    if group == "key" or (args.command == "create-key" and name.startswith("key-")):
-        found.extend(pair for target, pair in website_keys(opened) if target == name)
-        if len(found) > 1:
-            raise Failure(f"Multiple items provide {name}. Resolve duplicates in Vaultwarden first.")
+    _, found = named_items(opened, name, include_website_keys=group in ("key", "create-key"))
     if found:
         item_id, item = found[0]
         if not item_id or item.get("_archived") or not item.get("updated"):

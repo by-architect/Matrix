@@ -2137,7 +2137,9 @@ The room list on mjolnir stores the local part of each Matrix room ID, including
 
 `matrix vault create-key list` shows installed makers and discovers keys by the `key-` prefix, including keys without an expiry or a generation rule. Run `matrix vault create-key demo` or `matrix vault create-key key-demo` to refresh a saved key. An installed maker takes precedence over a short name.
 
-**Deezer** — Run `matrix vault create-key deezer`. Sign in to Deezer, copy the value of the `arl` cookie from your browser and paste it at the hidden prompt. The command updates `key-deezer` or the key field of the older Deezer login. Rebuild the machines that use the cookie, then check with `sm music lists login`.
+Use `matrix vault renew key-demo` to confirm a replacement and set its expiry. Use the full name from `matrix vault key list` even when the key is stored on a website login. Run `matrix vault renew` without names to review items expiring within 30 days.
+
+**Deezer** — Run `matrix vault renew key-deezer` or `matrix vault create-key deezer`. Sign in to Deezer, copy the value of the `arl` cookie from your browser and paste it at the hidden prompt. Both commands update `key-deezer` or the key field of the older Deezer login. Rebuild the machines that use the cookie, then check with `sm music lists login`.
 
 The `generate` field controls the next refresh. For example, `matrix vault key edit demo --generate https://example.invalid/keys` changes the method and keeps the current key.
 
@@ -2400,6 +2402,14 @@ Commands: `:ws-tab-route tor|vpn:NAME|dns|off`, `:ws-route tor|vpn:NAME|dns|off`
 
 <details>
 <summary><h3>tmux</h3></summary>
+
+| Open | Session defaults | Focused directory and environment |
+| --- | --- | --- |
+| Pane below | **Alt+B** | **Alt+Shift+B** |
+| Pane on the right | **Alt+O** | **Alt+Shift+O** |
+| Window | **Alt+T** | **Alt+Shift+T** |
+
+With Shift, tmux uses the focused pane’s current directory and the exported variables from its last Matrix zsh or OpenShell Bash prompt. For example, activate a Python virtual environment and press **Alt+Shift+O** to use it in a second pane. A pane without the shell hook supplies its initial environment when available. Each new pane keeps its own terminal and tmux identity.
 
 Press **Alt+0** to reload tmux and reread `.zshrc` in every Matrix zsh shell on that tmux server. A shell running a command waits until you return to the prompt. Unfinished input stays in place.
 

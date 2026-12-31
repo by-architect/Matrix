@@ -1431,7 +1431,7 @@ def primary(what):
         raise Failure("This machine has no access to the vault yet: nx-vault setup")
     server, entry = listed[0]
     configured = listed_servers()
-    strict = what in ("organize", "import-settings", "config", "key", "item", "create-key")
+    strict = what in ("organize", "import-settings", "config", "key", "item", "create-key", "renew")
     if strict and (not configured or server != configured[0] or is_bitwarden(server)):
         raise Failure(f"{what} needs access to the configured primary Vaultwarden. No backup will be used.")
     if is_bitwarden(server) and any(not is_bitwarden(s) for s in configured):
@@ -1490,7 +1490,7 @@ def matrix_names(opened):
                   and old not in MATRIX_NAMES and new not in MATRIX_NAMES})
 
 
-def named_items(opened, name):
+def named_items(opened, name, *, include_website_keys=False):
     """Resolve a Matrix name against the live vault. Only a genuinely new item gets a new name."""
     names = matrix_names(opened)
     target = names.get(name, name)
@@ -1499,6 +1499,10 @@ def named_items(opened, name):
         raise Failure(f"Multiple items match {target}. Resolve duplicate or conflicting names in the vault first.")
     if found and found[0][1]["name"] != name and not in_matrix_folder(found[0][1]):
         raise Failure(f"Cannot use an alias for {target} outside the Matrix folder. Check the original item.")
+    if include_website_keys and target in OWN_KEYS:
+        found.extend(pair for key, pair in website_keys(opened) if key == target)
+        if len(found) > 1:
+            raise Failure(f"Multiple items provide {target}. Resolve duplicates in Vaultwarden first.")
     return (found[0][1]["name"] if found else target), found
 
 
@@ -1899,24 +1903,26 @@ def check_password(password, only=None):
 
 def renew(names):
     server, entry, device, opened, token, user_key = primary("renew")
-    by_name = {}
-    for item_id, item in opened:
-        by_name.setdefault(item["name"], []).append((item_id, item))
-    if names:
-        chosen = []
-        for name in names:
-            name, found = named_items(opened, name)
-            if len(found) != 1:
-                raise Failure(f"The vault has {len(found) or 'no'} item(s) called \"{name}\".")
-            chosen.append(found[0])
-    else:
-        chosen = [found[0] for found in by_name.values() if len(found) == 1 and due(found[0][1])]
-        if not chosen:
+    aliases = matrix_names(opened)
+    website_names = {item_id: name for name, (item_id, _) in website_keys(opened)}
+    if not names:
+        by_name = {}
+        for item_id, item in opened:
+            by_name.setdefault(website_names.get(item_id, item["name"]), []).append(item)
+        names = [name for name, found in by_name.items() if len(found) == 1 and due(found[0])]
+        if not names:
             say("nx-vault: nothing expires in the next 30 days.")
             return 0
+    chosen = {}
+    for name in names:
+        _, found = named_items(opened, name, include_website_keys=True)
+        if not found:
+            raise Failure(f'The vault has no item called "{name}".')
+        item_id, item = found[0]
+        chosen[item_id] = item
     changed = 0
-    for item_id, item in chosen:
-        target = matrix_names(opened).get(item["name"])
+    for item_id, item in chosen.items():
+        target = website_names.get(item_id, aliases.get(item["name"]))
         spec = generation_rule(target, item)
         say(f"\n{item['name']}: expire {item.get('expire', 'not set')}, generate {generator_label(spec)}")
         if not item.get("generate") and not target.startswith("key-"):
@@ -2139,8 +2145,8 @@ def main():
     action = organize_cmd.add_mutually_exclusive_group()
     action.add_argument("--apply", metavar="CODE", help="apply the exact changes shown in a previous preview")
     action.add_argument("--plan-id", action="store_true", help="print only the preview code to stdout for scripts")
-    again = sub.add_parser("renew", help="new values for items that expire within 30 days, or the ones named")
-    again.add_argument("items", nargs="*")
+    again = sub.add_parser("renew", help="renew listed keys or items, or review those expiring within 30 days")
+    again.add_argument("items", nargs="*", help="item names or full key names from matrix vault key list")
     put = sub.add_parser("set", help="one field of an item, its value from stdin (an item not there is made)")
     put.add_argument("item")
     put.add_argument("field")

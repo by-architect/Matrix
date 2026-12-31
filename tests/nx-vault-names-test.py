@@ -475,11 +475,14 @@ class VaultNames(unittest.TestCase):
     def test_no_backup_or_partial_inventory(self):
         v.write_private(v.ACCESS_FILE, {"servers": [{**self.entry, "url": v.BITWARDEN_US}]})
         self.cli("organize", fail=True)
+        self.cli("renew", "key-deezer", fail=True)
         self.http.assert_not_called()
         v.write_private(v.ACCESS_FILE, {"servers": [self.entry]})
         self.add("wifi")
         self.add("ssh-agent", notes="invalid")
         self.cli("organize", fail=True)
+        self.assertIn("could not be read", self.message)
+        self.cli("renew", "key-deezer", fail=True)
         self.assertIn("could not be read", self.message)
         self.assertFalse(self.writes)
 
@@ -1942,6 +1945,42 @@ class VaultNames(unittest.TestCase):
             self.cli("key", "remove", "sample", fail=True)
         note = self.saved("key-sample")
         self.assertEqual((note["key"], note["password"], len(self.writes)), ("fresh", "keep", 1))
+
+    def test_renew_deezer_uses_the_listed_key_and_preserves_the_login(self):
+        site = "deezer.android.app"
+        item = self.add_login(site, "test", "keep", folder=None, key="old", generate="old ARL instructions")
+        self.cli("pull")
+        with patch.dict(os.environ, NX_VAULT_YES="1", NX_VAULT_NEW_EXPIRE="unknown"), \
+                patch.object(shutil, "which", return_value=None):
+            self.cli("renew", "key-deezer", stdin="sample-arl-value")
+        self.assertIn("arl cookie", self.message)
+        self.assertNotIn("sample-arl-value", self.message)
+        self.assertIn("website", self.cli("key", "list", "deezer"))
+        login = self.saved(site)
+        self.assertEqual(self.writes, [item])
+        self.assertEqual((login["key"], login["password"], login["expire"]), ("sample-arl-value", "keep", "unknown"))
+        self.assertEqual(login["generate"], "old ARL instructions")
+
+    def test_renew_due_uses_the_deezer_cookie_prompt(self):
+        site = "deezer.android.app"
+        self.add_login(site, "test", "keep", folder=None, key="old", expiry="2000-01-01")
+        with patch.dict(os.environ, NX_VAULT_YES="1", NX_VAULT_NEW_EXPIRE="unknown"), \
+                patch.object(shutil, "which", return_value=None):
+            self.cli("renew", stdin="fresh")
+        self.assertIn("arl cookie", self.message)
+        self.assertEqual(self.saved(site)["key"], "fresh")
+
+    def test_renew_website_keys_checks_conflicts_before_writing(self):
+        self.add_login("gitlab.com", "test", "keep", folder=None, key="old")
+        self.add_login("deezer.android.app", "test", "keep", folder=None, key="old")
+        self.add("key-deezer", fields=self.fields(key="other"))
+        with patch.dict(os.environ, NX_VAULT_YES="1", NX_VAULT_NEW_EXPIRE="never", NX_VAULT_NEW_VALUE="fresh"):
+            self.cli("renew", "key-gitlab", "key-deezer", fail=True)
+            self.assertIn("Multiple", self.message)
+            self.assertFalse(self.writes)
+            self.cli("renew", "key-gitlab")
+        self.assertEqual(self.saved("gitlab.com")["key"], "fresh")
+        self.assertEqual(self.saved("gitlab.com")["password"], "keep")
 
     def test_stale_values_and_failed_maker_writes_are_detected(self):
         item = self.add("key-demo", fields=self.fields(key="before", generate="hex:42"))

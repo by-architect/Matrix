@@ -15,7 +15,7 @@ let
   passthrough =
     map (n: "alt+${n}=unbind") digits
     ++ map (n: "ctrl+alt+${n}=unbind") digits
-    ++ map (k: "alt+shift+${k}=unbind") [ "r" "j" "k" "s" ]
+    ++ map (k: "alt+shift+${k}=unbind") [ "r" "j" "k" "s" "b" "o" "t" ]
     ++ [ "ctrl+enter=unbind" ];
 
   # Its colors (dark).
@@ -86,13 +86,10 @@ in
 
         keybind = [
           # Splits
-          "alt+shift+o=new_split:right"  # Split to the right
-          "alt+shift+b=new_split:down"  # Split downwards
           "alt+shift+l=goto_split:next"  # Focus the next split
           "alt+shift+h=goto_split:previous"  # Focus the previous split
 
           # Tabs
-          "alt+shift+t=new_tab"  # Open a new tab
           "alt+shift+w=close_surface"  # Close the current split or tab
 
           # General
