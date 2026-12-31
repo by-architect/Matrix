@@ -14,7 +14,7 @@ let
   # Where the projects live on this machine (home.projectsDirectory).
   projects = config.home.projectsDirectory;
   agent = if (osConfig.services.t3code.projectHosts or [ ]) != [ ]
-    then ''pm shell resume || exec "$SHELL"''
+    then ''pm shell --branch resume || exec "$SHELL"''
     else "claude --continue";
 
   # Saves the session and pane folder for the popup: asked from inside the

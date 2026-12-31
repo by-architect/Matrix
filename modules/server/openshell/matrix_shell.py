@@ -46,11 +46,44 @@ def choose(names):
     return name
 
 
-def session(spec, action, command, clients=None):
+def config_directory(spec, path):
+    """Translate a host directory through the existing Matrix mounts only."""
+    directory = Path.cwd() if path is None else Path(path)
+    if directory.parts[:1] == ("~",):
+        directory = directory.expanduser()
+    branches = Path("Matrix/branches")
+    checkouts = Path("/sandbox/Projects") / branches
+    for share in spec["paths"]:
+        target = Path(share["target"])
+        if target not in (checkouts, Path("/sandbox/Matrix")):
+            continue
+        source = Path(share["source"])
+        if target == checkouts and directory.is_relative_to(branches):
+            # Like pm shell, accept Matrix/branches/<checkout> from any folder.
+            folder = source / directory.relative_to(branches)
+        elif directory.is_relative_to(source):
+            folder = directory
+        else:
+            continue
+        if (".." in folder.parts or not str(folder).isprintable()
+                or not folder.is_dir() or folder.resolve() != folder):
+            raise ValueError(f"Missing or unsafe Matrix directory: {folder}")
+        return str(target / folder.relative_to(source))
+    if path is not None:
+        raise ValueError("Choose a directory under Matrix/branches or the host's read-only ~/Matrix.")
+    # Diagnostics are available from any folder, including on hosts without a checkout.
+    return "/sandbox"
+
+
+def session(spec, action, command, clients=None, directory="/sandbox"):
     name = spec["name"]
     cli = shell.sandbox_cli(spec)
     current = shell.lookup(cli, name)
     if not current or not shell.matches(spec, current):
+        if current and name == "config":
+            raise ValueError("config is out of date. After creating the first Matrix checkout or changing "
+                             "shares, save your work and run sudo systemctl restart matrix-openshell-shell-config "
+                             "on the host. Files outside shared folders may be lost.")
         raise ValueError(f"{name} is missing or out of date. Check systemctl status matrix-openshell-shell-{name}.")
     if action == "stop":
         if current["phase"] != "Stopped":
@@ -60,7 +93,7 @@ def session(spec, action, command, clients=None):
     shell.start(cli, current)
     if action == "start":
         return
-    args = [*cli, "exec", "-n", name, "--no-login-shell", "--workdir", "/sandbox"]
+    args = [*cli, "exec", "-n", name, "--no-login-shell", "--workdir", directory]
     for key, value in spec["environment"].items():
         args.extend(["--env", f"{key}={value}"])
     if spec.get("syncCodex"):
@@ -100,7 +133,16 @@ def main(registry, argv):
     run = actions.add_parser("exec", help="Run a command in a shell")
     run.add_argument("name")
     run.add_argument("command", nargs=argparse.REMAINDER)
-    actions.add_parser("config", help="Show the effective Nix settings").add_argument("name")
+    if "config" in registry:
+        config = actions.add_parser("config",
+            help="Open the Matrix checkout, run a command, or show settings for a named shell",
+            description="Open the current Matrix checkout or run a command there. "
+                        "Use system-helper hosts inside for read-only diagnostics. "
+                        "A single shell name or --pick shows that shell's settings.")
+        config.add_argument("--path", help="Host directory or Matrix/branches/NAME[/folder] under Projects")
+        config.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND")
+    else:
+        actions.add_parser("config", help="Show the effective Nix settings").add_argument("name")
     for action, field in (("package", "packages"), ("path", "paths"), ("env", "environment"),
                           ("provider", "providers")):
         view = actions.add_parser(action, aliases=[field], help=f"Show {field}")
@@ -120,7 +162,16 @@ def main(registry, argv):
     args = parser.parse_args(argv)
     action = args.action or ("open" if sys.stdin.isatty() else "list")
     name = getattr(args, "name", None)
-    if args.pick is not None:
+    if action == "config" and "config" in registry:
+        # Preserve the existing offline view, including 'config --pick'.
+        if args.path is None and len(args.command) == 1 and args.command[0] in registry:
+            name = args.command[0]
+        else:
+            name = "config"
+            if args.command[:1] == ["--"]:
+                args.command = args.command[1:]
+            action = "exec" if args.command else "open"
+    elif args.pick is not None:
         action = "exec" if args.pick else "open"
         name = choose(registry)
         args.command = args.pick
@@ -132,7 +183,7 @@ def main(registry, argv):
         run.error("Specify a command after the shell name.")
 
     def read(key):
-        return json.loads(Path(registry[key]["spec"]).read_text())
+        return shell.read_spec(registry[key]["spec"])
 
     if action in ("list", "status"):
         return show_status({key: read(key) for key in ([name] if name else registry)})
@@ -145,7 +196,10 @@ def main(registry, argv):
             settings["tcp"] = registry[name]["tcp"]
         print(json.dumps(settings if action == "config" else settings[args.field], indent=2))
         return
-    session(spec, action, getattr(args, "command", None), registry[name].get("sshClipboardClients"))
+    directory = "/sandbox"
+    if name == "config" and action in ("open", "exec"):
+        directory = config_directory(spec, getattr(args, "path", None))
+    session(spec, action, getattr(args, "command", None), registry[name].get("sshClipboardClients"), directory)
 
 
 if __name__ == "__main__":

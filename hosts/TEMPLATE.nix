@@ -176,9 +176,11 @@ in
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
-  # The flake adds matrix shell system-helper to every NixOS host.
-  # Inside, run system-helper hosts and system-helper journalctl -b -p err.
-  # Remote checks follow matrix.machine.access. Repairs are left to you.
+  # Run matrix shell config in a Matrix checkout or use
+  # matrix shell config --path Matrix/branches/main to edit that branch.
+  # The host's ~/Matrix stays read-only at /sandbox/Matrix for comparison.
+  # Inside, use system-helper hosts and system-helper journalctl -b -p err.
+  # Remote checks follow matrix.machine.access. Apply live repairs on the host.
 
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
   # copies here and to available clipboards on trusted machines that allow
@@ -860,11 +862,12 @@ in
   #     network = false;                                  # Turn on access to the host's HTTP and SOCKS proxy
   #     packages = [ ];                                   # Extra programs with their supported settings and OpenShell sign-ins
   #     paths = [ ];                                      # Host files and directories to share with this sandbox
+  #       paths.optional = false;                         # Skip this share if its source is missing at startup
   #       paths.readOnly = true;                          # Prevent writes to the host path
   #       paths.source = …;                               # Existing host path, absolute or starting with ~/ for the OpenShell user
   #       paths.target = …;                               # Location of this share below /sandbox
   #     providers = [ ];                                  # Additional OpenShell providers to attach by name
-  #     readOnlySkills = false;                           # Mount skills from the Nix store with read-only access
+  #     readOnlySkills = false;                           # Mount all skills (true) or the listed skills read-only from the Nix store
   #     skills = [ ];                                     # Skill directories to share for editing with other shells on this machine
   # services.openshell.sshClipboardClients = { };         # Wayland desktops for pasting images over SSH in Matrix and project shells
   # services.openshell.user = …;                          # The main user, who gets the gateway's client certificate

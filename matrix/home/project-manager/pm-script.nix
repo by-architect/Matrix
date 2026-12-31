@@ -417,6 +417,28 @@
           *) echo "Manage project shells, packages and machines from the host." >&2; exit 1 ;;
         esac
       fi
+      # Only automatic branch panes select the Matrix development shell.
+      # Ordinary pm shell commands (including config) keep their project scope.
+      if [[ ''${1:-} == --branch ]]; then
+        shift
+        if [[ $# != 1 || ( $1 != claude && $1 != resume ) ]]; then
+          echo "Usage: pm shell --branch claude|resume" >&2
+          exit 1
+        fi
+        if [[ -n $PM_CONFIG_SHELL && $PWD == "$PERSEPHONE_PROJECTS_ROOT/Matrix/branches/"* ]]; then
+          if [[ $1 == resume ]]; then
+            # Check for previous sessions in the sandbox's own Claude home.
+            # shellcheck disable=SC2016
+            exec "$PM_CONFIG_SHELL" config --path "$PWD" bash -c '
+              if compgen -G "$HOME/.claude/projects/*/*.jsonl" >/dev/null; then
+                exec claude --continue
+              fi
+              exec claude
+            '
+          fi
+          exec "$PM_CONFIG_SHELL" config --path "$PWD" claude
+        fi
+      fi
       if ! command -v matrix-project-shell >/dev/null; then
         echo "Run pm shell inside a project on a host with OpenShell enabled." >&2
         exit 1
@@ -529,7 +551,7 @@
       if [ "$PM_PROJECT_SHELL" = 1 ]; then
         # The new pane expands SHELL.
         # shellcheck disable=SC2016
-        window="$(tmux new-window -P -F '#{window_id}' -t "$session" -n main -c "$main_dir" 'pm shell claude || exec "$SHELL"')"
+        window="$(tmux new-window -P -F '#{window_id}' -t "$session" -n main -c "$main_dir" 'pm shell --branch claude || exec "$SHELL"')"
         tmux split-window -dh -t "$window" -c "$main_dir"
       else
         tmux new-window -t "$session" -n main -c "$main_dir"
@@ -653,7 +675,7 @@
           [ "$extra" != "$target_dir" ] || continue
           group="$(basename "$(dirname "$extra")")"
           # shellcheck disable=SC2016
-          window="$(tmux new-window -dP -F '#{window_id}' -n "$group-$branch_title" -c "$extra" 'pm shell claude || exec "$SHELL"')"
+          window="$(tmux new-window -dP -F '#{window_id}' -n "$group-$branch_title" -c "$extra" 'pm shell --branch claude || exec "$SHELL"')"
           tmux split-window -dh -t "$window" -c "$extra"
         done
       fi
@@ -669,7 +691,7 @@
       tmux split-window -dh -c "$final_dir" 2>/dev/null || true
       if [ "$PM_PROJECT_SHELL" = 1 ]; then
         if [ -n "$target_dir" ] && [ "$final_dir" = "$target_dir" ]; then
-          matrix-project-shell claude || exec "$SHELL"
+          "$0" shell --branch claude || exec "$SHELL"
           exit 0
         fi
         echo "No new checkout to open." >&2

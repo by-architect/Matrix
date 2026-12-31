@@ -51,8 +51,9 @@ let
     # A local sandbox must never shadow an existing project action.
     projectActions = [ "list" "open" "claude" "resume" "codex" "t3" "pair" "add" "stop"
       "config" "package" "skill" "path" "env" "catalog" "live" "health" "connect" "pair-running" ];
-    localShells = if sandbox then [ ] else lib.subtractLists (lib.optionals projectShell projectActions)
-      (map (shell: shell.name) (osConfig.services.openshell.shells or [ ]));
+    names = if sandbox then [ ] else map (shell: shell.name) (osConfig.services.openshell.shells or [ ]);
+    localShells = lib.subtractLists (lib.optionals projectShell projectActions) names;
+    configShell = projectShell && lib.elem "config" names;
   in printer.mkApp {
     name = "pm";
     description = "project + git shortcuts";
@@ -70,6 +71,7 @@ let
           { action = "shell <name> [command ...]"; desc = "Open a local OpenShell sandbox or run a command in it. Choose one with matrix shell --pick"; }
         ++ lib.optionals projectShell [
           { action = "shell"; desc = "Open this folder in the project's OpenShell sandbox and connect T3 at the project root. Codex and Claude default to max effort"; }
+          { action = "shell --branch claude|resume"; desc = "Open the agent used by the branch panes" + lib.optionalString configShell ". Matrix checkouts use matrix shell config"; }
           { action = "shell config [--project <name>]"; desc = "Show network, builds, packages, skills, variables and access"; }
           { action = "shell config network on|off"; desc = "Off keeps Claude and Codex model access and blocks the web, GitHub, GitLab and Android devices"; }
           { action = "shell config adb on|off"; desc = "Allow or disable the direct connection to Android devices when networking is on"; }
@@ -241,6 +243,7 @@ let
       PERSEPHONE_PROJECTS_ROOT="${cfg.projectsRoot}"
       PM_COMMIT_HELPER="${./pm_commit.py}"
       PM_PROJECT_SHELL=${if projectShell then "1" else "0"}
+      PM_CONFIG_SHELL="${lib.optionalString configShell "${osConfig.services.openshell.package}/bin/matrix-shell"}"
       PM_IN_SANDBOX=${if sandbox then "1" else "0"}
     '' + lib.optionalString (localShells != [ ]) ''
       # Forward program flags before pm handles --help, --verbose or --no-sub.

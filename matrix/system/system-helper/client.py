@@ -12,6 +12,7 @@ HELP = """Usage: system-helper hosts
        matrix update [NAME] --log
 
 Omit --host for this machine. Use only a name from 'system-helper hosts'.
+Edit the selected checkout under /sandbox/Projects/Matrix/branches in matrix shell config.
 Read the local host's ~/Matrix at /sandbox/Matrix (read-only), even when checking a peer.
 
 NixOS commands
@@ -43,7 +44,7 @@ Android commands
 
 For a failed service, try system-helper systemctl --failed, then system-helper journalctl -b -u UNIT.
 For a full disk, try system-helper df -h, system-helper du /var/lib and system-helper docker system df.
-Run any fixes yourself in a separate terminal on the affected machine."""
+Run live repairs yourself in a separate terminal on the affected machine."""
 
 
 def query(path, request):

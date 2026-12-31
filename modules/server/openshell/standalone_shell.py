@@ -21,6 +21,24 @@ def digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()[:24]
 
 
+def read_spec(file, *, stopping=False):
+    # A gateway may start before the first checkout arrives. Both the service
+    # and the launcher must hash the same set of mounts. A later change in
+    # availability makes the sandbox outdated until the service restarts.
+    spec = json.loads(Path(file).read_text())
+    paths = []
+    for share in spec["paths"]:
+        # Stop must also clean up hard links left by optional file shares.
+        if share.pop("optional", False) and not stopping:
+            try:
+                Path(share["source"]).lstat()
+            except FileNotFoundError:
+                continue
+        paths.append(share)
+    spec["paths"] = paths
+    return spec
+
+
 def volume_name(name, share):
     return f"matrix-shell-{name}-{digest(share)}"
 
@@ -246,4 +264,4 @@ def manage(spec, action):
 
 
 if __name__ == "__main__":
-    manage(json.loads(Path(sys.argv[1]).read_text()), sys.argv[2])
+    manage(read_spec(sys.argv[1], stopping=sys.argv[2] == "stop"), sys.argv[2])

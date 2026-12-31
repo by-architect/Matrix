@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Keep the test's working tree separate from the checkout and its index.
 PREAMBLE = r'''
 set -euo pipefail
-PERSEPHONE_PROJECTS_ROOT="$PWD"
+PERSEPHONE_PROJECTS_ROOT="${TEST_PROJECTS_ROOT:-$PWD}"
 help_wanted() { return 1; }
 cell() { printf '%s' "$2"; }
 inspect() {
@@ -85,6 +85,42 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(self.run_pm("--dry-run"), "draft --dry-run\n")
         self.assertEqual(self.run_pm("0", "--dry-run"), "draft --dry-run\n")
         self.assertFalse((self.result / "arguments").exists())
+
+    def test_matrix_branch_panes_use_config_and_keep_project_settings_separate(self):
+        for name in ("matrix-shell", "matrix-project-shell"):
+            tool = self.result / name
+            tool.write_text('#!/usr/bin/env python3\nimport json, sys\nprint(json.dumps(sys.argv))\n')
+            tool.chmod(0o700)
+        config = str(self.result / "matrix-shell")
+        project = str(self.result / "matrix-project-shell")
+        path = self.work / "Matrix/branches/debug branch"
+
+        def launch(folder, *args, configured=True):
+            folder.mkdir(parents=True, exist_ok=True)
+            env = dict(os.environ, TEST_PROJECTS_ROOT=str(self.work), PM_IN_SANDBOX="0",
+                       PM_CONFIG_SHELL=config if configured else "", PATH=str(self.result) + ":" + os.environ["PATH"])
+            return json.loads(subprocess.check_output(["bash", "-c", self.script, "pm", "shell", *args],
+                                                      cwd=folder, env=env))
+
+        self.assertEqual(launch(path, "--branch", "claude"), [config, "config", "--path", str(path), "claude"])
+        resume = launch(path, "--branch", "resume")
+        self.assertEqual(resume[:-1], [config, "config", "--path", str(path), "bash", "-c"])
+        for history in (False, True):
+            if history:
+                session = self.result / ".claude/projects/example/session.jsonl"
+                session.parent.mkdir(parents=True)
+                session.touch()
+            command = self.result / "claude"
+            command.write_text('#!/usr/bin/env bash\necho "claude $*"\n')
+            command.chmod(0o700)
+            actual = subprocess.check_output(["bash", "-c", resume[-1]], cwd=path, text=True,
+                env=dict(os.environ, HOME=str(self.result), PATH=str(self.result) + ":" + os.environ["PATH"]))
+            self.assertEqual(actual.strip(), "claude --continue" if history else "claude")
+        for action in ("config", "claude", "resume"):
+            self.assertEqual(launch(path, action), [project, action])
+        for other in ("MatrixCopy/branches/main", "Other/branches/main", "Matrix/branches-web/main"):
+            self.assertEqual(launch(self.work / other, "--branch", "resume"), [project, "resume"])
+        self.assertEqual(launch(path, "--branch", "claude", configured=False), [project, "claude"])
 
 
 if __name__ == "__main__":

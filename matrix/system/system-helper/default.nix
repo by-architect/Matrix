@@ -1,6 +1,6 @@
-# system-helper — read diagnostics on this machine and its allowed peers.
+# system-helper — edit the Matrix project and read diagnostics in the config shell.
 # Use it: imports = [ …/matrix/system/system-helper ]; the flake does this for every NixOS host.
-# Open matrix shell system-helper and run system-helper hosts to see the allowed machines.
+# Open matrix shell config from a checkout and run system-helper hosts to see the allowed machines.
 { config, lib, pkgs, ... }:
 let
   name = config.networking.hostName;
@@ -10,6 +10,12 @@ let
   socket = "matrix-system-helper.socket";
   storageGroup = "matrix-system-helper";
   home = config.users.users.${cfg.user}.home;
+  profile = config.home-manager.users.${cfg.user} or { };
+  manager = profile.services.project-manager or { };
+  projects = manager.projectsRoot or (profile.home.projectsDirectory or "${home}/Projects");
+  # Use a private Nix store for local checks, just as in a project shell.
+  nixConf = pkgs.writeTextDir "nix.conf" (lib.replaceStrings [ "@dataPath@" ] [ "/sandbox/.local" ]
+    (builtins.readFile ../../../modules/server/t3code/project-nix.conf));
   # Only the host service gets the connection details. In particular, never
   # copy the network helper's complete records (which include keys).
   reachable = lib.mapAttrs (_: peer: {
@@ -25,30 +31,47 @@ in
     (import ./storage.nix { inherit storageGroup home; })
   ];
 
-  # Hosts without a configured model relay still get local diagnostics and
-  # the skill. Never import another machine's account or grant it access.
+  # Hosts without a model relay still get a terminal and all diagnostics.
   services.openshell = {
     user = lib.mkDefault net.self.user;
     address = lib.mkDefault "127.0.0.1";
     dnsName = lib.mkDefault name;
     proxyKey = lib.mkDefault (config.services.cliproxyapi.apiKey or null);
     shells = [ {
-      name = "system-helper";
-      packages = [ (client "system-helper") (client "matrix") pkgs.gnugrep pkgs.gnused ]
-        ++ lib.optional (cfg.proxyKey != null) pkgs.codex;
-      skills = [ ../../shell-skills/system-helper ];
-      readOnlySkills = true;
+      name = "config";
+      packages = [ (client "system-helper") (client "matrix") ] ++ (with pkgs; [
+        dockerTools.usrBinEnv git neovim ripgrep findutils gnugrep gnused gawk diffutils
+        jq python3 nix nixfmt shellcheck
+      ]) ++ (manager.sandboxPackages or [ ])
+        ++ lib.optionals (cfg.proxyKey != null) [ pkgs.codex cfg.claudePackage ];
+      skills = [ ../../skills/matrix ../../shell-skills/system-helper ];
+      readOnlySkills = [ "system-helper" ];
       agentInstructions = ''
+        Read /sandbox/skills/matrix/SKILL.md for Matrix development.
+        Edit the selected checkout under /sandbox/Projects/Matrix/branches.
+        Use pmc limited for local checks. Leave host builds and activation to the user.
         Read /sandbox/skills/system-helper/SKILL.md before diagnosing a host.
-        You can read the local host's Matrix configuration at /sandbox/Matrix.
+        The local host's checkout at /sandbox/Matrix is read-only and may differ.
         Use only system-helper and the two matrix --log commands for host checks.
-        Suggest exact repair commands for the user to run outside this shell.
-        Never execute repairs, builds or other changes.
+        Give the user commands for live repairs to run outside this shell.
       '';
-      environment.LANG = "C.UTF-8";
+      environment = {
+        LANG = "C.UTF-8";
+        NIX_PATH = "nixpkgs=${pkgs.path}";
+        NIX_CONF_DIR = "${nixConf}";
+        NIX_CONFIG = "experimental-features = nix-command flakes";
+      };
       paths = [
         { source = root; target = "/sandbox/.system-helper"; readOnly = true; }
         { source = "~/Matrix"; target = "/sandbox/Matrix"; readOnly = true; }
+        # A machine may have only the deployed checkout. Never share sibling
+        # projects or the Matrix project's secrets with this shell.
+        {
+          source = "${projects}/Matrix/branches";
+          target = "/sandbox/Projects/Matrix/branches";
+          readOnly = false;
+          optional = true;
+        }
       ];
     } ];
   };
@@ -68,7 +91,7 @@ in
       MaxConnections = 4;
     };
   };
-  systemd.services.matrix-openshell-shell-system-helper = {
+  systemd.services.matrix-openshell-shell-config = {
     after = [ socket ];
     requires = [ socket ];
   };

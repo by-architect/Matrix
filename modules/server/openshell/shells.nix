@@ -38,6 +38,11 @@ let
         default = true;
         description = "Prevent writes to the host path.";
       };
+      optional = mkOption {
+        type = types.bool;
+        default = false;
+        description = "Skip this share if its source is missing at startup.";
+      };
     };
   };
 
@@ -64,9 +69,9 @@ let
         description = "Skill directories to share for editing with other shells on this machine.";
       };
       readOnlySkills = mkOption {
-        type = types.bool;
+        type = types.either types.bool (types.listOf types.str);
         default = false;
-        description = "Mount skills from the Nix store with read-only access.";
+        description = "Mount all skills (true) or the listed skills read-only from the Nix store.";
       };
       environment = mkOption {
         type = types.attrsOf types.str;
@@ -76,6 +81,8 @@ let
       paths = mkOption {
         type = types.listOf share;
         default = [ ];
+        # Keep existing volume names and sandbox revisions for required shares.
+        apply = map (path: if path.optional then path else removeAttrs path [ "optional" ]);
         description = "Host files and directories to share with this sandbox.";
       };
       providers = mkOption {
@@ -118,16 +125,20 @@ let
   skillName = skill: baseNameOf (toString skill);
   skillDir = skill: "/sandbox/skills/${skillName skill}";
   skillDirs = shell: map skillDir shell.skills;
+  readOnlySkill = shell: skill: if builtins.isBool shell.readOnlySkills then shell.readOnlySkills
+    else lib.elem (skillName skill) shell.readOnlySkills;
+  editable = shell: lib.filter (skill: !readOnlySkill shell skill) shell.skills;
+  editableSkills = shell: map skillDir (editable shell);
+  skillSource = skill: "${tools.skillState user.home (dirOf skill)}/${skillName skill}";
   seeds = shell: map (skill: {
     source = skill;
-    target = "${tools.skillState user.home (dirOf skill)}/${skillName skill}";
+    target = skillSource skill;
+  }) (editable shell);
+  shares = shell: shell.paths ++ map (skill: let readOnly = readOnlySkill shell skill; in {
+    inherit readOnly;
+    source = if readOnly then "${skill}" else skillSource skill;
+    target = skillDir skill;
   }) shell.skills;
-  shares = shell: shell.paths ++ map (seed: {
-    source = if shell.readOnlySkills then "${seed.source}" else seed.target;
-    target = skillDir seed.source;
-    readOnly = shell.readOnlySkills;
-  }) (seeds shell);
-  editableSkills = shell: lib.optionals (!shell.readOnlySkills) (skillDirs shell);
 
   checks = shell: [
     {
@@ -136,6 +147,11 @@ let
         && lib.all (name: builtins.match "[a-z0-9]+(-[a-z0-9]+)*" name != null) names
         && lib.all (path: builtins.pathExists (path + "/SKILL.md")) shell.skills;
       message = "OpenShell '${shell.name}' needs distinct, lowercase skill folders containing SKILL.md.";
+    }
+    {
+      assertion = builtins.isBool shell.readOnlySkills ||
+        lib.all (name: lib.elem name (map skillName shell.skills)) shell.readOnlySkills;
+      message = "OpenShell '${shell.name}' can only mark attached skills as read-only.";
     }
     {
       assertion = !builtins.elem shell.name reserved;
@@ -301,7 +317,7 @@ let
     filesystem_policy = {
       include_workdir = true;
       read_only = [ "/bin" "/usr" "/lib" "/etc" "/proc" "/dev/urandom" "/nix/store" ]
-        ++ lib.optionals shell.readOnlySkills (skillDirs shell);
+        ++ map skillDir (lib.filter (readOnlySkill shell) shell.skills);
       read_write = [ "/tmp" "/dev/null" "/dev/pts" "/dev/ptmx" ] ++ editableSkills shell;
     };
     landlock.compatibility = "best_effort";

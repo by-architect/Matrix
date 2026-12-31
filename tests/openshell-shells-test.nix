@@ -233,7 +233,7 @@ let
     pkgs = pkgs // { writeShellApplication = args: args; };
     config.services.project-manager = { projectsRoot = "/projects"; pmc.enable = false; };
     osConfig.services = {
-      openshell = { shells = [ manager { name = "codex"; } { name = "skill"; } ]; package = "/local"; };
+      openshell = { shells = [ manager { name = "codex"; } { name = "skill"; } { name = "config"; } ]; package = "/local"; };
       t3code.projectHosts = [ "local" ];
     };
   };
@@ -350,6 +350,7 @@ let
     login login
     { name = "bad-command"; command = [ "" ]; }
     { name = "bad-skill"; skills = [ ../modules/server/planner ]; }
+    { name = "unknown-skill"; readOnlySkills = [ "missing" ]; }
     { name = "skill-overlap"; skills = [ ../matrix/skills/matrix ];
       paths = [ { source = "~/other"; target = "/sandbox/skills/matrix/scripts"; } ]; }
     (login // { name = "check-claude"; })
@@ -449,6 +450,7 @@ assert lib.hasInfix "Service=matrix-server-agent-tools.service" planning.systemd
 assert lib.elem "matrix-planner.socket" plannerService.requires;
 assert usesImage planning "planner";
 assert rejected "'bad-skill'";
+assert rejected "'unknown-skill'";
 assert rejected "'skill-overlap'";
 assert (codexConfig false).sandbox_workspace_write.writable_roots == skillPaths;
 assert lib.all (project: (codexConfig project).tui == shared.tui) [ true false ];
@@ -529,6 +531,8 @@ assert noTasks (taskServer.extendModules { modules = [ { services.agentTools.too
 assert noTasks (taskServer.extendModules { modules = [ { services.nextcloud.agentTools.tools.tasks = false; } ]; }).config;
 assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
 assert laptop.services.t3code.skillPool == ../matrix/skills && !(lib.hasInfix "skill)" hostPm);
+assert lib.hasInfix ''PM_CONFIG_SHELL="/local/bin/matrix-shell"'' hostPm;
+assert !(lib.hasInfix "|config)" hostPm);
 assert !(lib.hasInfix "/local/bin/matrix-shell" sandboxPm);
 assert lib.all (usesImage withTools) [ "editors" "custom" "shared" "project-manager" ];
 assert toolUnits.matrix-openshell-shell-project-manager.serviceConfig.Restart == "on-failure";

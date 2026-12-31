@@ -345,11 +345,24 @@ If Docker reports that the endpoint already exists, check `journalctl -u docker-
 <details>
 <summary><h3>openshell</h3></summary>
 
+#### Edit Matrix and check a host
+
+Run **`matrix shell config`** from a Matrix checkout to edit it and check the running system in one shell. Like `pm shell`, it keeps your current folder, including a subfolder of a branch. Only the `config` shell follows the host folder. Other named shells start in `/sandbox`.
+
+```sh
+cd ~/Projects/Matrix/branches/main
+matrix shell config
+```
+
+From another folder, use `matrix shell config --path Matrix/branches/main`. The path is relative to the machine's projects folder, such as `~/Storage/Projects` on mjolnir. An absolute host path also works. Append a command to run it there, for example `matrix shell config --path Matrix/branches/main nvim flake.nix`. On hosts with a model relay, use `matrix shell config codex` or `matrix shell config claude`.
+
+The shell can edit **all checkouts under `Matrix/branches`** at `/sandbox/Projects/Matrix/branches`. Other projects and the project's `secrets/` folder stay outside. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
+
+The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. From anywhere else the shell opens in `/sandbox` for diagnostics. If you first create `Matrix/branches` after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
+
 #### Read-only system help
 
-Every Matrix NixOS host has a `system-helper` shell. On a host with a configured model relay, run **`matrix shell system-helper codex`** and ask about a failure. The [system-helper skill](matrix/shell-skills/system-helper/SKILL.md) tells Codex to check the evidence and give you commands to run yourself in a separate terminal on the affected host.
-
-For direct checks, open `matrix shell system-helper` and run these commands **inside** it. Replace `mjolnir` with a name from the first command.
+Every Matrix NixOS host has the `config` shell, even without a development checkout. The [system-helper skill](matrix/shell-skills/system-helper/SKILL.md) guides the agent through checks and suggests commands for live repairs. For direct checks, run `matrix shell config system-helper report` from the host or open `matrix shell config` and run these commands **inside** it. Replace `mjolnir` with a name from the first command.
 
 ```sh
 system-helper hosts
@@ -390,9 +403,9 @@ Only the host's helper service gets the `matrix-system-helper` group. It sends e
 
 The host checks each request against a fixed list. It uses the current machine's outgoing `matrix.machine.access` rules and the trusted host list. Both NixOS peers need the new configuration. For reachable Android phones, the helper supports a few fixed checks over SSH. Use `matrix build PHONE --log` on the computer that built the phone.
 
-The shell mounts the local host's `~/Matrix` read-only at `/sandbox/Matrix`. The folder must exist when the shell starts. Keep secrets outside it because the shell can read files Git ignores. Open `/sandbox/Matrix/hosts/<name>/default.nix` to compare settings with the logs. The files stay local even with `--host` and may differ from the running system.
+The local host's `~/Matrix` must exist when the shell starts. Keep secrets outside the mounted folders because the shell can read files Git ignores. Open `/sandbox/Matrix/hosts/<name>/default.nix` to compare settings with the logs. The files stay local even with `--host` and may differ from the running system.
 
-The sandbox also gets a read-only skill and a private socket. SSH keys, the rest of the home folder, the general network proxy and build tools stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
+The diagnostic skill and its private socket are mounted read-only. Host SSH keys, the rest of the home folder and the general network proxy stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
 
 #### Independent sandboxes at startup
 
@@ -413,7 +426,7 @@ services.openshell.shells = [
 ];
 ```
 
-Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `assistant`, `project-manager` and `system-helper`. Change settings in Nix and rebuild the host to apply them.
+Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both select the local gateway even when the default OpenShell gateway lives elsewhere. On mjolnir, `matrix shells list` shows `assistant`, `config` and `project-manager`. Change settings in Nix and rebuild the host to apply them.
 
 | Command | Result |
 | --- | --- |
@@ -423,7 +436,8 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 | `pm shell notes ls /sandbox/notes` | Run one command from any host folder. The form `matrix shell notes ls /sandbox/notes` also works. |
 | `matrix shell --pick pwd` | Choose a local shell and run a command in it. |
 | `matrix shells project-manager codex resume` | Choose a saved conversation in this shell. Add `--last` to continue the latest one. |
-| `matrix shell config notes` | Read the applied Nix settings, including any automatic settings. |
+| `matrix shell config` | Open the Matrix development shell. The project command `pm shell config` still shows project settings. |
+| `matrix shell config notes` or `matrix shell config --pick` | Read a shell's applied settings. Use `matrix shell config config` for the Matrix shell itself. |
 | `matrix shell package list notes` | Show the extra packages. Use `path`, `env` or `provider` in place of `package` to see those settings. |
 | `matrix shell stop notes` or `matrix shell start notes` | Stop or start the existing sandbox. It starts again at boot. |
 
@@ -433,10 +447,10 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 | `packages` | Extra Nix packages for this sandbox only. |
 | `agentInstructions` | Extra instructions appended to the shared rules for Codex and Claude in this shell. Applies only when Matrix manages the agent's home. |
 | `skills` | Folders with a `SKILL.md` file. By default the shell, Codex and Claude can edit each attached skill under `/sandbox/skills/<name>`. |
-| `readOnlySkills` | Set to `true` to mount skills directly from the Nix store. Changes to the editable copies in other shells stay separate. |
+| `readOnlySkills` | Set to `true` for all skills or list the names to mount read-only from the Nix store, such as `[ "system-helper" ]`. Other skills use the shared editable copies. |
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
-| `paths` | Existing host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. |
+| `paths` | Host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. Set `optional = true` to skip a missing source at startup. |
 | `providers` | Additional OpenShell credential providers to attach by name. |
 | `network` | Set to `true` to allow the host proxy at `host.openshell.internal:3129`. This allows access to private services too. Configure clients explicitly, for example with `curl --proxy http://host.openshell.internal:3129`. |
 | `tcp` | Named direct connections with an executable path in `binary`, a `host` and a `port`. Each rule permits that program to send raw traffic to that address. The default is empty. |
@@ -689,7 +703,7 @@ The sidebar shows threads. To find a project with no threads, open **Filter thre
 
 Run `pm shell skill` in the project's **host** terminal. Use **Tab** to mark one or more skills in `fzf` and **Enter** to save. With nothing marked, Enter chooses the highlighted row. **Esc** keeps the previous selection. Run the command again to edit your choices.
 
-For example, run `pm shell skill --project Matrix` and choose [matrix](matrix/skills/matrix/SKILL.md). If the project is running, finish work and run `pm shell stop` in its host folder. Reopen with `pm shell`. All branches use the same selection. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
+For Matrix development, [`matrix shell config`](#edit-matrix-and-check-a-host) already includes the [Matrix skill](matrix/skills/matrix/SKILL.md). To use it in a project shell too, run `pm shell skill` there and choose `matrix`. If the project is running, finish work and run `pm shell stop` in its host folder. Reopen with `pm shell`. All branches use the same selection. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
 
 Both hosts offer the public skills in `services.t3code.skillPool`. To add your own without a rebuild, create `Common/skills/review/SKILL.md` under the host's projects folder. Give the folder and skill the same lowercase name.
 
@@ -948,6 +962,8 @@ With builds on, `pmc` uses the host's memory group when available. Device and sy
 The switch controls `pmc`. It checks the build kind, project script name and commands passed to `pmc limited`. Direct use of installed tools and commands hidden inside other programs follow the sandbox's existing permissions. Use `pm shell config adb off` to revoke direct device access. Host logins and system switches still belong in the host terminal. To restore the default, run `pm shell config builds off` there, then stop and reopen the shell.
 
 `pm create`, `pm clone` and `pm new <name>` open a tmux session with the editor and a split main window. `pm new branch <name>` opens a new window. Branch creation keeps the existing push to the project's remote. **Alt+G** creates a branch and **Alt+U** opens an existing one. Claude runs in OpenShell on the left and the host shell is on the right.
+
+For checkouts under `Matrix/branches`, those automatic Claude panes use [`matrix shell config`](#edit-matrix-and-check-a-host) when available. **Alt+U** looks for a previous conversation in that shell. The project shell and the former diagnostic shell keep their own histories. Running `pm shell` yourself still opens the project shell.
 
 Automatic discovery runs on the shared web page. For a standalone T3 app, use `pm shell pair` and paste the link into **Add environment** within ten minutes. Opening the direct link by itself takes you to that project's own T3 page. A copy goes into the project's `secrets/` folder. T3 shows the machine and project together. If the sandbox itself stopped during a reboot, use **Start** or `pm shell t3` to reopen it. The laptop uses mjolnir for model requests, so both machines must be online for those requests.
 

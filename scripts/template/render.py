@@ -444,9 +444,11 @@ EVERY_MACHINE_SETTINGS = r'''
   # ];
   # matrix.machine.logs.logPaths = [ { name = "sync-backup"; path = "${home}/.local/share/matrix/<name>-sync_backup_logs.json"; } ];
 
-  # The flake adds matrix shell system-helper to every NixOS host.
-  # Inside, run system-helper hosts and system-helper journalctl -b -p err.
-  # Remote checks follow matrix.machine.access. Repairs are left to you.
+  # Run matrix shell config in a Matrix checkout or use
+  # matrix shell config --path Matrix/branches/main to edit that branch.
+  # The host's ~/Matrix stays read-only at /sandbox/Matrix for comparison.
+  # Inside, use system-helper hosts and system-helper journalctl -b -p err.
+  # Remote checks follow matrix.machine.access. Apply live repairs on the host.
 
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
   # copies here and to available clipboards on trusted machines that allow

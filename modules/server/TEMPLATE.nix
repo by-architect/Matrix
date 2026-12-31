@@ -53,10 +53,16 @@
 # attach the same folder on this machine. Both shells and their agents edit
 # /sandbox/skills/matrix/SKILL.md and keep changes across rebuilds.
 #   skills = [ ../../matrix/skills/matrix ];
-# To keep an attached skill read-only, set readOnlySkills = true on that
-# shell. Matrix does this for system-helper on every NixOS host.
-# The shell also mounts this host's ~/Matrix read-only at /sandbox/Matrix.
-#   matrix shell system-helper
+# Set readOnlySkills = true for all skills or list just the protected ones.
+# The config shell shares Matrix skill edits and protects the diagnostic skill.
+#   skills = [ ../../matrix/skills/matrix ../../matrix/shell-skills/system-helper ];
+#   readOnlySkills = [ "system-helper" ];
+# Set optional = true on a path to start without it when the source is missing.
+#   paths = [ { source = "~/Drafts"; target = "/sandbox/drafts"; optional = true; } ];
+# On Matrix NixOS hosts, only config follows the current Matrix checkout.
+#   matrix shell config
+#   matrix shell config --path Matrix/branches/main codex
+# Inside, edit the project branch and compare it with the read-only ~/Matrix.
 #   ls /sandbox/Matrix/hosts
 #   system-helper --host mjolnir journalctl -b -p err
 #   matrix update mjolnir --log
@@ -517,11 +523,12 @@ in
 #     network = false;                                    # Turn on access to the host's HTTP and SOCKS proxy
 #     packages = [ ];                                     # Extra programs with their supported settings and OpenShell sign-ins
 #     paths = [ ];                                        # Host files and directories to share with this sandbox
+#       paths.optional = false;                           # Skip this share if its source is missing at startup
 #       paths.readOnly = true;                            # Prevent writes to the host path
 #       paths.source = …;                                 # Existing host path, absolute or starting with ~/ for the OpenShell user
 #       paths.target = …;                                 # Location of this share below /sandbox
 #     providers = [ ];                                    # Additional OpenShell providers to attach by name
-#     readOnlySkills = false;                             # Mount skills from the Nix store with read-only access
+#     readOnlySkills = false;                             # Mount all skills (true) or the listed skills read-only from the Nix store
 #     skills = [ ];                                       # Skill directories to share for editing with other shells on this machine
 # services.openshell.sshClipboardClients = { };           # Wayland desktops for pasting images over SSH in Matrix and project shells
 # services.openshell.user = …;                            # The main user, who gets the gateway's client certificate
