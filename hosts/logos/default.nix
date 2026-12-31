@@ -9,7 +9,7 @@
 #      (its vault note host-logos), the Tailscale key, the backups' password, the SSH keys and host key (ssh-main in
 #      the vault), the primary Nextcloud login for calendars and contacts, and the
 #      computers adb trusts (adbKey in each machine's vault note). A secret reaches the phone as a file only
-#      root can read (/data/adb/seraph/secrets), never the profile.
+#      root can read, separate from the profile.
 #   3. nixup-rebuild sends the result to the phone and applies it there, through `ssh logos` (its own sshd, as
 #      the phone's login user, then su) or adb:
 #        matrix build logos                              (pulls main in ~/Matrix and builds there)
@@ -535,7 +535,7 @@ in
   # with android.backup.repository: Nixup will not back an app up into nothing.
   android.backup = {
     repository = "${private.cardRoot}/Backup/Seraph";   # the SD card's Backup folder; made at the first backup
-    passwordFile = "${private.cardRoot}/Backup/Seraph/backup-password";   # android.secrets."backup-password" below
+    passwordFile = config.android.secrets."backup-password".path;
     environmentFile = null;                       # a remote repository's keys (NAME=value): none for a folder
     initialize = true;                            # make the repository at the first backup
     apps = lib.unique fromRepositories;           # every app from a repository (see the top); the others: their modules
@@ -560,8 +560,7 @@ in
     onlyWhileCharging = false;                    # by itself only on the charger (never on a low battery anyway)
   };
 
-  # The backup password comes from the vault. Only root can read the file that
-  # seraph-rebuild sends to the phone separately from its profile.
+  # Nixup keeps the password in a root-only file off the backup card.
   android.secrets."backup-password".text = vault."service-backup-logos".key;   # from the vault
 
   # ==== 5. Scripts and services ================================================================

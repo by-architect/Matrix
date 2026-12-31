@@ -227,6 +227,7 @@ class VaultNames(unittest.TestCase):
         copy["items"].update({
             "mail.example": {"mail": "reader@example.org", "key": "test"},
             "store.example": {"user": "sample", "playToken": "test"},
+            "service-backup-logos": {"key": "sample-password"},
             "git.example/test": {"user": "reader"},
             "matrix-server-owner": {"user": "owner", "password": "test"},
             "matrix-server-guest": {"user": "guest", "password": "test2"},
@@ -237,7 +238,10 @@ class VaultNames(unittest.TestCase):
             host = name: let f = import (./hosts + "/${name}/default.nix");
                          in f (builtins.mapAttrs (_: _: {}) (builtins.functionArgs f));
             server = (host "mjolnir").services;
-            phone = host "logos";
+            phone = import ./hosts/logos {
+              config.android.secrets.backup-password.path = "/run/example/backup-password";
+              lib = {}; pkgs = {}; inputs = {}; hostName = "logos";
+            };
             private = import ./matrix/helpers/private-settings.nix {};
           in assert private.gitUser == {name="reader"; email="reader@example.org";};
              assert server.nextcloud.users.owner.password == "test";
@@ -245,6 +249,9 @@ class VaultNames(unittest.TestCase):
              assert server.synapse.bridges.postmoogle.fetch.accounts.work.address == "reader@example.org";
              assert server.assistant.reminders.calendars == ["work"];
              assert phone.android.playstore.tokenFile == "test";
+             assert phone.android.secrets.backup-password.text == "sample-password";
+             assert phone.android.backup.passwordFile == "/run/example/backup-password";
+             assert phone.android.backup.repository == "/storage/ABCD-1234/Backup/Seraph";
              assert phone.services.mpd.musicDirectory == "/storage/ABCD-1234/Music";
              "ok"
         """
