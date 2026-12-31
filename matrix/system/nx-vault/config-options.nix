@@ -1,6 +1,6 @@
 # Evaluated from the checkout by matrix config with a dummy store and no
 # private vault. Machine paths use placeholders in the editor.
-{ hostName, module ? "", checkFile ? "", schemaFile ? "", system ? "" }:
+{ hostName, module ? "", checkFile ? "", schemaFile ? "", system ? "", allDefaults ? false }:
 let
   lib = import <nixpkgs/lib>;
   machine = if system != "" then (import ../../helpers/machines.nix { defaultsOnly = true; }) // { inherit system; }
@@ -38,4 +38,6 @@ else if module != "" then
 else {
   paths = builtins.attrNames catalog;
   inherit machine;
+} // lib.optionalAttrs allDefaults {
+  defaults = lib.mapAttrs (path: _: registry.defaults path) catalog;
 }

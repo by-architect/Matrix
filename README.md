@@ -2018,11 +2018,19 @@ Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to se
 ```sh
 matrix config workstation
 matrix config workstation --pick
+matrix config workstation --nvim
 matrix config workstation main/matrix
 matrix config workstation main/host
 matrix config workstation modules/home-manager/apps/glab
 matrix config workstation earlyoom
 ```
+
+Use `--nvim` to edit several files in one Neovim session. The index lists `main/matrix.jsonc`, `main/host.nix` and every compatible module. The labels show which modules were enabled, disabled or new when you opened the editor.
+
+- Search with `/` and press Enter on a row to edit it. Press `-` in Normal mode to return to the index. Each buffer keeps its edits.
+- Write a new module with `:w` to add it with its defaults. Browsing a file leaves it out of the vault.
+- Use `:wqa` to write all changed buffers and exit. Matrix validates the written files together and saves the host note once. If validation fails, you can reopen the files to correct them.
+- Use `:cq` to cancel the entire session, including earlier `:w` writes. A normal exit applies written files. Neovim runs without user plugins, swap, backups or persistent undo. Matrix removes the private temporary files on exit.
 
 Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
 

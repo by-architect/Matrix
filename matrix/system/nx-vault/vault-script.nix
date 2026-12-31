@@ -2116,6 +2116,7 @@ def import_settings(text, apply=False):
 
 ${builtins.readFile ./manage.py}
 ${builtins.readFile ./jsonc.py}
+CONFIG_EDITOR = ${builtins.toJSON (if hostConfig then builtins.readFile ./config-editor.lua else "")}
 ${builtins.readFile ./config.py}
 
 # ---------------------------------------------------------------- main

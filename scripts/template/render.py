@@ -420,6 +420,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
   # Run matrix config <name> --pick to choose a section with fzf.
+  # Run matrix config <name> --nvim to edit several files. Enter opens one and - returns to the index.
+  # Use :wqa to save all edits together or :cq to cancel the session.
   # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
   # Set top-level "enabled": false to exclude this host from Matrix. Rebuild active peers.
   # Under host, "adbKey-vault": "key-<name>-adb" reads only the public key in pub.
