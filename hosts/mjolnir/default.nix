@@ -1,4 +1,4 @@
-{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }:
+{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }@args:
 
 # mjolnir — the home server.
 #
@@ -18,12 +18,13 @@
 let
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "mjolnir";
   user = vault."host-mjolnir".user;   # the main user: the user of this machine's vault item
-  home = "/home/${user}";
+  home = args.matrixPaths.home or "/home/${user}";
   me = vault."host-mjolnir";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (matrix vault list)
-  homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine's home, from its vault note
+  homeOf = args.matrixPaths.homeOf or (machine: "/home/${hostData.${machine}.user.name}");   # another machine's home, from its vault note
   private = import ../../matrix/helpers/private-settings.nix { inherit vault; };
+  cardRoot = args.matrixPaths.cardRoot or private.cardRoot;
   # Mailbox aliases stay stable so existing rooms and archives keep their names.
   mailbox = item:
     let v = vault.${item}; password = v.key or v.password; in {
@@ -335,14 +336,14 @@ in
     # 'every file was deleted'.
     {
       name = "logos-sd-backup-to-mjolnir";
-      source = { host = "logos"; path = "${private.cardRoot}/Backup"; };
+      source = { host = "logos"; path = "${cardRoot}/Backup"; };
       target = { path = "${home}/Storage/Data/AppData/logos/Backups"; };
       interval = "1d";
       deleteTarget = 500;
     }
     {
       name = "logos-sd-pictures-to-mjolnir";
-      source = { host = "logos"; path = "${private.cardRoot}/Pictures"; };
+      source = { host = "logos"; path = "${cardRoot}/Pictures"; };
       target = { path = "${home}/Storage/Pictures"; };
       interval = "1d";
       move = "10d";

@@ -420,7 +420,9 @@ EVERY_MACHINE_SETTINGS = r'''
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
   # Once this host has a vault note, run matrix config <name> to edit its JSONC in Vim.
-  # To import a module, run matrix config <name> glab and set "token-vault" to "key-demo".
+  # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
+  # Run matrix config <name> main/host for a root Nix module, e.g. { services.printing.enable = true; }
+  # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
   # The next matrix build adds new options and comments out removed ones.
 
@@ -600,16 +602,16 @@ def host_template():
         "# Made by scripts/gen-template.sh from the modules themselves — run it",
         "# again after changing a module, instead of editing this file by hand.",
         "# <from secrets> means the default is a private value from the vault, hidden here.",
-        "{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }:",
+        "{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }@args:",
         "",
         "let",
         '  net = (import ../../matrix/helpers/network-helper.nix { }).forHost "<name>";',
         '  user = vault."host-<name>".user;   # the main user: the user of this machine\'s vault item',
-        '  home = "/home/${user}";',
+        '  home = args.matrixPaths.home or "/home/${user}";',
         "  vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (nx-vault list)",
         '  me = vault."host-<name>";   # this machine\'s data: its vault note (setup-vault-hosts.sh makes it)',
         "  hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes",
-        '  homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine\'s home, from its vault note',
+        '  homeOf = args.matrixPaths.homeOf or (machine: "/home/${hostData.${machine}.user.name}");   # another machine\'s home, from its vault note',
         "in",
         "{",
         "  imports = [",

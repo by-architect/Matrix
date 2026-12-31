@@ -668,6 +668,168 @@ class VaultNames(unittest.TestCase):
           (v.host-samsung.password == v.key-demo.key) (v.matrix-host-samsung.user == "riley")]""", self.cache)
         self.assertEqual(json.loads(result), ["riley", 2222, True, True, True])
 
+    def test_main_matrix_combines_legacy_settings_with_real_host_lists_and_preserves_modules(self):
+        source = """{
+          "host": {"ip": "192.0.2.6"},
+          "user": {"name": "riley"},
+          "machine": {
+            // existing choice
+            "access": "none", "sync": {"minBatteryPercent": 23}
+          },
+          "modules": {
+            // only the app editor should change this
+            "modules/home-manager/apps/glab": {"enabled": true, "options": {}}
+          }
+        }"""
+        host = self.add("host-nebuchadnezzar", fields=self.fields(settings=source))
+        self.add("host-mjolnir", fields=self.fields(user="other"))
+
+        def editor(original):
+            doc = v.ConfigText(original).data
+            self.assertEqual(set(doc), {"host", "user", "machine"})
+            self.assertEqual(doc["host"]["ip"], "192.0.2.6")
+            machine = doc["machine"]
+            self.assertEqual(machine["system"], "nixos")
+            self.assertEqual(machine["architecture"], "x86_64")
+            self.assertEqual(machine["access"], "none")
+            self.assertEqual(machine["sync"]["minBatteryPercent"], 23)
+            self.assertEqual(machine["sync"]["hotspotHost"], "logos")
+            self.assertTrue(machine["logs"]["loggerTargets"])
+            self.assertTrue(machine["logs"]["logPaths"])
+            self.assertEqual(machine["syncthing"]["documents"]["path"], "${home}/Documents/")
+            self.assertEqual(machine["sync"]["pairs"][0]["target"]["path"], "${homeOf:mjolnir}/Storage/Pictures")
+            return original.replace('"riley"', '"alex"').replace('"minBatteryPercent": 23', '"minBatteryPercent": 31')
+
+        with patch.object(v, "edit_config", side_effect=editor):
+            self.config("nebuchadnezzar", "main/matrix")
+        stored = v.open_item(self.ciphers[host], self.key, {})["settings"]
+        self.assertIn("// existing choice", stored)
+        self.assertIn("// only the app editor should change this", stored)
+        self.assertEqual(v.ConfigText(stored).data["modules"], v.ConfigText(source).data["modules"])
+        value = evaluate("""let
+          lib = import <nixpkgs/lib>;
+          hostName = "nebuchadnezzar";
+          module = import ./matrix/helpers/configured-host.nix { inherit lib hostName; system = "nixos"; };
+          body = module (builtins.mapAttrs (_: _: null) (lib.functionArgs module));
+          m = (import ./matrix/helpers/machines.nix {}).${hostName};
+        in builtins.toJSON [
+          (body.matrix.machine == m) m.sync.minBatteryPercent m.syncthing.documents.path
+          (builtins.head m.sync.pairs).target.path (builtins.head m.logs.logPaths).path
+        ]""", self.cache)
+        self.assertEqual(json.loads(value), [True, 31, "/home/alex/Documents/", "/home/other/Storage/Pictures",
+                                             "/home/alex/.local/share/matrix/nebuchadnezzar-sync_backup_logs.json"])
+        self.assertEqual(self.writes, [host])
+
+    def test_main_matrix_first_save_preserves_every_hosts_effective_settings(self):
+        hosts = [file.parent.name for file in (ROOT / "hosts").glob("*/default.nix")]
+        for i, host in enumerate(hosts):
+            self.add("host-" + host, fields=self.fields(user=f"example{i}"))
+        self.add("config-services", fields=self.fields(settings='{"card":"ABCD-1234"}'))
+        self.cli("pull")
+        expr = 'builtins.toJSON (import ./matrix/helpers/machines.nix {})'
+        before = json.loads(evaluate(expr, self.cache))
+        with patch.object(v, "edit_config", side_effect=lambda original: original):
+            for host in hosts:
+                self.config(host, "main/matrix")
+        self.assertEqual(len(self.writes), len(hosts))
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), before)
+
+    def test_main_host_vim_is_private_and_nix_joins_the_root_module(self):
+        host = self.add("matrix-host-samsung", fields=self.fields(user="example", password="hidden sample"))
+        source = """{ lib, hostName, ... }:
+{
+  # A real Nix expression
+  example.result = lib.mkForce (hostName + "-updated");
+}
+"""
+        run = subprocess.run
+        paths = []
+
+        def editor(argv, **kwargs):
+            if argv[0] != "vim":
+                return run(argv, **kwargs)
+            path = Path(argv[-1])
+            self.assertEqual(path.suffix, ".nix")
+            self.assertIn("set filetype=nix", argv)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertNotIn("hidden sample", path.read_text())
+            paths.append(path)
+            if len(paths) == 1:
+                self.assertIn("pkgs", path.read_text())
+                path.write_text(source)
+            else:
+                self.assertEqual(path.read_text(), source)
+
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        with patch("subprocess.run", side_effect=editor), patch.object(io, "StringIO", Terminal):
+            self.config("samsung", "main/host")
+            self.config("samsung", "main/host")
+        self.assertEqual(self.writes, [host])
+        self.assertTrue(all(not p.exists() for p in paths))
+        self.assertEqual(json.loads(self.saved("matrix-host-samsung")["settings"])["machine"], {})
+        cached = Path(str(self.cache) + ".samsung.nix")
+        self.assertEqual(cached.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(cached.read_text(), source)
+        cached.unlink()
+        self.cli("pull")
+        self.assertEqual(cached.read_text(), source)
+
+        root = self.cache.parent / "hosts/samsung"
+        root.mkdir(parents=True)
+        (root / "default.nix").write_text('{ ... }: { example.result = "original"; }')
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          root = /. + builtins.dirOf (builtins.getEnv "MATRIX_VAULT_FILE");
+          hostName = "samsung";
+          host = import ./matrix/helpers/configured-host.nix { inherit lib root hostName; system = "android"; };
+          evaluated = lib.evalModules {
+            modules = [ host ./matrix/system/machine.nix { options.example.result = lib.mkOption { type = lib.types.str; }; } ];
+            specialArgs = { inherit hostName; };
+          };
+        in evaluated.config.example.result"""
+        self.assertEqual(evaluate(expr, self.cache), "samsung-updated")
+        with patch.object(v, "edit_config", side_effect=lambda text: text.replace("example", "riley")) as edit:
+            self.config("samsung")
+            self.assertNotIn("hostNix", edit.call_args.args[0])
+            self.assertNotIn("mkForce", edit.call_args.args[0])
+        self.config("samsung", "modules/home-manager/apps/glab", stdin='{"enabled":true,"options":{}}')
+        saved = json.loads(self.saved("matrix-host-samsung")["settings"])
+        self.assertEqual(saved.pop("hostNix"), source)
+        # Restore the minimal fixture's empty import list before evaluating it.
+        self.config("samsung", stdin=json.dumps(dict(saved, modules={})))
+        self.config("samsung", "main/host", stdin="\n")
+        self.assertNotIn("hostNix", json.loads(self.saved("matrix-host-samsung")["settings"]))
+        self.assertFalse(cached.exists())
+        self.assertEqual(evaluate(expr, self.cache), "original")
+
+    def test_main_sections_validate_before_saving(self):
+        self.add("host-samsung", fields=self.fields(user="example"))
+        self.config("samsung", "main/host", stdin='{ foo = "hidden sample"; broken = ; }', fail=True)
+        self.assertIn("Invalid Nix", self.message)
+        doc = {"user": {"name": "example"}, "host": {}}
+        for machine in [{"sync": {"minBatteryPercent": 101}}, {"syncthing": {"example": {"ignore": []}}},
+                        {"logs": {"logPaths": False}}, {"system": "other"}, {"architecture": "unknown"},
+                        {"batteryExist": {"_type": "override", "priority": 10, "content": True}}]:
+            self.config("samsung", "main/matrix", stdin=json.dumps(dict(doc, machine=machine)), fail=True)
+        self.config("samsung", stdin=json.dumps(dict(doc, machine={}, modules={}, hostNix="{}")), fail=True)
+        self.assertFalse(self.writes)
+
+    def test_main_matrix_partial_sync_overrides_and_empty_folders(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="example"))
+        self.config("nebuchadnezzar", "main/matrix", stdin="""{
+          "host": {}, "user": {"name":"example"}, "machine": {
+            "sync": {"minBatteryPercent": 40}, "syncthing": {},
+            "logs": {"logPaths": []}
+          }
+        }""")
+        result = evaluate("""let m = (import ./matrix/helpers/machines.nix {}).nebuchadnezzar;
+          in builtins.toJSON [m.sync.hotspotHost m.sync.minBatteryPercent (builtins.length m.sync.pairs > 0)
+            (m.syncthing == {}) m.logs.logPaths (builtins.length m.logs.loggerTargets > 0)]""", self.cache)
+        self.assertEqual(json.loads(result), ["logos", 40, True, True, [], True])
+
     def test_config_applies_system_home_and_nested_keys_at_the_host_boundary(self):
         host = self.add("host-nebuchadnezzar", fields=self.fields(user="riley", ip="192.0.2.2"))
         key_id = self.add("key-example", fields=self.fields(key="hidden sample"))

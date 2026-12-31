@@ -5,6 +5,8 @@ let
   file = root + "/hosts/${hostName}/default.nix";
   settings = vault.hostSettings hostName;
   machine = settings.machine or { };
+  applyMachine = import ./machine-settings.nix { inherit vault hostName; };
+  extra = if settings ? hostNix then vault.hostImports hostName else [ ];
   modules = settings.modules or { };
   registry = import ./config-modules.nix { inherit lib root hostName system; };
   kind = path: registry.catalog.${path} or (throw "matrix config: unknown module on ${hostName}");
@@ -38,14 +40,15 @@ let
       users = hm.users or { };
     in body
       // lib.optionalAttrs (machine != { }) {
-        matrix = (body.matrix or { }) // { machine = (body.matrix.machine or { }) // machine; };
+        matrix = (body.matrix or { }) // { machine = applyMachine (body.matrix.machine or { }) machine; };
       }
       // lib.optionalAttrs (homes != [ ]) {
         home-manager = hm // { users = users // {
           ${user} = wrap (configure homes) (users.${user} or { });
         }; };
       };
+  base = if modules == { } && machine == { } then file
+    else if system == "nix" && systems != [ ] then throw "matrix config: expected Home Manager modules"
+    else wrap (if system == "nix" then configure homes else host) (import file);
 in
-if modules == { } && machine == { } then file
-else if system == "nix" && systems != [ ] then throw "matrix config: expected Home Manager modules"
-else wrap (if system == "nix" then configure homes else host) (import file)
+if extra == [ ] then base else { imports = [ base ] ++ extra; }

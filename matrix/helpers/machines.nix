@@ -17,7 +17,7 @@
 #
 # Use it:      machines = import …/matrix/helpers/machines.nix { };   then machines.<name>.system
 # It needs nothing passed in (not even lib), so any file can import it.
-{ }:
+{ forEditor ? false }:
 
 let
   hostsDir = ../../hosts;
@@ -50,10 +50,21 @@ let
         hosts/${name}/default.nix: matrix.machine must be written in plain values, but it reads ${arg}.
         The flake and the other machines read it without building ${name}, where ${arg} is not there.'';
       args = builtins.mapAttrs (arg: _: if arg == "hostName" then name else standIn arg) wanted;
-      body = if builtins.isFunction file then file args else file;
+      # Ask the host for its real lists with symbolic paths. The editor
+      # needs neither credentials nor the other machines' vault notes.
+      paths = if !forEditor then { } else {
+        matrixPaths = {
+          home = "\${home}";
+          homeOf = peer: "\${homeOf:${peer}}";
+          cardRoot = "\${cardRoot}";
+        };
+      };
+      body = if builtins.isFunction file then file (args // paths) else file;
       # These choices are also read before module evaluation (routing,
       # access and sync), so apply the same overrides as the host module.
-      given = (body.matrix.machine or { }) // ((vault.hostSettings name).machine or { });
+      apply = import ./machine-settings.nix { inherit vault; hostName = name; };
+      given = apply (body.matrix.machine or { })
+        (if forEditor then { } else (vault.hostSettings name).machine or { });
     in
     defaults // given // {
       sync = defaults.sync // (given.sync or { });

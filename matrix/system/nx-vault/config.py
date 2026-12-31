@@ -7,37 +7,57 @@ from pathlib import Path
 HOST_FIELDS = ("description", "ip", "sshPort", "public", "adbKey", "adbPort", "hostKeyPub",
                "interface", "ipv4", "ipv6")
 USER_FIELDS = ("name", "fullName", "password-vault", "hashedPassword-vault")
-MACHINE_FIELDS = ("access", "batteryExist", "consumableNetwork", "sudoReaders")
+HOST_NIX = """{ config, lib, pkgs, ... }:
+{
+  # Root host options. Use lib.mkForce to override an existing definition.
+  # services.printing.enable = true;
+}
+"""
 
 
-def edit_jsonc(original):
+def edit_config(original, filetype="jsonc"):
     if not sys.stdin.isatty():
-        return ConfigText(sys.stdin.read())
+        return sys.stdin.read()
     try:
         with tempfile.TemporaryDirectory(prefix="matrix-config-", dir=os.getenv("XDG_RUNTIME_DIR") or "/dev/shm") as work:
-            path = Path(work, "settings.jsonc")
+            path = Path(work, "host.nix" if filetype == "nix" else "settings.jsonc")
             path.touch(mode=0o600)
             path.write_text(original.rstrip("\n") + "\n", encoding="utf-8")
             before = path.stat()
             subprocess.run(["vim", "-N", "-u", "NONE", "-n", "-i", "NONE",
                             "--cmd", "set nomodeline nobackup nowritebackup noundofile",
-                            "-c", "set filetype=jsonc", "-c", "syntax on", str(path)], check=True)
+                            "-c", "set filetype=" + filetype, "-c", "syntax on", str(path)], check=True)
             # A new module can be saved with its defaults. Merely closing the
             # buffer (including :q!) must not add it to the next build.
             after = path.stat()
             if (before.st_ino, before.st_mtime_ns) == (after.st_ino, after.st_mtime_ns):
                 return None
-            return ConfigText(path.read_text(encoding="utf-8"))
+            return path.read_text(encoding="utf-8")
     except (OSError, ValueError, subprocess.CalledProcessError):
         raise Failure("Could not edit the settings in Vim. Nothing changed.") from None
 
 
-def config_options(repo, host, module="", check=None, schemas=None):
+def check_nix(source):
+    # Parse only. Do not evaluate code or print source lines in diagnostics.
+    try:
+        result = subprocess.run(["nix-instantiate", "--store", "dummy://", "--parse", "-"],
+                                input=source.encode(), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+    except OSError:
+        raise Failure("Could not run the Nix parser. Nothing changed.") from None
+    if result.returncode:
+        location = re.search(rb"stdin[^\n]*?:(\d+):(\d+):", result.stderr)
+        where = " at line %d, column %d" % tuple(map(int, location.groups())) if location else ""
+        raise Failure(f"Invalid Nix{where}. Nothing changed.")
+
+
+def config_options(repo, host, module="", check=None, schemas=None, machine=None):
     # The checkout supplies declarations, never the live vault or any of
     # the host's credentials. Keep even edited JSON out of argv and stderr.
     program = repo / "matrix/system/nx-vault/config-options.nix"
     cmd = ["nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--json",
            str(program), "--argstr", "hostName", host, "--argstr", "module", module]
+    if machine and "system" in machine:
+        cmd += ["--argstr", "system", machine["system"]]
     env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NIX_PATH": os.getenv("NIX_PATH", ""),
            "MATRIX_VAULT_FILE": "/dev/null/matrix-vault", "MATRIX_VAULT_ACCESS": "/dev/null/matrix-access"}
     try:
@@ -45,13 +65,14 @@ def config_options(repo, host, module="", check=None, schemas=None):
             if check is not None or schemas is not None:
                 path = Path(work, "options.json")
                 path.touch(mode=0o600)
-                path.write_text(json.dumps(check if check is not None else schemas), encoding="utf-8")
+                data = {"machine": machine or {}, "modules": check} if check is not None else schemas
+                path.write_text(json.dumps(data), encoding="utf-8")
                 cmd += ["--argstr", "checkFile" if check is not None else "schemaFile", str(path)]
             result = subprocess.run(cmd, env=env, capture_output=True, check=True)
             return json.loads(result.stdout)
     except (OSError, subprocess.CalledProcessError, ValueError):
         if check is not None:
-            raise Failure("Check the module names, option types and -vault fields. Nothing changed.") from None
+            raise Failure("Check the machine settings, module names, option types and -vault fields. Nothing changed.") from None
         raise Failure("Could not read the Matrix declarations. Check ~/Matrix or MATRIX_CONFIG_REPO.") from None
 
 
@@ -71,9 +92,11 @@ def module_path(requested, paths):
     return matches[0]
 
 
-def host_document(host, item, opened, machine):
+def host_document(host, item, opened):
     if "settings" in item:
-        return ConfigText(item["settings"])
+        doc = ConfigText(item["settings"])
+        check_host(doc.data)
+        return doc
     # Older installations may still keep the username on a separate login.
     user = item.get("user")
     if not user:
@@ -84,7 +107,9 @@ def host_document(host, item, opened, machine):
         "host": {k: item[k] for k in HOST_FIELDS if k in item},
         "user": {"name": user, "fullName": item.get("fullName", ""),
                  "password-vault": None, "hashedPassword-vault": None},
-        "machine": machine,
+        # Editing one module must not pin the checkout's current sync and
+        # log lists. The host and main/matrix views fill them on demand.
+        "machine": {},
         "modules": {},
     }, ensure_ascii=False, indent=2))
 
@@ -104,11 +129,30 @@ def host_copy(item):
     return copy
 
 
+def write_host_modules(copy):
+    """Materialize only trusted host notes, alongside the private build copy."""
+    for name, item in copy.get("items", {}).items():
+        match = re.fullmatch(r"(?:matrix-)?host-([\w][\w.-]*)", name)
+        if not match or "settings" not in item:
+            continue
+        source = json.loads(item["settings"]).get("hostNix")
+        path = Path(f"{COPY_FILE}.{match[1]}.nix")
+        if not source:
+            path.unlink(missing_ok=True)
+            continue
+        check_note(item.get("_id"), item)
+        if not isinstance(source, str):
+            raise Failure("Expected Nix source for main/host.")
+        write_private(path, source, raw=True)
+
+
 def check_host(doc):
-    for group, fields in (("host", HOST_FIELDS), ("user", USER_FIELDS), ("machine", MACHINE_FIELDS)):
+    for group, fields in (("host", HOST_FIELDS), ("user", USER_FIELDS)):
         if not isinstance(doc.get(group), dict) or doc[group].keys() - set(fields):
             raise Failure(f"Check the {group} settings. Nothing changed.")
-    if set(doc) != {"host", "user", "machine", "modules"} or not isinstance(doc["modules"], dict):
+    if (set(doc) - {"hostNix"} != {"host", "user", "machine", "modules"}
+            or not isinstance(doc["modules"], dict) or not isinstance(doc["machine"], dict)
+            or not isinstance(doc.get("hostNix", ""), str)):
         raise Failure("Expected host, user, machine and modules objects. Nothing changed.")
     user = doc["user"]
     if not isinstance(user.get("name"), str) or not re.fullmatch(r"[a-zA-Z_][\w.-]*", user["name"]):
@@ -121,14 +165,20 @@ def check_host(doc):
                 raise Failure("Host ports must be integers between 1 and 65535.")
         elif not isinstance(value, bool if key == "public" else str):
             raise Failure(f"Check the type of host.{key}.")
-    for key, value in doc["machine"].items():
+    # The Nix module checks the complete machine schema. Check the shapes
+    # needed by the editor before walking source offsets or passing arguments.
+    machine = doc["machine"]
+    if machine.get("system", "nixos") not in ("nixos", "nix", "android"):
+        raise Failure("Check machine.system.")
+    for key in ("sync", "logs", "syncthing"):
+        if not isinstance(machine.get(key, {}), dict):
+            raise Failure(f"Expected an object for machine.{key}.")
+    for key in ("access", "sudoReaders"):
+        value = machine.get(key, [])
         if key == "access" and value in ("all", "none"):
             continue
-        if key in ("access", "sudoReaders"):
-            if not isinstance(value, list) or not all(isinstance(h, str) and h for h in value):
-                raise Failure(f"Check the host list in machine.{key}.")
-        elif not isinstance(value, bool):
-            raise Failure(f"machine.{key} must be true or false.")
+        if not isinstance(value, list) or not all(isinstance(h, str) and h for h in value):
+            raise Failure(f"Check the host list in machine.{key}.")
     for spec in doc["modules"].values():
         if (not isinstance(spec, dict) or set(spec) != {"enabled", "options"}
                 or not isinstance(spec["enabled"], bool) or not isinstance(spec["options"], dict)):
@@ -181,33 +231,62 @@ def configure_host(host, module):
     if (not re.fullmatch(r"[\w][\w.-]*", host) or host in ("add", "create", "remove")
             or not (repo / "hosts" / host / "default.nix").is_file()):
         raise Failure("Expected an existing host in ~/Matrix/hosts. Check the name or MATRIX_CONFIG_REPO.")
-    info = config_options(repo, host)
-    path = module_path(module, info["paths"]) if module is not None else None
     server, entry, device, opened, token, user_key = primary("config")
     _, found = named_items(opened, "host-" + host)
     if not found:
         raise Failure("This host has no host- note in the primary vault.")
     item_id, item = found[0]
     check_note(item_id, item)
-    doc = host_document(host, item, opened, info["machine"])
-    if path or "settings" in item:
-        check_host(doc.data)
-    exists = path in doc.data["modules"] if path else "settings" in item
-    if not path:
-        original = doc.text
-    elif exists:
-        original = doc.module(path)
+    doc = host_document(host, item, opened)
+    machine = doc.data["machine"]
+    selected = {}
+    if module == "main/host":
+        original = doc.data.get("hostNix", HOST_NIX)
+        edited = edit_config(original, "nix")
+        if edited is None or edited == doc.data.get("hostNix", ""):
+            say("The settings are unchanged.")
+            return 0
+        if edited.strip():
+            check_nix(edited)
+        doc, _ = doc.pop_field("hostNix")
+        if edited.strip():
+            doc = doc.add_field("hostNix", json.dumps(edited, ensure_ascii=False))
+    elif module in (None, "main/matrix"):
+        # Keep executable Nix out of both JSONC views. main/matrix also
+        # leaves the entire modules object (including its comments) alone.
+        view, nix = doc.pop_field("hostNix")
+        modules = None
+        if module == "main/matrix":
+            view, modules = view.pop_field("modules")
+        complete = view.complete_machine(config_options(repo, host)["machine"])
+        edited = edit_config(complete.text)
+        if edited is None or ("settings" in item and edited.strip() == view.text.strip()):
+            say("The settings are unchanged.")
+            return 0
+        doc = ConfigText(edited)
+        if "hostNix" in doc.data or (modules is not None and "modules" in doc.data):
+            raise Failure("Use main/host for Nix and a module path for module settings.")
+        doc = doc.add_field("modules", modules).add_field("hostNix", nix)
+        selected = doc.data.get("modules", {})
     else:
-        defaults = config_options(repo, host, module=path)
-        original = json.dumps({"enabled": True, "options": defaults}, ensure_ascii=False, indent=2)
-    edited = edit_jsonc(original)
-    if edited is None or (exists and edited.text.strip() == original.strip()):
-        say("The settings are unchanged.")
-        return 0
-    doc = doc.replace_module(path, edited) if path else edited
+        info = config_options(repo, host, machine=machine)
+        path = module_path(module, info["paths"])
+        exists = path in doc.data["modules"]
+        if exists:
+            original = doc.module(path)
+        else:
+            defaults = config_options(repo, host, module=path, machine=machine)
+            original = json.dumps({"enabled": True, "options": defaults}, ensure_ascii=False, indent=2)
+        edited = edit_config(original)
+        if edited is None or (exists and edited.strip() == original.strip()):
+            say("The settings are unchanged.")
+            return 0
+        updated = ConfigText(edited)
+        doc = doc.replace_module(path, updated)
+        selected = {path: updated.data}
     check_host(doc.data)
     check_references(doc.data, opened)
-    config_options(repo, host, check={path: edited.data} if path else doc.data["modules"])
+    config_options(repo, host, check=selected, machine=doc.data["machine"])
     save_config(server, entry, device, token, user_key, item_id, item, doc)
     say(f"Saved for the next build of {host}.")
     return 0
@@ -237,11 +316,11 @@ def changed_settings(host, item):
     if not modules:
         return None
     repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
-    schemas = config_options(repo, host, schemas=list(modules))
+    schemas = config_options(repo, host, schemas=list(modules), machine=doc.data["machine"])
     updated = doc.reconcile(schemas)
     if updated is doc:
         return None
-    config_options(repo, host, check=updated.data["modules"])
+    config_options(repo, host, check=updated.data["modules"], machine=updated.data["machine"])
     return updated
 
 
@@ -286,7 +365,7 @@ def sync_host_config(host, server, entry, device, opened, left, token, user_key)
 def config_main():
     parser = argparse.ArgumentParser(prog="matrix config", description="Edit an existing host or one module in Vim.")
     parser.add_argument("host")
-    parser.add_argument("module", nargs="?")
+    parser.add_argument("module", nargs="?", help="main/host (Nix), main/matrix (JSONC), or a module name or path")
     args = parser.parse_args()
     try:
         return configure_host(args.host, args.module)

@@ -1896,9 +1896,26 @@ Run `matrix config <host>` to open the host’s JSONC in Vim. The host needs a c
 
 ```sh
 matrix config workstation
+matrix config workstation main/matrix
+matrix config workstation main/host
+matrix config workstation modules/home-manager/apps/glab
 matrix config workstation earlyoom
-matrix config workstation glab
 ```
+
+Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. Both JSONC views start with the host file’s `matrix.machine` values and keep existing vault overrides. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
+
+Paths can start with `${home}`, `${homeOf:server}` (replace `server` with another host’s name), or `${cardRoot}` for the phone’s SD card. Matrix resolves these at build time. A saved list or Syncthing folder map replaces the whole corresponding value. Use `[]` or `{}` to clear it. Rebuild peers that read changed shared settings.
+
+Use `main/host` to add root options in a separate Nix module. For example, to override the time zone in the checkout, save this in Vim.
+
+```nix
+{ lib, ... }:
+{
+  time.timeZone = lib.mkForce "Europe/Istanbul";
+}
+```
+
+Matrix checks syntax on save and imports the module at build time. Normal Nix module merging applies. Clear the buffer and save to remove the extra module. Its source stays in the same vault document, hidden from the JSONC editors. A pull writes a private `.nix` file beside the local vault cache. Anyone who can change that host note can supply code to the build. Treat it as trusted source, keep secrets out of it, and use `main/matrix` for settings other machines need before module evaluation.
 
 The module command opens only that module. When you first open it, Matrix reads its editable options from the Nix declarations in `~/Matrix`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
 

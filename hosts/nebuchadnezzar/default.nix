@@ -1,4 +1,4 @@
-{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }:
+{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }@args:
 
 # nebuchadnezzar — the laptop.
 #
@@ -20,11 +20,11 @@
 let
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "nebuchadnezzar";
   user = vault."host-nebuchadnezzar".user;   # the main user: the user of this machine's vault item
-  home = "/home/${user}";
+  home = args.matrixPaths.home or "/home/${user}";
   me = vault."host-nebuchadnezzar";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (matrix vault list)
-  homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine's home, from its vault note
+  homeOf = args.matrixPaths.homeOf or (machine: "/home/${hostData.${machine}.user.name}");   # another machine's home, from its vault note
   private = import ../../matrix/helpers/private-settings.nix { inherit vault; };
   megaDisk = [{
     title = "mega";
