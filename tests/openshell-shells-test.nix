@@ -479,7 +479,7 @@ assert lib.all (key: lib.hasInfix ''"${key}":""'' claudeDirect)
 assert lib.all (text: lib.hasSuffix ''"$@"'' (lib.trim text)) [ codexDirect claudeDirect ];
 assert desktop.options.programs.codex.cliproxyapi.model.default == withTools.services.openshell.codexModel;
 assert shared.tui.vim_mode_default;
-assert shared.tui.keymap.global.open_agents == [ "shift-h" "shift-l" ];
+assert shared.tui.keymap.global.open_agents == [ "f6" ];
 assert shared.tui.keymap.chat.edit_queued_message == [ "alt-enter" "alt-up" ];
 assert shared.tui.keymap.chat.increase_reasoning_effort == [ "shift-k" "ctrl-x =" "ctrl-x ctrl-=" ];
 assert shared.tui.keymap.chat.decrease_reasoning_effort == [ "shift-j" "ctrl-x minus" "ctrl-x ctrl-minus" "ctrl-x ctrl-_" ];

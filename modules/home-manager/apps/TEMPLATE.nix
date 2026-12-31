@@ -11,7 +11,8 @@
 #   programs.codex.cliproxyapi.url = "http://localhost:8017/v1";
 # Run codex-direct login once, then codex-direct to use ChatGPT without the server.
 # Import ../../profiles/home/cli-base.nix for claude-direct with a Claude subscription.
-# Shift+H or Shift+L opens Command Center full screen. Esc returns to the draft.
+# In Matrix tmux, press Esc then Shift+H for full-screen Command Center.
+# Shift+L returns to the draft. Outside tmux, use F6 and Esc.
 # Alt+Enter focuses a pending question. Press Ctrl+G to open the draft
 # in Neovim, then Vj"+y to copy two lines to the desktop clipboard.
 #

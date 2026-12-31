@@ -617,8 +617,9 @@ To configure another server, set `services.openshell.sshClipboardClients.laptop 
 Desktop Codex, OpenShell and T3 use `pkgs-unstable.codex` and the [same shortcuts](modules/home-manager/apps/codex/claude-defaults.toml). The package follows the repository's Nixpkgs update without a local patch.
 
 - **Alt+Enter** focuses the next question or edits the last queued message when no questions remain. **Enter** submits your answer.
-- **Shift+H** or **Shift+L** opens the agent Command Center full screen. Press **Esc** to return to your draft. This layout disables side-by-side workspace panes.
-- **Shift+J** lowers reasoning effort and **Shift+K** raises it. All four shortcuts work in Insert and Normal mode. To type a capital `H`, `J`, `K` or `L`, paste it or use **Ctrl+G** to edit the prompt in Neovim.
+- In Matrix tmux, press **Esc** for Normal mode, then **Shift+H** to open the agent Command Center full screen. **Shift+L** returns from the task list to your draft. In Insert mode, **Shift+H** and **Shift+L** type `H` and `L`.
+- **F6** opens Command Center and **Esc** goes back, including outside tmux. The full-screen layout disables side-by-side workspace panes.
+- **Shift+J** lowers reasoning effort and **Shift+K** raises it in both Insert and Normal mode. To enter a capital `J` or `K`, paste it or use **Ctrl+G** to edit the prompt in Neovim.
 - Press **Esc** for Normal mode. Use `u` to undo, **Ctrl+R** to redo, `yy` to copy a line inside Codex and `p` to paste it. In Insert mode, **Ctrl+R** searches prompt history.
 - For Visual mode, press **Ctrl+G** to open the draft in Neovim. Use `v` for characters or **Shift+V** for lines, then `"+y` to copy to the desktop clipboard. For example, `Vj"+y` copies two lines. Type `:wq` and press **Enter** to return to Codex.
 

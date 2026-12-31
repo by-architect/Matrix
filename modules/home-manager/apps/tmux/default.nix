@@ -38,6 +38,12 @@ let
   # starts with ✳ too, so look for its spinner line in the pane instead.
   codexTitle = "#{m/r:^[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏] ,#{pane_title}}";
   codexStatus = "#{C/ri:^[[:space:]]*• .*[(][0-9].*esc to interrupt}";
+  # Codex only exposes open_agents as a global shortcut. Check the visible
+  # prompt and last row so Insert mode and other programs keep their letters.
+  codexNormal = "#{&&:#{C/r:^›( |$)},#{==:#{C/r:  NORMAL$},#{pane_height}}}";
+  # Search and rename keep the title but replace the task list's footer.
+  codexTasks = "#{&&:#{==:#{C/r:^  (Agent command center|Command Center|Group:)},1},"
+    + "#{==:#{C/r:^  [?] help · esc back},#{pane_height}}}";
   claudeStatus = "#{C/ri:^[[:space:]]*([✢✳✶✻✽] [^[:space:]]+…|(.*· )?esc to interrupt[[:space:]]*$|⏵⏵ .*· esc to…$)}";
   # tmux expands %s to the current second. Take it modulo four so that
   # drawing the next frame never needs a shell command or a window update.
@@ -380,6 +386,10 @@ in
         # Placed here, after the plugins have loaded, so these win over any
         # binding a plugin installed for the same chord.
         unbind -n C-l
+
+        # Codex Command Center, including sessions reached through OpenShell.
+        bind -n H if-shell -F '${codexNormal}' 'send-keys F6' 'send-keys H'
+        bind -n L if-shell -F '${codexTasks}' 'send-keys Escape' 'send-keys L'
 
         # Windows
         bind -n M-k next-window
