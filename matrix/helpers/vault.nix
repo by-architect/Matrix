@@ -163,6 +163,16 @@ let
   # Keep every existing reader of host-<name> (including network-helper and
   # the host files) on the same view. Older notes still supply omitted fields.
   hostSettings = name: builtins.fromJSON (named."host-${name}".settings or "{}");
+  # nx-vault writes the trusted main/host module next to its private cache.
+  # Refuse a stale file if a pull was interrupted between the two writes.
+  hostImports = name:
+    let
+      source = (hostSettings name).hostNix or "";
+      path = /. + "${file}.${name}.nix";
+    in if source == "" then [ ]
+       else if !(builtins.pathExists path) || builtins.readFile path != source then
+         throw "matrix config: refresh the main/host module with matrix vault pull"
+       else [ path ];
   configured = name: item:
     let
       match = builtins.match "host-(.+)" (canonical name);
@@ -181,7 +191,7 @@ let
   items = builtins.mapAttrs configured named;
 
   helpers = {
-    inherit items configKey hostSettings;
+    inherit items configKey hostSettings hostImports;
     available = present;
     # A field that holds a list as JSON (the Wi-Fi networks, the sudo rules: what is private but is no single
     # secret), read as Nix. `nx-vault set <item> <field>` stores one. A missing item or field stops the build and

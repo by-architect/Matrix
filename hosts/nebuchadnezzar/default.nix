@@ -1,4 +1,4 @@
-{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }:
+{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }@args:
 
 # nebuchadnezzar — the laptop.
 #
@@ -20,11 +20,11 @@
 let
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "nebuchadnezzar";
   user = vault."host-nebuchadnezzar".user;   # the main user: the user of this machine's vault item
-  home = "/home/${user}";
+  home = args.matrixPaths.home or "/home/${user}";
   me = vault."host-nebuchadnezzar";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (matrix vault list)
-  homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine's home, from its vault note
+  homeOf = args.matrixPaths.homeOf or (machine: "/home/${hostData.${machine}.user.name}");   # another machine's home, from its vault note
   private = import ../../matrix/helpers/private-settings.nix { inherit vault; };
   megaDisk = [{
     title = "mega";
@@ -83,7 +83,7 @@ in
     ../../modules/system/apps/waydroid                   # Android apps
 
     # ── System services ─────────────────────────────────────────────────────
-    ../../matrix/system/matrix-test      # disposable local NixOS build guest
+    ../../matrix/system/matrix-test      # on-demand NixOS test environments
     ../../matrix/system/agent-host       # what mjolnir's agent tools may do here (status, files, power, USB, …)
     ../../modules/system/services/dpi-proxy        # gets Discord past the provider's filter (it blocks the name, not DNS)
     ../../matrix/system/fct-watch        # log file changes made by any program (matrix log file-watch)
@@ -381,7 +381,11 @@ in
   programs.openshell.server = "mjolnir";  # keep the original T3 and default gateway
   programs.openshell.serverDnsName = net.hosts.mjolnir.dns;
   programs.openshell.reachable = builtins.attrNames net.reachable;
-  services.test-vm.user = user;
+  services.test-vm = {
+    inherit user;
+    peers = lib.mapAttrs (_: peer: { inherit (peer) ip user sshPort; })
+      (lib.getAttrs [ "mjolnir" ] net.peers);
+  };
 
   services.openshell = {
     inherit user;

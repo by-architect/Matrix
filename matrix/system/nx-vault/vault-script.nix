@@ -366,15 +366,20 @@ def ensure_dir(path):
         raise Failure(f"Could not make {path}, which nx-vault keeps its files in.")
 
 
-def write_private(path, data):
+def write_private(path, data, *, raw=False):
     """Written whole (a reader never sees half of it), readable by its owner only."""
+    if path == COPY_FILE:
+        write_host_modules(data)
     folder = os.path.dirname(path) or "."
     ensure_dir(folder)
     handle, temp = tempfile.mkstemp(dir=folder, prefix=".nx-vault-")
     try:
         with os.fdopen(handle, "w", encoding="utf-8") as out:
-            json.dump(data, out, indent=1, ensure_ascii=False, sort_keys=True)
-            out.write("\n")
+            if raw:
+                out.write(data)
+            else:
+                json.dump(data, out, indent=1, ensure_ascii=False, sort_keys=True)
+                out.write("\n")
             out.flush()
             os.fsync(out.fileno())
         os.chmod(temp, 0o600)

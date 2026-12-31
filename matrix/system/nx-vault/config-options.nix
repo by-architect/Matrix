@@ -1,10 +1,13 @@
 # Evaluated from the checkout by matrix config with a dummy store and no
-# private vault. Only option defaults and public module names leave Nix.
-{ hostName, module ? "", checkFile ? "", schemaFile ? "" }:
+# private vault. Machine paths use placeholders in the editor.
+{ hostName, module ? "", checkFile ? "", schemaFile ? "", system ? "" }:
 let
   lib = import <nixpkgs/lib>;
-  machine = (import ../../helpers/machines.nix { }).${hostName};
-  registry = import ../../helpers/config-modules.nix { inherit lib hostName; inherit (machine) system; };
+  machine = (import ../../helpers/machines.nix { forEditor = true; }).${hostName};
+  registry = import ../../helpers/config-modules.nix {
+    inherit lib hostName;
+    system = if system == "" then machine.system else system;
+  };
   inherit (registry) catalog;
   # Validate edited values using the same option tree as the build, without
   # looking up any key material. Python checks the references in the live vault.
@@ -15,10 +18,23 @@ if schemaFile != "" then
   lib.genAttrs (builtins.fromJSON (builtins.readFile schemaFile)) (path:
     if catalog ? ${path} then registry.schema path else throw "unknown module")
 else if checkFile != "" then
-  builtins.deepSeq (lib.mapAttrs check (builtins.fromJSON (builtins.readFile checkFile))) true
+  let
+    edited = builtins.fromJSON (builtins.readFile checkFile);
+    # Machine discovery reads plain data before Nix's module system runs.
+    # Reject merge directives that would give those two readers different values.
+    plain = value:
+      if builtins.isList value then lib.all plain value
+      else if builtins.isAttrs value then !(value ? _type) && lib.all plain (builtins.attrValues value)
+      else true;
+    checked = lib.evalModules {
+      modules = [ ../machine.nix { matrix.machine = edited.machine; } ];
+    };
+  in assert plain edited.machine;
+    builtins.deepSeq checked.config.matrix.machine
+    (builtins.deepSeq (lib.mapAttrs check edited.modules) true)
 else if module != "" then
   if catalog ? ${module} then registry.defaults module else throw "unknown module"
 else {
   paths = builtins.attrNames catalog;
-  machine = { inherit (machine) access batteryExist consumableNetwork sudoReaders; };
+  inherit machine;
 }

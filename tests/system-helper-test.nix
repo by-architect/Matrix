@@ -13,6 +13,7 @@ let
   hostSettings = name:
     let file = import (../hosts + "/${name}/default.nix");
     in file (lib.mapAttrs (_: _: null) (builtins.functionArgs file) // {
+      inherit lib;
       modulesPath = nixpkgs + "/nixos/modules";
       inputs.disko.nixosModules.disko = { };
     });
@@ -27,7 +28,7 @@ let
       optional = true;
     }
   ] ++ lib.optional withModel {
-    source = "/var/lib/matrix-test-access";
+    source = "/var/lib/matrix-test-control";
     target = "/sandbox/.matrix-test";
     readOnly = true;
   };
@@ -156,9 +157,13 @@ let
     assert lib.elem "matrix-test" (map lib.getName shell.packages) == withModel;
     assert lib.elem "matrix-test.socket" sandbox.requires == withModel;
     assert lib.hasInfix "matrix-test --help" shell.agentInstructions == withModel;
-    assert withModel -> (cfg.systemd.sockets.matrix-test.socketConfig.SocketUser == "owner"
+    assert lib.hasInfix "only at the user's request" shell.agentInstructions == withModel;
+    assert lib.hasInfix "Default to minimal" shell.agentInstructions == withModel;
+    assert withModel -> (lib.attrNames cfg.services.test-vm.peers == [ "mjolnir" ]
+      && cfg.services.test-vm.peers.mjolnir == { ip = "192.0.2.3"; sshPort = 2222; user = "server"; }
+      && cfg.systemd.sockets.matrix-test.socketConfig.SocketUser == "owner"
       && cfg.systemd.sockets.matrix-test.socketConfig.SocketMode == "0600"
-      && lib.elem "matrix-test-key.service" sandbox.after);
+      && lib.elem "matrix-test-vm.socket" sandbox.after);
     assert lib.hasInfix "openshell-config.json" sandbox.serviceConfig.ExecStart;
     assert lib.hasInfix "shell_skills.py" sandbox.preStart;
     assert lib.elem "matrix-system-helper.socket" sandbox.requires;
@@ -188,6 +193,7 @@ in
 assert lib.all (modules: lib.elem helper modules) (lib.attrValues fleet.nixosConfigurations);
 assert lib.all (modules: !(lib.elem helper modules)) (lib.attrValues fleet.nixupConfigurations);
 assert hasVM "mjolnir" && (hostSettings "mjolnir").services.test-vm.user == "server";
+assert lib.attrNames (hostSettings "mjolnir").services.test-vm.peers == [ "nebuchadnezzar" ];
 assert hasVM "nebuchadnezzar" && !(hasVM "osiris");
 assert check "nebuchadnezzar" true;
 assert check "osiris" false;

@@ -47,13 +47,15 @@ let
     name = "matrix-config";
     displayName = "matrix config";
     description = "Edit an existing host in Vaultwarden. Changes take effect on the next build.";
-    usage = "matrix config <host> [module]";
+    usage = "matrix config <host> [main/host | main/matrix | module]";
     help = [
       {
         section = "Commands";
         items = [
-          { action = "<host>"; desc = "Open the host JSONC in Vim, including user settings and modules"; }
-          { action = "<host> <module>"; desc = "Edit one module or start with its declared defaults"; }
+          { action = "<host>"; desc = "Open the combined host, user, machine and module JSONC in Vim"; }
+          { action = "<host> main/host"; desc = "Edit a trusted root Nix module. Clear the buffer to remove it"; }
+          { action = "<host> main/matrix"; desc = "Edit host, user and machine JSONC, including sync, Syncthing and logs"; }
+          { action = "<host> <module>"; desc = "Edit one module by name or path, such as modules/home-manager/apps/glab"; }
         ];
       }
       {

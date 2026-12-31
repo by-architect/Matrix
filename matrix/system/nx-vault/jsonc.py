@@ -64,6 +64,54 @@ class ConfigText:
     def modules(self):
         return self.members(self.skip(0))["modules"][1]
 
+    def pop_field(self, name):
+        """Hide one top-level section while editing another, keeping its source."""
+        fields = self.members(self.skip(0))
+        if name not in fields:
+            return self, None
+        pos, start, end = fields[name]
+        raw = self.text[start:end]
+        if pos == self.skip(0) + 4 and self.text[pos - 3:pos] == "\n  ":
+            pos -= 3
+        comma = JSONC_SPACE.match(self.masked, end).end()
+        if self.masked[comma] == ",":
+            text = self.text[:pos] + self.text[end:comma] + self.text[comma + 1:]
+        else:
+            text = self.text[:pos] + self.text[end:]
+            if len(fields) > 1:
+                previous = list(fields.values())[-2][2]
+                comma = self.skip(previous)
+                text = text[:comma] + text[comma + 1:]
+        return ConfigText(text), raw
+
+    def add_field(self, name, raw):
+        if raw is None:
+            return self
+        start = self.skip(0) + 1
+        field = json.dumps(name) + ": " + raw
+        return ConfigText(self.text[:start] + "\n  " + field + ("," if self.data else "") + self.text[start:])
+
+    def complete_machine(self, defaults):
+        # Older host documents contain just the first four machine settings.
+        # A saved folder map or list is authoritative, including an empty one.
+        def fill(start, depth, template):
+            fields = self.members(start)
+            missing = {k: json.dumps(v, ensure_ascii=False, indent=2)
+                       for k, v in template.items() if k not in fields}
+            if missing:
+                edits.append(self.insert(start, depth, missing, fields))
+            if depth == 1:
+                for key in ("sync", "logs"):
+                    if key in fields:
+                        fill(fields[key][1], depth + 1, template[key])
+
+        edits = []
+        fill(self.members(self.skip(0))["machine"][1], 1, defaults)
+        result = self.text
+        for start, end, text in sorted(edits, reverse=True):
+            result = result[:start] + text + result[end:]
+        return ConfigText(result) if edits else self
+
     def module(self, path):
         _, start, end = self.members(self.modules())[path]
         return self.text[start:end].replace("\n    ", "\n")

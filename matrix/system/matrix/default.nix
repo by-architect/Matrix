@@ -658,7 +658,7 @@ let
           { action = "shells"; desc = "Same as shell. Use matrix shells list to see the sandboxes on this machine"; }
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
-          { action = "config <host> [module]"; desc = "Edit host settings or a module in Vim for the next build"; }
+          { action = "config <host> [module]"; desc = "Edit main/host Nix, main/matrix JSONC or a module in Vim for the next build"; }
           { action = "vault"; desc = "Manage Vaultwarden items, refresh keys and update the local copy"; }
           { action = "miracast"; desc = "Miracast: send this screen to a TV, receive a phone's screen here, status"; }
         ];

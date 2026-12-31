@@ -12,16 +12,16 @@
 # Made by scripts/gen-template.sh from the modules themselves — run it
 # again after changing a module, instead of editing this file by hand.
 # <from secrets> means the default is a private value from the vault, hidden here.
-{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }:
+{ config, pkgs, lib, inputs, system, pkgs-unstable, hostName, ... }@args:
 
 let
   net = (import ../../matrix/helpers/network-helper.nix { }).forHost "<name>";
   user = vault."host-<name>".user;   # the main user: the user of this machine's vault item
-  home = "/home/${user}";
+  home = args.matrixPaths.home or "/home/${user}";
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (nx-vault list)
   me = vault."host-<name>";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
   hostData = import ../../matrix/helpers/host-data.nix { };   # every machine's data, from their vault notes
-  homeOf = machine: "/home/${hostData.${machine}.user.name}";   # another machine's home, from its vault note
+  homeOf = args.matrixPaths.homeOf or (machine: "/home/${hostData.${machine}.user.name}");   # another machine's home, from its vault note
 in
 {
   imports = [
@@ -41,7 +41,7 @@ in
     # ../../matrix/system/fingerprint-sudo                # Approve sudo over SSH with a reader on another computer
     # ../../matrix/system/log-reporter                    # Sends chosen lines from this host's JSON logs to Matrix rooms
     # ../../matrix/system/matrix                          # The `matrix` command, which checks every machine at once
-    # ../../matrix/system/matrix-test                     # Build and test a checkout as root in a local NixOS VM
+    # ../../matrix/system/matrix-test                     # Build and test a checkout as root in a reserved NixOS VM
     # ../../matrix/system/openvpn                         # One OpenVPN connection at a time, from a .ovpn file (`matrix security shield vpn`)
     # ../../matrix/system/security-manager                # Watches this machine and its network, and logs events
     # ../../matrix/system/social                          # Give the reply tracker its accounts from the vault
@@ -81,7 +81,7 @@ in
     # ../../modules/system/mounts/cloud.nix               # Each cloud account, or group of accounts, as one folder under /mnt
     # ../../modules/system/services/dpi-proxy             # A local proxy that gets blocked sites past the provider's filter,
     # ../../modules/system/services/snapcast              # Sends this machine's sound to the other machines, and plays theirs (`matrix voice`)
-    # ../../modules/system/services/test-vm               # An on-demand NixOS build machine with a private local SSH socket
+    # ../../modules/system/services/test-vm               # A pool of NixOS guests reserved on request by individual shells
 
     # ── Server apps ───────────────────────────────────────────────────────
     # ../../modules/server/agent                          # The model and tools shared by the assistant room and the voice service
@@ -145,7 +145,9 @@ in
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
   # Once this host has a vault note, run matrix config <name> to edit its JSONC in Vim.
-  # To import a module, run matrix config <name> glab and set "token-vault" to "key-demo".
+  # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
+  # Run matrix config <name> main/host for a root Nix module, e.g. { services.printing.enable = true; }
+  # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
   # The next matrix build adds new options and comments out removed ones.
 
@@ -188,9 +190,11 @@ in
   # or system-helper --host PHONE adb nixup log mpd over an existing ADB connection.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.
 
-  # Import ../../matrix/system/matrix-test for a disposable local NixOS VM.
+  # Import ../../matrix/system/matrix-test for on-demand NixOS test guests.
   # services.test-vm.user = user;
-  # Run matrix-test build in a Matrix checkout, then matrix-test logs build.
+  # services.test-vm.peers.builder = { inherit (net.peers.builder) ip user sshPort; };
+  # matrix-test build uses a headless VM. Request a desktop with matrix-test start desktop.
+  # Closing this shell frees the guest and preserves its disk.
 
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
   # copies here and to available clipboards on trusted machines that allow
@@ -602,10 +606,12 @@ in
   # services.snapcast.user = …;                           # Whose sound is streamed: the machine's main user
 
   # ---- modules/system/services/test-vm ---------------------------------
-  # services.test-vm.cores = 2;                           # Virtual CPU cores
-  # services.test-vm.diskSize = 65536;                    # Maximum size of the disposable guest disk in MiB
+  # services.test-vm.cores = 2;                           # Virtual CPU cores per guest
+  # services.test-vm.diskSize = 65536;                    # Maximum size of each sparse guest disk in MiB
+  # services.test-vm.maxGuests = 4;                       # Maximum running VMs on this host, including both network nodes
   # services.test-vm.memorySize = 4096;                   # Guest memory in MiB
-  # services.test-vm.user = …;                            # Local user with root access to the test guest
+  # services.test-vm.peers = { };                         # Other hosts that accept test reservations over SSH
+  # services.test-vm.user = …;                            # Local user with root access to the test guests
 
   # ---- modules/server/agent --------------------------------------------
   # services.agent.apiKey = config.services.cliproxyapi.apiKey;  # Bearer key for endpoint: the key CLIProxyAPI's clients send

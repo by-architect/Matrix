@@ -26,7 +26,7 @@
 #   3. System settings
 #   4. Backups
 #   5. Scripts and services
-{ config, lib, pkgs, inputs, hostName, ... }:
+{ config, lib, pkgs, inputs, hostName, ... }@args:
 let
   # The phone’s vault note holds its machine settings.
   me = vault."host-logos";   # this machine's data: its vault note (setup-vault-hosts.sh makes it)
@@ -39,6 +39,7 @@ let
   fromRepositories = lib.concatMap (map appId) (lib.attrValues config.android.packages);
   vault = import ../../matrix/helpers/vault.nix { };   # the vault: vault.<item>.<field> (matrix vault list)
   private = import ../../matrix/helpers/private-settings.nix { inherit vault; };
+  cardRoot = args.matrixPaths.cardRoot or private.cardRoot;
 in
 {
   # ==== 1. Apps, packages and repositories =====================================================
@@ -273,10 +274,10 @@ in
   matrix.machine.syncthing = {
     # The Obsidian vault, as on the PCs. Each device keeps its own open notes and pane layout (workspace files),
     # so they never make conflict copies.
-    obsidian = { path = "${private.cardRoot}/Documents/Obsidian"; ignore = [ "/.obsidian/workspace*.json" ]; };
+    obsidian = { path = "${cardRoot}/Documents/Obsidian"; ignore = [ "/.obsidian/workspace*.json" ]; };
     # The music library MPD plays, the same as mjolnir's (on its local-storage drive), both ways. .sm-incoming:
     # unfinished copies of the old music mirror.
-    music = { path = "${private.cardRoot}/Music"; ignore = [ "/Artists/.sm-incoming" ]; };
+    music = { path = "${cardRoot}/Music"; ignore = [ "/Artists/.sm-incoming" ]; };
   };
   time.timeZone = null;                           # like "Europe/Istanbul"; null: from the network
   i18n.defaultLocale = "en_US.UTF-8";             # language ("en-US")
