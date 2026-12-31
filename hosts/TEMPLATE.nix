@@ -1381,6 +1381,7 @@ in
       # ../../modules/home-manager/apps/tmux              # The terminal multiplexer, with this repo's keys, colors and plugins
       # ../../modules/home-manager/apps/todoman           # The `todo` task list in the terminal
       # ../../modules/home-manager/apps/vdirsyncer        # Keeps a local copy of the Nextcloud calendars and tasks
+      # ../../modules/home-manager/apps/vim               # Vim with clipboard shortcuts for selections and lines
       # ../../modules/home-manager/apps/wezterm           # The WezTerm terminal
       # ../../modules/home-manager/apps/zen               # The Zen web browser, the default for web pages and links when no
 

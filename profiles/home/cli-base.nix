@@ -3,9 +3,10 @@
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ ../../profiles/home/cli-base.nix ];
 { config, pkgs, pkgs-unstable, lib, ... }:
 {
+  imports = [ ../../modules/home-manager/apps/vim ];
+
   config = {
     home.packages = with pkgs; [
-      vim
       rar
       appimage-run
       usbutils
