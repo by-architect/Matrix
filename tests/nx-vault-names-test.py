@@ -23,11 +23,12 @@ TOOL = "./matrix/system/nx-vault/vault-script.nix"
 def evaluate(expr, cache=None):
     return subprocess.check_output(
         ["nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--raw", "-E", expr],
-        cwd=ROOT, env={**os.environ, "MATRIX_VAULT_FILE": str(cache or "/nonexistent")}, text=True)
+        cwd=ROOT, env={**os.environ, "MATRIX_VAULT_FILE": str(cache or "/nonexistent"),
+                       "MATRIX_VAULT_ACCESS": "/nonexistent"}, text=True)
 
 
 v = types.ModuleType("vault")
-exec(compile(evaluate(f"import {TOOL} {{ }}"), TOOL, "exec"), v.__dict__)
+exec(compile(evaluate(f"import {TOOL} {{ hostConfig = true; }}"), TOOL, "exec"), v.__dict__)
 
 
 DESKTOP = ROOT / "modules/home-manager/desktop/dank-material-shell"
@@ -583,92 +584,357 @@ class VaultNames(unittest.TestCase):
     def saved(self, name):
         return json.loads(self.cache.read_text())["items"][name]
 
-    def test_config_lifecycle_and_long_single_property(self):
-        self.cli("config", "add", "sample", stdin='{"other":true}')
-        self.cli("config", "add", "config-sample", "nested", stdin='["one"]')
-        payload = ["sensitive" * 1400]
-        self.cli("config", "edit", "sample", "nested", stdin=json.dumps(payload))
-        result = self.saved("config-sample")
-        self.assertEqual(json.loads(result["settings"]), {"other": True, "nested": payload})
-        self.assertEqual(result["folder"], "Matrix")
-        listed = self.cli("config", "list", "sample")
-        self.assertIn("nested", listed)
-        self.assertNotIn("sensitive", listed)
-        self.cli("config", "remove", "sample", "nested", "--yes")
-        self.assertEqual(json.loads(self.saved("config-sample")["settings"]), {"other": True})
-        with patch.object(v, "ask", return_value="n"):
-            self.cli("config", "remove", "sample", fail=True)
-        self.assertNotIn("deletedDate", self.ciphers[result["_id"]])
-        self.cli("config", "remove", "sample", "--yes")
-        self.assertIn("deletedDate", self.ciphers[result["_id"]])
-        self.assertNotIn("config-sample", json.loads(self.cache.read_text())["items"])
+    def config(self, *args, stdin="", fail=False):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, MATRIX_CONFIG_REPO=str(ROOT), XDG_RUNTIME_DIR=str(self.cache.parent),
+                        MATRIX_VAULT_ACCESS=v.ACCESS_FILE, MATRIX_VAULT_FILE=v.COPY_FILE), \
+                patch.object(sys, "argv", ["matrix config", *args]), patch.object(sys, "stdin", io.StringIO(stdin)), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = v.config_main()
+        self.message = out.getvalue() + err.getvalue()
+        self.assertEqual(code, int(fail), self.message)
+        self.assertNotIn("hidden sample", self.message)
 
-    def test_existing_services_and_wifi_notes_keep_their_names_and_fields(self):
-        old = self.add("matrix-system-services", fields=self.fields(
-            settings='{"roomIds":["!sample"],"calendar":"private"}', notesField="preserved"))
-        wifi = self.add("wifi", fields=self.fields(networks='{"a":{}}'))
-        self.cli("config", "edit", "services", "roomIds", stdin='["!sample","!other"]')
-        self.cli("config", "edit", "config-wifi", "--field", "networks", stdin='{"a":{},"b":{}}')
-        self.assertEqual(self.writes, [old, wifi])
-        self.assertIn("stored as matrix-system-services", self.cli("config", "list"))
-        self.assertEqual(self.saved("matrix-system-services")["notesField"], "preserved")
-        shared = evaluate('builtins.toJSON (import ./matrix/helpers/private-settings.nix {}).services', self.cache)
-        self.assertEqual(json.loads(shared), {"roomIds": ["!sample", "!other"], "calendar": "private"})
-        self.assertIn("b", json.loads(self.saved("wifi")["networks"]))
-        for invalid in ('{}', '["!sample:example.invalid"]', '["Photos"]'):
-            self.cli("config", "edit", "services", "roomIds", stdin=invalid, fail=True)
-        self.cli("config", "edit", "services", "roomIds", stdin='["!sample", "!other"]')
-        self.cli("config", "remove", "wifi", "--field", "networks", "--yes", fail=True)
-        self.assertEqual(self.writes, [old, wifi])
+    def test_config_vim_only_opens_selected_json_and_keeps_the_other_settings(self):
+        host = self.add("matrix-host-samsung", fields=self.fields(
+            user="old", fullName="Example", ip="192.0.2.1", password="hidden sample", other="unchanged"))
+        self.add("key-demo", fields=self.fields(key="hidden sample"))
+        self.add("config-services", fields=self.fields(settings='{"roomIds":["!sample"]}'))
+        editor = []
+        run = subprocess.run
 
-    def test_invalid_settings_conflicts_and_stale_edits_stop(self):
-        item = self.add("config-sample", fields=self.fields(settings='{"enabled":true}'))
-        for invalid in ["{secret", "null", '{"enabled":1,"enabled":2}', '{"bad": NaN}']:
-            self.cli("config", "edit", "sample", stdin=invalid, fail=True)
-            self.assertNotIn("secret", self.message)
-        self.cli("config", "add", "sample", stdin="{}", fail=True)
-        self.cli("config", "edit", "missing", stdin="{}", fail=True)
-        self.cli("config", "remove", "sample", "missing", "--yes", fail=True)
-        self.stale = item
-        self.cli("config", "edit", "sample", stdin="{}", fail=True)
-        self.ciphers[item]["revisionDate"] = "another revision"
-        self.cli("config", "remove", "sample", "--yes", fail=True)
-        self.assertFalse(self.writes)
-
-    def test_config_opens_only_the_selected_json_in_vim_and_cleans_up(self):
-        self.add("config-services", fields=self.fields(settings='{"feedGroups":{},"token":"hidden sample"}'))
-        self.add("config-wifi", fields=self.fields(networks='{"one":{}}'))
-        feeds = {"news": {"sample": "https://example.invalid/feed"}}
-
-        def vim(argv, check):
-            self.assertTrue(check)
-            self.assertEqual(argv[:-1], ["vim", "-n", "-i", "NONE", "-c", "set nobackup nowritebackup noundofile"])
-            self.edited = Path(argv[-1])
-            self.assertEqual(self.edited.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(self.edited.read_text(), json.dumps(before, indent=2) + "\n")
-            self.edited.write_text(json.dumps(after))
+        def vim(argv, **kwargs):
+            if argv[0] != "vim":
+                return run(argv, **kwargs)
+            self.assertTrue(kwargs["check"])
+            self.assertIn("-n", argv)
+            self.assertIn("set nomodeline nobackup nowritebackup noundofile", argv)
+            path = Path(argv[-1])
+            editor.append(path)
+            self.assertEqual(path.suffix, ".jsonc")
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+            self.assertNotIn("hidden sample", path.read_text())
+            doc = json.loads(path.read_text())
+            if len(editor) == 1:
+                self.assertEqual(doc["user"]["name"], "old")
+                self.assertEqual(doc["host"], {"ip": "192.0.2.1"})
+                self.assertEqual(doc["machine"]["access"], "none")
+                doc["user"].update(name="riley", **{"password-vault": "key-demo"})
+                doc["machine"]["consumableNetwork"] = True
+                doc["host"]["sshPort"] = 2222
+            else:
+                self.assertEqual(list(doc), ["enabled", "options"])
+                if len(editor) in (2, 3):
+                    self.assertTrue(doc["enabled"])
+                    self.assertEqual(doc["options"]["services"]["daily-reboot"]["time"], "03:00")
+                    if len(editor) == 2:
+                        return  # quit without writing a new module
+                    doc["options"]["services"]["daily-reboot"]["time"] = "04:15"
+                else:
+                    self.assertEqual(doc["options"]["services"]["daily-reboot"]["time"], "04:15")
+                    doc["enabled"] = False
+            path.write_text(json.dumps(doc))
 
         class Terminal(io.StringIO):
             def isatty(self):
                 return True
 
-        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache.parent), VISUAL="nvim", EDITOR="nano"), \
-                patch("subprocess.run", side_effect=vim), patch.object(io, "StringIO", Terminal):
-            for args, before, after in [
-                (("add", "sample"), {}, {"flag": False}),
-                (("edit", "sample", "flag"), False, True),
-                (("add", "sample", "count"), None, 1),
-                (("edit", "sample"), {"flag": True, "count": 1}, {"flag": True}),
-                (("edit", "services", "feedGroups"), {}, feeds),
-                (("edit", "wifi", "--field", "networks"), {"one": {}}, {"two": {}}),
-            ]:
-                with self.subTest(args=args):
-                    self.cli("config", *args)
-                    self.assertFalse(self.edited.exists())
-        self.assertEqual(json.loads(self.saved("config-sample")["settings"]), {"flag": True})
-        self.assertEqual(json.loads(self.saved("config-services")["settings"]),
-                         {"feedGroups": feeds, "token": "hidden sample"})
-        self.assertEqual(json.loads(self.saved("config-wifi")["networks"]), {"two": {}})
+        with patch.dict(os.environ, VISUAL="nano", EDITOR="nano"), patch.object(io, "StringIO", Terminal), \
+                patch("subprocess.run", side_effect=vim):
+            self.config("samsung")
+            self.config("samsung", "daily-reboot")
+            self.assertEqual(self.writes, [host])
+            self.config("samsung", "daily-reboot")
+            self.config("samsung", "modules/android/services/daily-reboot")
+
+        self.assertEqual(self.writes, [host] * 3)
+        self.assertTrue(all(not p.parent.exists() for p in editor))
+        saved = self.saved("matrix-host-samsung")
+        self.assertEqual(saved["other"], "unchanged")
+        self.assertEqual(saved["user"], "riley")
+        self.assertEqual(saved["sshPort"], 2222)
+        self.assertEqual(saved["password"], "hidden sample")
+        self.assertEqual(json.loads(self.saved("config-services")["settings"]), {"roomIds": ["!sample"]})
+        self.assertNotIn("hidden sample", saved["settings"])
+        settings = json.loads(saved["settings"])
+        self.assertEqual(settings["user"]["name"], "riley")
+        self.assertFalse(settings["modules"]["modules/android/services/daily-reboot"]["enabled"])
+        result = evaluate("""let
+          v = import ./matrix/helpers/vault.nix {};
+          data = (import ./matrix/helpers/host-data.nix {}).samsung;
+          machine = (import ./matrix/helpers/machines.nix {}).samsung;
+        in builtins.toJSON [data.user.name data.ssh.port machine.consumableNetwork
+          (v.host-samsung.password == v.key-demo.key) (v.matrix-host-samsung.user == "riley")]""", self.cache)
+        self.assertEqual(json.loads(result), ["riley", 2222, True, True, True])
+
+    def test_config_applies_system_home_and_nested_keys_at_the_host_boundary(self):
+        host = self.add("host-nebuchadnezzar", fields=self.fields(user="riley", ip="192.0.2.2"))
+        key_id = self.add("key-example", fields=self.fields(key="hidden sample"))
+        self.config("nebuchadnezzar", "ntfy", stdin=json.dumps({
+            "enabled": True, "options": {"services": {"ntfy": {"port": 8099}}}}))
+        self.config("nebuchadnezzar", "glab", stdin=json.dumps({
+            "enabled": True, "options": {"programs": {"glab": {"token-vault": key_id}}}}))
+        sections = [{"title": "example", "settings": {"type": "sftp", "pass-vault": "key-example"}}]
+        self.config("nebuchadnezzar", "rclone", stdin=json.dumps({
+            "enabled": True, "options": {"programs": {"rclone": {"sections": sections}}}}))
+        self.config("nebuchadnezzar", "virt-manager", stdin='{"enabled":false,"options":{}}')
+        settings = self.saved("host-nebuchadnezzar")["settings"]
+        self.assertNotIn("hidden sample", settings)
+        self.assertEqual(self.writes, [host] * 4)
+        result = evaluate("""let
+          lib = import <nixpkgs/lib>;
+          module = import ./matrix/helpers/configured-host.nix {
+            inherit lib; hostName = "nebuchadnezzar"; system = "nixos";
+          };
+          body = module (builtins.mapAttrs (_: _: null) (lib.functionArgs module));
+          home = body.home-manager.users.riley;
+          key = (import ./matrix/helpers/vault.nix {}).key-example.key;
+        in builtins.toJSON [
+          (builtins.elem ./modules/server/ntfy body.imports) body.services.ntfy.port
+          (builtins.elem ./modules/system/apps/virt-manager body.imports) (body.programs ? virt-manager)
+          (builtins.length (builtins.filter (i: i == ./modules/home-manager/apps/glab) home.imports))
+          (home.programs.glab.token == key) ((builtins.head home.programs.rclone.sections).settings.pass == key)
+          body.programs.miracast.user
+        ]""", self.cache)
+        self.assertEqual(json.loads(result), [True, 8099, False, False, 1, True, True, "riley"])
+
+    def test_config_public_keys_never_receive_a_private_key(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="riley"))
+        self.add("key-only", fields=self.fields(key="hidden sample"))
+        key_id = self.add("key-pair", fields=self.fields(key="hidden sample", pub="sample public key"))
+        settings = {"privateKey-vault": "key-pair", "publicKey-vault": "key-only"}
+        spec = {"enabled": True, "options": {"services": {"ssh": settings}}}
+        self.config("nebuchadnezzar", "matrix/system/ssh.nix", stdin=json.dumps(spec), fail=True)
+        self.assertIn("public key", self.message)
+        self.assertFalse(self.writes)
+        settings["publicKey-vault"] = key_id
+        self.config("nebuchadnezzar", "matrix/system/ssh.nix", stdin=json.dumps(spec))
+        result = evaluate("""let
+          lib = import <nixpkgs/lib>;
+          module = import ./matrix/helpers/configured-host.nix {
+            inherit lib; hostName = "nebuchadnezzar"; system = "nixos";
+          };
+          ssh = (module (builtins.mapAttrs (_: _: null) (lib.functionArgs module))).services.ssh;
+        in builtins.toJSON [ (ssh.privateKey == "hidden sample") (ssh.publicKey == "sample public key") ]
+        """, self.cache)
+        self.assertEqual(json.loads(result), [True, True])
+
+    def test_config_all_importable_modules_and_defaults_round_trip(self):
+        result = evaluate("""let
+          lib = import <nixpkgs/lib>;
+          c = import ./matrix/helpers/config-modules.nix { inherit lib; hostName = "samsung"; };
+          check = path: _: c.configure (_: ref: ref) path { enabled = true; options = c.defaults path; } {};
+        in builtins.deepSeq (lib.mapAttrs check c.catalog) (builtins.toJSON {
+          inherit (c) catalog;
+          glab = c.defaults "modules/home-manager/apps/glab";
+          ntfy = c.defaults "modules/server/ntfy";
+          openshell = c.defaults "modules/server/openshell";
+          ntfyOff = c.configure (_: ref: ref) "modules/server/ntfy" { enabled=false; options={}; }
+            { services = { ntfy.port = 7777; other.port = 80; }; };
+        })""")
+        data = json.loads(result)
+        self.assertGreater(len(data["catalog"]), 200)
+        self.assertEqual(data["catalog"]["modules/home-manager/firewall.nix"], "home")
+        self.assertEqual(data["catalog"]["modules/android/repos/izzyondroid.nix"], "android")
+        self.assertNotIn("modules/server/docker-network-pre-start.nix", data["catalog"])
+        self.assertEqual(data["glab"]["programs"]["glab"], {"host": "gitlab.com", "package": None, "token-vault": None})
+        self.assertEqual(data["ntfy"]["services"]["ntfy"]["port"], 8018)
+        self.assertTrue(data["ntfy"]["services"]["ntfy"]["openFirewall"])
+        self.assertIn("shells", data["openshell"]["services"]["openshell"])
+        self.assertEqual(data["ntfyOff"], {"services": {"other": {"port": 80}}})
+        with self.assertRaisesRegex(v.Failure, "Several modules match"):
+            v.module_path("openshell", data["catalog"])
+        self.assertEqual(v.module_path("server/openshell", data["catalog"]), "modules/server/openshell")
+
+    def test_config_new_declaration_reaches_nix_module_evaluation(self):
+        # A host created outside the command, and a separate portable module.
+        root = self.cache.parent
+        for folder in ("hosts/test", "modules/server/example", "modules/home-manager", "modules/system",
+                       "modules/android", "profiles/home", "matrix/system", "matrix/home"):
+            (root / folder).mkdir(parents=True)
+        (root / "hosts/test/default.nix").write_text("{ hostName, ... }: { imports = []; }")
+        (root / "modules/server/example/default.nix").write_text("""
+          { config, lib, ... }: {
+            options.example = {
+              count = lib.mkOption { type = lib.types.int; default = 4; };
+              apiToken = lib.mkOption { type = lib.types.str; };
+              result = lib.mkOption { type = lib.types.bool; readOnly = true; };
+            };
+            config.example.result = config.example.count == 7 && config.example.apiToken == "sample";
+          }
+        """)
+        self.cache.write_text(json.dumps({"version": 3, "items": {
+            "key-test": {"key": "sample"},
+            "host-test": {"settings": json.dumps({"modules": {"modules/server/example": {
+                "enabled": True, "options": {"example": {"count": 7, "apiToken-vault": "key-test"}}
+            }}})}
+        }}))
+        value = evaluate("""let
+          lib = import <nixpkgs/lib>;
+          root = /. + builtins.dirOf (builtins.getEnv "MATRIX_VAULT_FILE");
+          hostName = "test";
+          module = import ./matrix/helpers/configured-host.nix {
+            inherit lib root hostName; system = "nixos";
+          };
+          evaluated = lib.evalModules { modules = [module]; specialArgs = { inherit hostName; }; };
+        in builtins.toJSON evaluated.config.example.result""", self.cache)
+        self.assertTrue(json.loads(value))
+
+    def test_config_rejects_unsafe_edits_missing_hosts_and_stale_revisions(self):
+        self.config("add", "samsung", fail=True)
+        self.config("samsung", "../ntfy", fail=True)
+        self.config("samsung", "unknown", fail=True)
+        self.config("samsung", fail=True)
+        host = self.add("host-samsung", fields=self.fields(user="riley"))
+        for invalid in ['{secret', 'null', '{"enabled":true,"enabled":false}', '{"bad":NaN}',
+                        '{"enabled":"true","options":{}}', '{"enabled":true,"options":{"imports":["./test"]}}',
+                        '{"enabled":true,"options":{"services":{"daily-reboot":{"time":42}}}}']:
+            with self.subTest(invalid=invalid):
+                self.config("samsung", "daily-reboot", stdin=invalid, fail=True)
+                self.assertNotIn("secret", self.message)
+        for option in ({"appserviceToken": "hidden sample"}, {"appserviceToken-vault": "hidden sample"},
+                       {"appserviceToken-vault": "key-absent"}):
+            self.config("samsung", "sms-bridge", stdin=json.dumps({
+                "enabled": True, "options": {"services": {"sms-bridge": option}}}), fail=True)
+        self.stale = host
+        self.config("samsung", "daily-reboot", stdin='{"enabled":true,"options":{}}', fail=True)
+        self.assertIn("changed since", self.message)
+        self.assertFalse(self.writes)
+        self.add("matrix-host-samsung")
+        self.config("samsung", fail=True)
+        self.assertIn("Multiple", self.message)
+
+    def test_jsonc_build_updates_only_changed_options_once_and_preserves_comments(self):
+        source = r'''{
+          // Each host stays independent
+          "host": {"description": "https://example.invalid/a/*b*/?q=\"//\",}",},
+          "user": {"name": "riley"},
+          "machine": {},
+          "modules": {
+            "modules/android/services/daily-reboot": {
+              "enabled": false,
+              "options": {"services": {"daily-reboot": {
+                // Local choice
+                "time": "05:47", /* keep this */
+                "obsolete": {"before": ["a", "b"]},
+              }}}
+            },
+            "modules/android/apps/amaze": {"enabled": true, "options": {}}
+          }
+        }'''
+        host = self.add("host-samsung", fields=self.fields(settings=source, other="unchanged"))
+        other = self.add("host-logos", fields=self.fields(settings=source))
+
+        def stored(item_id):
+            return v.open_item(self.ciphers[item_id], self.key, {})["settings"]
+
+        self.cli("pull")
+        self.assertEqual(stored(host), source)
+        self.assertFalse(self.writes)
+        with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="samsung", MATRIX_CONFIG_REPO=str(ROOT),
+                        XDG_RUNTIME_DIR=str(self.cache.parent)):
+            self.cli("pull")
+            self.assertIn("Updating changed module options", self.message)
+            self.cli("pull")
+            self.assertNotIn("Updating changed module options", self.message)
+        self.assertEqual(self.writes, [host])
+        self.assertEqual(stored(other), source)
+        text = stored(host)
+        self.assertIn('// "obsolete": {"before": ["a", "b"]}', text)
+        self.assertIn('// Local choice', text)
+        self.assertIn('/* keep this */', text)
+        self.assertIn('"modules/android/apps/amaze": {"enabled": true, "options": {}}', text)
+        cached = self.saved("host-samsung")
+        self.assertEqual(cached["other"], "unchanged")
+        doc = json.loads(cached["settings"])
+        self.assertEqual(doc["host"], v.ConfigText(source).data["host"])
+        spec = doc["modules"]["modules/android/services/daily-reboot"]
+        self.assertFalse(spec["enabled"])
+        self.assertEqual(spec["options"]["services"]["daily-reboot"], {"enable": False, "time": "05:47"})
+
+        # Comment-only edits survive the next module edit and a fresh pull.
+        self.config("samsung", "amaze", stdin='// New comment\n{"enabled": true, "options": {}}')
+        edited = stored(host)
+        self.assertIn("// Each host stays independent", edited)
+        self.assertIn("/* keep this */", edited)
+        self.assertIn("// New comment", v.ConfigText(edited).module("modules/android/apps/amaze"))
+        self.cli("pull")
+        self.assertEqual(json.loads(self.saved("host-samsung")["settings"]), doc)
+
+    def test_config_reconciliation_keeps_user_entries_and_handles_all_removed_options(self):
+        doc = v.ConfigText('''{"modules":{"demo":{"enabled":true,"options":{
+          "old":1, "next":2,
+          "table":{"custom":"settings"},
+          "empty":{"one":1, "two":2},
+          "items":[{"a":3,"b":4}],
+          "last":true
+        }}}}''')
+        schema = {"demo": {"table": [{}], "items": [[]], "new": {"credential-vault": [None]}, "empty": {}}}
+        updated = doc.reconcile(schema)
+        self.assertEqual(updated.data["modules"]["demo"]["options"], {
+            "table": {"custom": "settings"}, "items": [{"a": 3, "b": 4}],
+            "new": {"credential-vault": None}, "empty": {}})
+        self.assertIs(updated.reconcile(schema), updated)
+        self.assertEqual(updated.reconcile({"demo": {}}).data["modules"]["demo"]["options"], {})
+        for bad in ('{"a": 1, /* unfinished}', '{"x":false,// duplicate\n"x":true}', '{"x":NaN}',
+                    '{,}', '{"x":[ /* missing */ ,]}'):
+            with self.assertRaises(v.Failure):
+                v.ConfigText(bad)
+
+    def test_build_checks_revision_and_never_writes_a_backup(self):
+        path = "modules/android/services/daily-reboot"
+        source = json.dumps({"host": {}, "user": {"name": "riley"}, "machine": {},
+                             "modules": {path: {"enabled": True, "options": {}}}})
+        item = self.add("host-samsung", fields=self.fields(settings=source))
+        with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="samsung", MATRIX_CONFIG_REPO=str(ROOT),
+                        XDG_RUNTIME_DIR=str(self.cache.parent)):
+            self.stale = item
+            self.cli("pull", fail=True)
+            self.assertIn("changed since", self.message)
+            self.assertFalse(self.cache.exists())
+            self.stale = None
+            v.write_private(v.SERVERS_FILE, ["https://primary.example.invalid", SERVER])
+            self.cli("pull")
+            self.assertIn("deferred", self.message)
+            self.assertIn("services", json.loads(self.saved("host-samsung")["settings"])["modules"][path]["options"])
+            self.assertEqual(v.open_item(self.ciphers[item], self.key, {})["settings"], source)
+            self.assertFalse(self.writes)
+
+    def test_offline_build_reconciles_the_cache_then_syncs_original_jsonc_when_online(self):
+        path = "modules/android/services/daily-reboot"
+        source = "// stored only on primary\n" + json.dumps({
+            "host": {"ip": "192.0.2.8"}, "user": {"name": "riley"}, "machine": {},
+            "modules": {path: {"enabled": True, "options": {"old": 5}}}})
+        host = self.add("matrix-host-samsung", fields=self.fields(settings=source, ip="192.0.2.7"))
+        self.cli("pull")
+        fetched = json.loads(self.cache.read_text())["fetched"]
+        self.assertEqual(self.saved("matrix-host-samsung")["ip"], "192.0.2.8")
+        with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="samsung", MATRIX_CONFIG_REPO=str(ROOT),
+                        XDG_RUNTIME_DIR=str(self.cache.parent)):
+            with patch.object(v, "fetch", side_effect=v.Unreachable("offline")):
+                self.cli("pull")
+                self.assertIn("locally", self.message)
+                self.assertEqual(json.loads(self.cache.read_text())["fetched"], fetched)
+                cached = json.loads(self.saved("matrix-host-samsung")["settings"])
+                options = cached["modules"][path]["options"]
+                self.assertNotIn("old", options)
+                self.assertEqual(options["services"]["daily-reboot"]["time"], "03:00")
+                self.cli("pull")
+                self.assertNotIn("locally", self.message)
+                self.assertFalse(self.writes)
+            self.cli("pull")
+        self.assertEqual(self.writes, [host])
+        stored = v.open_item(self.ciphers[host], self.key, {})
+        self.assertIn("// stored only on primary", stored["settings"])
+        self.assertEqual(v.ConfigText(stored["settings"]).data, cached)
+        self.assertEqual(stored["ip"], "192.0.2.7")
+
+    def test_old_vault_config_commands_are_gone(self):
+        with contextlib.redirect_stderr(io.StringIO()), patch.object(sys, "argv", ["nx-vault", "config", "list"]):
+            with self.assertRaises(SystemExit) as failure:
+                v.main()
+        self.assertEqual(failure.exception.code, 2)
 
     def test_dynamic_keys_without_expiry_and_with_legacy_names(self):
         self.add("matrix-key-tailscale", fields=self.fields(key="secret", generate="https://example.invalid/token"))

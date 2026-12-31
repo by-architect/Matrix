@@ -311,7 +311,11 @@ case "$tool" in
       exit "${PHONE_RC:-0}"
     fi
     ;;
-  nx-vault) [[ $(cat "$NX_VAULT_TOOL") == fixture ]] ;;
+  nx-vault)
+    [[ $(cat "$NX_VAULT_TOOL") == fixture && $MATRIX_CONFIG_REPO == "$HOME/Matrix" ]]
+    echo "sync-config $MATRIX_CONFIG_BUILD_HOST" >> "$HOME/calls"
+    exit "${CONFIG_RC:-0}"
+    ;;
   nixos-rebuild)
     if [[ $1 == build ]]; then
       [[ $* == "build --flake $HOME/Matrix#$CURRENT_HOST --impure" && $PWD == "$HOME/run" ]]
@@ -446,6 +450,19 @@ class MatrixBuild(unittest.TestCase):
                         stdout=sp.PIPE, stderr=sp.STDOUT, text=True, timeout=6)
         self.assertEqual(result.returncode, code, result.stdout)
         return result.stdout
+
+    def test_config_dispatch_help_and_failed_refresh_stop_before_build(self):
+        launcher = self.root / "bin/config-launcher"
+        launcher.write_text('#!/usr/bin/env bash\nprintf "%s\\n" "$@"\n')
+        launcher.chmod(0o700)
+        for args, expected in [(["config", "phone"], ["phone"]),
+                               (["config", "mjolnir", "ntfy"], ["mjolnir", "ntfy"]),
+                               (["help", "config"], ["--help"])]:
+            self.assertEqual(self.call(*args, CONFIG_CLI=str(launcher)).splitlines(), expected)
+        self.call("build", CONFIG_RC="17", code=17)
+        calls = (self.local / "calls").read_text()
+        self.assertIn("sync-config nebuchadnezzar", calls)
+        self.assertNotIn("nixos-rebuild", calls)
 
     def test_mjolnir_shell_commands_use_the_local_launcher(self):
         launcher = self.root / "bin/shell-launcher"
@@ -1020,7 +1037,7 @@ class MatrixBuild(unittest.TestCase):
     def test_update_only_pushes_lock_then_switches_on_target(self):
         self.call("update", "mjolnir")
         calls = (self.remote / "calls").read_text()
-        steps = ["merge --ff-only", "nix flake update", "git commit --only", "git push", "nx-vault pull",
+        steps = ["merge --ff-only", "nix flake update", "git commit --only", "git push", "nx-vault pull", "sync-config mjolnir",
                  f"nixos-rebuild build --flake {self.remote}/Matrix#mjolnir --impure", "nixos-rebuild switch"]
         positions = [calls.index(step) for step in steps]
         self.assertEqual(positions, sorted(positions))
@@ -1611,6 +1628,8 @@ esac
         self.assertIn("--target-host adb:192.0.2.2:5555", calls)
         self.assertIn("--target-host adb:example-usb\n", calls)
         self.assertIn("--target-host adb:chosen\n", calls)
+        self.assertEqual(calls.count("sync-config phone\n"), 2)
+        self.assertEqual(calls.count("sync-config mobile\n"), 1)
         self.assertEqual(calls.count("adb -d get-serialno"), 1)
         self.assertNotIn("nixos-rebuild", calls)
         self.assertNotIn("sudo ", calls)

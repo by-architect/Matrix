@@ -79,7 +79,11 @@ let
             in
             assert file != "system-helper-hosts.json" || (
               data.name == name && data.reachable == (if withModel then {
-                logos = { ip = "192.0.2.1"; sshPort = 2222; user = "phone"; system = "android"; };
+                logos = {
+                  ip = "192.0.2.1"; sshPort = 2222; user = "phone"; system = "android";
+                  adbPort = 5557;
+                  adbSerialHash = builtins.hashString "sha256" "example-usb";
+                };
                 mjolnir = { ip = "192.0.2.3"; sshPort = 2222; user = "server"; system = "nixos"; };
               } else { })
             );
@@ -166,6 +170,8 @@ let
     assert socket.Accept && socket.SocketMode == "0600" && socket.SocketUser == "owner";
     assert service.User == "owner" && service.NoNewPrivileges && service.ProtectSystem == "strict";
     assert service.ProtectHome == "read-only" && service.IPAddressDeny == "any";
+    assert lib.elem "127.0.0.1/32" service.IPAddressAllow == withModel;
+    assert service.PrivateDevices && !(lib.elem "android-tools" (map lib.getName shell.packages));
     assert service.CapabilityBoundingSet == "" && service.SupplementaryGroups == [ "systemd-journal" group ];
     assert lib.elem "-/run/docker.sock" service.InaccessiblePaths;
     assert lib.elem "-/nix/var/nix/daemon-socket" service.InaccessiblePaths;

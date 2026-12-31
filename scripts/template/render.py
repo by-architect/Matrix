@@ -202,7 +202,14 @@ for name in ("config-accounts", "config-services", "config-desktop",
 # and address.
 for item_name, item in vault_items.items():
     if item_name.startswith(("host-", "matrix-host-")) and isinstance(item, dict):
-        hosts[item_name.removeprefix("matrix-").removeprefix("host-")] = {"user": {"name": item.get("user")}, "ssh": {"ip": item.get("ip")}}
+        # The build copy has already stripped JSONC comments. Use the same
+        # effective name and address as vault.nix when redacting defaults.
+        settings = json.loads(item.get("settings", "{}"))
+        collect(settings, secrets)
+        hosts[item_name.removeprefix("matrix-").removeprefix("host-")] = {
+            "user": {"name": settings.get("user", {}).get("name", item.get("user"))},
+            "ssh": {"ip": settings.get("host", {}).get("ip", item.get("ip"))},
+        }
 
 # A blank or tiny value (an empty key, a port number) would match everything.
 secrets = {s for s in secrets if len(s) >= 4}
@@ -412,8 +419,10 @@ EVERY_MACHINE_SETTINGS = r'''
 
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
-  # For a settings note, run matrix vault config add demo and read vault.json "config-demo" "settings".
-  # Run matrix vault config edit demo to open the settings in Vim, or append a setting name to edit just that value.
+  # Once this host has a vault note, run matrix config <name> to edit its JSONC in Vim.
+  # To import a module, run matrix config <name> glab and set "token-vault" to "key-demo".
+  # Set "enabled" to false to keep its settings without the import. Save with :wq.
+  # The next matrix build adds new options and comments out removed ones.
 
   # What kind of machine this is (matrix/system/machine.nix), in plain values: the flake and the
   # other machines read it straight from this file. system: "nixos", "android" (a phone) or "nix";
@@ -450,6 +459,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # matrix shell config --path Matrix/branches/main to edit that branch.
   # The host's ~/Matrix stays read-only at /sandbox/Matrix for comparison.
   # Inside, use system-helper hosts and system-helper journalctl -b -p err.
+  # For an allowed phone, use system-helper --host PHONE sm list-volumes all
+  # or system-helper --host PHONE adb nixup log mpd over an existing ADB connection.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.
 
   # Import ../../matrix/system/matrix-test for on-demand NixOS test guests.

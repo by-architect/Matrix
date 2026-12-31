@@ -23,6 +23,16 @@ If a verified fix or a user correction reveals a gap in this skill, improve the 
 - For server containers, pin the image version, use the `matrix-server-<app>` name and keep persistent data under a configurable path. Use `lib.mkMerge` when combining overlapping service settings.
 - Store private data in Vaultwarden. Resolve it at the host boundary with `matrix/helpers/vault.nix` and the existing `nx-vault` workflow. Prefer a runtime secret file when available. Keep private values out of Git, the Nix store, logs, examples, tests and commit drafts. Use fictional values such as `example.invalid` in examples.
 
+## Diagnose Android with the system-helper skill
+
+Read `/sandbox/skills/system-helper/SKILL.md` for phone checks. In the config shell use `system-helper hosts` and `system-helper --help` to check availability. For an allowed phone such as Logos, compare `matrix build logos --log` on the builder with `system-helper --host logos nixup generation` and `system-helper --host logos nixup apply`. A dropped SSH session can leave a completed generation.
+
+- Check `system-helper --host logos nixup log tailnet-routes` for the first error before a restart loop. Use `ip link show tailnet0` and `ip -4 route show table 5255` with the same helper prefix. Inbound SSH can work while outbound app routing fails.
+- For MPD or Syncthing, use `system-helper --host logos nixup log mpd`, `system-helper --host logos ss -lnt`, `system-helper --host logos sm list-volumes all` and `system-helper --host logos dmesg storage`. Compare the volume state with `RequiresMountsFor` before changing a path. Preserve unmountable media.
+- SSH is the default. For an existing authorized ADB connection, use `system-helper --host logos adb devices`, then `system-helper --host logos adb nixup log mpd`. USB needs the phone's `adbSerial` in its host note. The helper handles fixed `su -c` reads. Never run raw SSH, ADB or sudo in the config shell.
+- In the user's own terminal only, equivalent examples are `ssh-logos 'su -c "sm list-volumes all"'`, `adb -s SERIAL shell 'su -c "sm list-volumes all"'` and, for Linux kernel errors, `sudo -n journalctl --no-pager -b -k -n 100`. See the system-helper skill for the full commands. Remove private values from reports.
+- Test new checks through the host socket dispatcher with `pmc limited python3 -I -B tests/test_system_helper.py`. Verify the fixed commands, rejected inputs and destination restrictions for both transports.
+
 ## Finish each change
 
 1. For every feature, add a minimal example and a short explanation to the relevant template. Keep hand-written examples outside generated sections. For generated host examples, update the source in `scripts/template/`. Run `pmc limited scripts/gen-template.sh` when the local vault and Nix inputs are available. Check the public output for private data.

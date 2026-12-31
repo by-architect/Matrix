@@ -264,6 +264,7 @@ let
     runtimeEnv.MATRIX_BUILD_REPO = if mainRepo == null then "" else mainRepo.url;
     runtimeEnv.MATRIX_SECURITY_CHECK = lib.getExe securityCheck;
     runtimeEnv.MATRIX_RUNNING_LOCK = "${../../../flake.lock}";
+    runtimeEnv.MATRIX_CONFIG_NIX_PATH = "nixpkgs=${pkgs.path}";
     text = builtins.readFile ./build-worker.sh;
   };
 
@@ -657,7 +658,8 @@ let
           { action = "shells"; desc = "Same as shell. Use matrix shells list to see the sandboxes on this machine"; }
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
-          { action = "vault"; desc = "Manage Vaultwarden settings, refresh keys and update the local copy"; }
+          { action = "config <host> [module]"; desc = "Edit host settings or a module in Vim for the next build"; }
+          { action = "vault"; desc = "Manage Vaultwarden items, refresh keys and update the local copy"; }
           { action = "miracast"; desc = "Miracast: send this screen to a TV, receive a phone's screen here, status"; }
         ];
       }
@@ -1015,6 +1017,7 @@ let
       STORAGE_CLI="${storageCli}"
       VPN_CLI="${vpnCli}"
       TOR_CLI="${torCli}"
+      CONFIG_CLI="${lib.getExe config.programs.nx-vault.configCli}"
       VAULT_CLI="${config.programs.nx-vault.cli}/bin/matrix-vault"
       MIRACAST_CLI="${miracastCli}"
       SHELL_CLI="${shellCli}"

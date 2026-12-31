@@ -2,11 +2,13 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
+import hashlib
 import importlib.util
 import io
 import json
 import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import sys
@@ -146,6 +148,95 @@ class SystemHelper(unittest.TestCase):
                 query.assert_called_once()
             request("phone", "logcat")
             self.assertEqual(run.call_args.args[0][-1], "/system/bin/logcat -d -t 200 '*:E'")
+
+    def test_android_ssh_fixed_commands_only(self):
+        with patch.object(host, "run", return_value=(0, "ok")) as run:
+            for words, command in host.ANDROID_ROOT.items():
+                with self.subTest(words=words):
+                    self.assertEqual(request("phone", *words), (0, "ok"))
+                    ssh, data = run.call_args.args
+                    self.assertEqual(ssh[-2], "guest@192.0.2.11")
+                    self.assertEqual(shlex.split(ssh[-1]), ["su", "-c", command])
+                    self.assertEqual(data, b"")
+            request("phone", "nixup", "log", "tailnet-routes")
+            self.assertIn("/data/adb/nixup/units/tailnet-routes/log", run.call_args.args[0][-1])
+            request("phone", "df", "-h")
+            self.assertEqual(run.call_args.args[0][-1], "/system/bin/df -h")
+
+    def test_android_checks_reject_arbitrary_requests_before_contacting_a_device(self):
+        bad = ["shell id", "connect 192.0.2.11", "root", "kill-server", "-s example shell id",
+               "su -c id", "sudo id", "nixup log ../secrets", "nixup log mpd;id", "nixup log mpd -f",
+               "nixup log sms-bridge", "sm mount public:179,1", "sm list-disks extra", "dmesg -c",
+               "blkid /dev/block/mmcblk0", "ip link set tailnet0 up", "logcat -c", "adb adb devices"]
+        with patch.object(host, "run") as run, patch.object(socket, "create_connection") as connect:
+            for args in bad:
+                for prefix in ([], ["adb"]):
+                    self.assertEqual(request("phone", *prefix, *args.split())[0], 2, args)
+            for target in ("", "server", "unknown"):
+                self.assertEqual(request(target, "adb", "devices")[0], 2)
+                self.assertEqual(request(target, "nixup", "generation")[0], 2)
+            self.assertEqual(request("phone", "adb")[0], 2)
+            run.assert_not_called()
+            connect.assert_not_called()
+
+    def adb(self, devices, words, packets=None):
+        # Simulate the local ADB server on socket pairs and inspect every request.
+        devices = devices.encode()
+        replies = [b"OKAY" + f"{len(devices):04x}".encode() + devices]
+        if packets is not None:
+            replies.append(b"OKAYOKAY" + packets)
+        clients, servers = [], []
+        for reply in replies:
+            c, s = socket.socketpair()
+            self.addCleanup(c.close)
+            self.addCleanup(s.close)
+            c.settimeout(2)
+            s.settimeout(2)
+            s.sendall(reply)
+            s.shutdown(socket.SHUT_WR)
+            clients.append(c)
+            servers.append(s)
+        with patch.object(socket, "create_connection", side_effect=clients) as connect:
+            result = request("phone", "adb", *words)
+        self.assertEqual(connect.call_count, len(replies))
+        for call in connect.call_args_list:
+            self.assertEqual(call.args, (("127.0.0.1", 5037),))
+        commands = []
+        for s in servers:
+            with s.makefile("rb") as stream:
+                while size := stream.read(4):
+                    commands.append(stream.read(int(size, 16)).decode())
+        self.assertEqual(commands[0], "host:devices")
+        return result, commands[1:]
+
+    def test_adb_checks_only_the_selected_peer_over_an_existing_connection(self):
+        devices = "other\tdevice\nexample-usb\tdevice\n192.0.2.11:5555\tdevice\n"
+        self.assertEqual(self.adb(devices, ["devices"]), ((0, "network\tdevice\n"), []))
+        self.assertEqual(self.adb(devices, ["get-state"]), ((0, "device\n"), []))
+        packets = b"\x01\x02\0\0\0ok\x02\x01\0\0\0!\x03\x01\0\0\0\x07"
+        result, commands = self.adb(devices, ["sm", "list-disks"], packets)
+        self.assertEqual(result, (7, "ok!"))
+        self.assertEqual(commands, ["host:transport:192.0.2.11:5555",
+                                    "shell,v2,raw:su -c '/system/bin/sm list-disks'"])
+        with patch.dict(CONFIG["reachable"]["phone"], adbSerialHash=hashlib.sha256(b"example-usb").hexdigest()):
+            result, commands = self.adb(devices, ["uptime"], packets)
+            self.assertEqual(commands, ["host:transport:example-usb", "shell,v2,raw:/system/bin/uptime"])
+        for listing in ("other\tdevice\n", "192.0.2.11:5555\tunauthorized\n", devices + devices):
+            self.assertEqual(self.adb(listing, ["uptime"])[0][0], 2)
+        for invalid in (b"", b"\x01\xff\xff\xff\xff", b"\x03\x01\0\0\0"):
+            self.assertEqual(self.adb(devices, ["uptime"], invalid)[0][0], 2)
+
+    def test_adb_failure_and_bounded_output(self):
+        for error in (TimeoutError("timed out"), ConnectionRefusedError()):
+            with patch.object(socket, "create_connection", side_effect=error), patch.object(host, "run") as run:
+                self.assertEqual(request("phone", "adb", "uptime")[0], 2)
+                run.assert_not_called()
+        packets = b"\x01\x04\0\0\0abcd\x02\x04\0\0\0efgh\x03\x01\0\0\0\0"
+        with patch.object(host, "OUTPUT_LIMIT", 5), patch.dict(CONFIG["reachable"]["phone"], adbPort=5557):
+            result, commands = self.adb("192.0.2.11:5557\tdevice\n", ["nixup", "log", "mpd"], packets)
+        self.assertEqual(result, (0, "[Earlier output omitted]\ndefgh"))
+        self.assertEqual(commands, ["host:transport:192.0.2.11:5557",
+                                    "shell,v2,raw:su -c '/system/bin/tail -n 350 /data/adb/nixup/units/mpd/log'"])
 
     def test_scans_stay_local_and_noninteractive(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp, patch.object(host, "run") as run:
@@ -377,7 +468,8 @@ class SystemHelper(unittest.TestCase):
             fixture.write_text(json.dumps({"version": 3, "items": {
                 "config-accounts": {"settings": "{}"},
                 "config-services": {"settings": '{"card":"ABCD-1234"}'},
-                "host-logos": {"user": "phone", "ip": "192.0.2.1", "sshPort": 2222},
+                "host-logos": {"user": "phone", "ip": "192.0.2.1", "sshPort": 2222,
+                               "adbPort": 5557, "adbSerial": "example-usb"},
                 "host-nebuchadnezzar": {"user": "owner", "ip": "192.0.2.2", "sshPort": 2222},
                 "host-mjolnir": {"user": "server", "ip": "192.0.2.3", "sshPort": 2222},
                 "host-osiris": {"user": "owner", "ip": "192.0.2.4", "public": True},

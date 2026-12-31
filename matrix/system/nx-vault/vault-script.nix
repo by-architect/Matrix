@@ -8,7 +8,7 @@
 # eval-hosts.sh: NX_VAULT_TOOL=<this file>, install.sh), so the vault copy
 # has the form that checkout's vault.nix reads. Read the text out of it with
 #   nix-instantiate --eval --strict --json -E 'import ./vault-script.nix { }' | jq -r .
-{ namesOnly ? false, ... }:
+{ namesOnly ? false, hostConfig ? false, ... }:
 let
   # Exact Matrix item names. The build reader and CLI use this same table during the switch.
   # Never infer a rename from a website, a field value, or a prefix shared with personal items.
@@ -177,7 +177,7 @@ if namesOnly then names else
 #      to its key, puts a machine's login into its host-<name>, and gives a website login's API key an item of its
 #      own. What it takes away (that key, a machine's old login, to the trash) goes last, once its copy is verified.
 #  11. import-settings: check the three private settings notes on stdin. With --apply, create missing notes only.
-#  12. manage.py handles config, key, item and create-key using this same reader and writer.
+#  12. manage.py handles key, item and create-key using this same reader and writer.
 #
 # Commands:   nx-vault pull | setup [server] | status | list | renew [item…] | set <item> <field> (value on stdin)
 #             | login (a JSON request on stdin) | put (a JSON request on stdin)
@@ -931,6 +931,10 @@ def copy_of(opened, server, left):
     by_name = {}
     for _, item in opened:
         if item["name"]:
+            # Keep the original JSONC in Vaultwarden. The build copy is
+            # strict JSON for builtins.fromJSON and the shell helpers.
+            if item["name"].startswith(("host-", "matrix-host-")) and "settings" in item:
+                item = host_copy(item)
             by_name.setdefault(item["name"], []).append(item)
     items, blocks = {}, {}
     for name, found in sorted(by_name.items()):
@@ -1042,7 +1046,7 @@ def login_item(server, items):
     return None
 
 
-def pull(interactive_setup=True):
+def pull(interactive_setup=True, build_host=None):
     access = read_json(ACCESS_FILE, {})
     if not access.get("servers"):
         if not (interactive_setup and (sys.stdin.isatty() or "NX_VAULT_PASSWORD" in os.environ)):
@@ -1056,10 +1060,15 @@ def pull(interactive_setup=True):
     failures = []
     for server, entry in order(access):
         try:
-            opened, left, _, _ = fetch(server, entry, device)
+            opened, left, token, user_key = fetch(server, entry, device)
         except Failure as error:
             failures.append(f"{label(server)}: {error}")
             continue
+        if build_host and sync_host_config(build_host, server, entry, device, opened, left, token, user_key):
+            # The verified copy contains the new revision. Do not overwrite
+            # it with the original pull, or retry a failed write on a backup.
+            discover(access, opened, device)
+            return 0
         copy = copy_of(opened, server, left)
         write_private(COPY_FILE, copy)
         note = ""
@@ -1072,6 +1081,8 @@ def pull(interactive_setup=True):
     for line in failures:
         say(f"nx-vault: {line}")
     if old and old.get("items") is not None:
+        if build_host:
+            reconcile_copy(build_host, old)
         say(f"nx-vault: no vault could be read; the build uses the copy fetched at {old.get('fetched')} "
             f"from {label(old.get('server') or '?')}.")
         return 0
@@ -2096,6 +2107,8 @@ def import_settings(text, apply=False):
 
 
 ${builtins.readFile ./manage.py}
+${builtins.readFile ./jsonc.py}
+${builtins.readFile ./config.py}
 
 # ---------------------------------------------------------------- main
 
@@ -2133,10 +2146,10 @@ def main():
                                                                   "(the item with the vault's address)")
     args = parser.parse_args()
     try:
-        if args.command in ("config", "item", "key", "create-key"):
+        if args.command in ("item", "key", "create-key"):
             return manage(args)
         if args.command == "pull":
-            return pull()
+            return pull(build_host=os.environ.get("MATRIX_CONFIG_BUILD_HOST"))
         if args.command == "setup":
             return setup(args.server, args.api_key)
         if args.command == "status":
@@ -2172,5 +2185,5 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(${if hostConfig then "config_main" else "main"}())
 ''

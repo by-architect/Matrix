@@ -7,24 +7,17 @@ def management_commands(sub):
                             "a hidden replacement. Automatic generators save the new value immediately.")
     create.add_argument("name", nargs="?", default="list", help="list, a maker, key-name or short name")
     create.add_argument("maker_args", nargs=argparse.REMAINDER, help="arguments for an installed maker")
-    for group, about in (("config", "JSON settings"), ("key", "keys and their generation rules"),
+    for group, about in (("key", "keys and their generation rules"),
                          ("item", "Matrix items and their custom fields")):
         parser = sub.add_parser(group, help=f"manage {about}")
         actions = parser.add_subparsers(dest="action", required=True)
         for action, description in (("list", "show names without values"), ("add", "create a new entry"),
                                     ("edit", "change an existing entry"), ("remove", "remove after confirmation")):
-            details = None
-            if group == "config" and action in ("add", "edit"):
-                description += " in Vim or from piped JSON"
-                details = "Open the selected JSON in Vim. You can also pipe in JSON."
-            cmd = actions.add_parser(action, help=description, description=details)
+            cmd = actions.add_parser(action, help=description)
             if action == "list":
                 cmd.add_argument("name", nargs="?", help="limit the list to this name")
                 continue
             cmd.add_argument("name", help="full item name" if group == "item" else f"name with or without {group}-")
-            if group == "config":
-                cmd.add_argument("setting", nargs="?", help="one property in the settings object")
-                cmd.add_argument("--field", default="settings", help="JSON field in the note (default settings)")
             if group == "item" and action != "remove":
                 cmd.add_argument("field", help="custom field to write, with the value supplied privately")
             if group == "key" and action != "remove":
@@ -110,43 +103,9 @@ def private_value(prompt):
     return value
 
 
-def config_value(original):
-    """Edit just the selected JSON. Keep the temporary file in private runtime storage."""
-    if not sys.stdin.isatty():
-        text = sys.stdin.read()
-    else:
-        directory = os.environ.get("XDG_RUNTIME_DIR") or "/dev/shm"
-        try:
-            with tempfile.TemporaryDirectory(prefix="matrix-vault-", dir=directory) as work:
-                path = os.path.join(work, "settings.json")
-                with open(path, "x", encoding="utf-8") as out:
-                    os.chmod(path, 0o600)
-                    json.dump(original, out, ensure_ascii=False, indent=2)
-                    out.write("\n")
-                subprocess.run(["vim", "-n", "-i", "NONE", "-c", "set nobackup nowritebackup noundofile", path],
-                               check=True)
-                with open(path, encoding="utf-8") as source:
-                    text = source.read()
-        except (OSError, subprocess.CalledProcessError, ValueError):
-            raise Failure("Could not edit the settings in Vim. Nothing changed.") from None
-
-    def unique(pairs):
-        obj = dict(pairs)
-        if len(obj) != len(pairs):
-            raise Failure("Duplicate JSON property. Nothing changed.")
-        return obj
-
-    try:
-        result = json.loads(text, object_pairs_hook=unique)
-        json.dumps(result, allow_nan=False, ensure_ascii=False).encode()
-        return result
-    except (ValueError, RecursionError):
-        raise Failure("Expected valid JSON. Nothing changed.") from None
-
-
 def canonical_target(group, name, names):
     target = names.get(name)
-    if group in ("key", "config") and not target.startswith(group + "-"):
+    if group == "key" and not target.startswith(group + "-"):
         target = group + "-" + name
     if not PREFIXES.fullmatch(target) or not re.fullmatch(r"[\w.-]+", target):
         raise Failure("Use a Matrix name beginning with config-, key-, host-, login-, server-, service- or ssh-.")
@@ -220,13 +179,6 @@ def catalog(group, requested=None):
         else:
             fields = sorted(k for k in item if k not in RESERVED and not k.startswith("_"))
             detail = ", ".join(fields)
-            if group == "config" and "settings" in item:
-                try:
-                    settings = json.loads(item["settings"])
-                    if isinstance(settings, dict):
-                        detail = "settings  " + ", ".join(sorted(settings))
-                except (TypeError, ValueError):
-                    detail = "check settings JSON"
         if name != item["name"]:
             detail += f"  (stored as {item['name']})"
         print(f"  {name:<32} {detail}")
@@ -237,49 +189,6 @@ def confirm_remove(args, target):
     # NX_VAULT_YES lets renew run unattended. It cannot authorize removals.
     if not args.yes and ask(f"Remove {target}? [y/N]").lower() not in ("y", "yes", "e", "evet"):
         raise Failure("Cancelled. Nothing changed.")
-
-
-def config_fields(args, name, item):
-    field = custom_field(args.field)
-    setting = args.setting
-    exists = field in item
-    try:
-        original = json.loads(item[field]) if exists else {}
-    except (TypeError, ValueError):
-        raise Failure("The current field is not valid JSON. Check it in Vaultwarden.") from None
-    if setting == "":
-        raise Failure("Use a nonempty setting name.")
-    if setting and not isinstance(original, dict):
-        raise Failure("Only a JSON object has named settings.")
-    present = setting in original if setting else exists
-    if args.action == "add" and present:
-        raise Failure("This setting already exists. Use config edit.")
-    if args.action != "add" and not present:
-        raise Failure("No matching setting. See matrix vault config list.")
-    if args.action == "remove":
-        confirm_remove(args, f"{setting} from {item['name']}")
-        del original[setting]
-    else:
-        before = original.get(setting) if setting else original
-        value = config_value(before)
-        if not setting and field == "settings" and not isinstance(value, dict):
-            raise Failure("The settings field must be a JSON object.")
-        if setting:
-            original[setting] = value
-        else:
-            original = value
-    if field == "settings":
-        schema = settings_schema().get(name, {})
-        if not isinstance(original, dict) or any(
-                key in original and not isinstance(original[key], expected) for key, expected in schema.items()):
-            raise Failure("A setting has the wrong JSON type. Nothing changed.")
-        if name == "config-services" and "roomIds" in original and not all(
-                isinstance(room, str) and re.fullmatch(r"![^:\s]+", room) for room in original["roomIds"]):
-            raise Failure("Use local room IDs beginning with ! and leave out the server name.")
-    encoded = json.dumps(original, ensure_ascii=False, separators=(",", ":"))
-    if exists and encoded == json.dumps(json.loads(item[field]), ensure_ascii=False, separators=(",", ":")):
-        return {}
-    return {field: encoded}
 
 
 def custom_field(name):
@@ -395,9 +304,7 @@ def manage(args):
     server, entry, device, opened, token, user_key = primary(args.command)
     name, item_id, item = resolve_target(args, opened)
     stored = item.get("name", name)
-    if action == "remove" and getattr(args, "setting", None) is None:
-        if getattr(args, "field", "settings") != "settings":
-            raise Failure("Specify a setting to remove from that field. The note was left unchanged.")
+    if action == "remove":
         if name != matrix_names(opened).get(stored):
             raise Failure("This key is still on a website login. Organize the vault before removing it.")
         confirm_remove(args, f"{stored} by moving the whole item to the trash")
@@ -432,16 +339,9 @@ def manage(args):
             expected["pub"] = values["pub"]
         return verify_changes(server, entry, device, [(item_id, name, expected)])
 
-    if action == "add" and item and not getattr(args, "setting", None):
+    if action == "add" and item:
         raise Failure(f"{name} already exists. Use {args.command} edit.")
-    if args.command == "config":
-        if item and item["kind"] != "note":
-            raise Failure("Use config for settings notes only.")
-        changes = config_fields(args, name, item)
-        if not changes:
-            say("The settings are unchanged.")
-            return 0
-    elif args.command == "key":
+    if args.command == "key":
         if item and item["kind"] not in ("note", "login"):
             raise Failure("Use create-key to refresh a native key pair.")
         changes = key_fields(args, name, item)

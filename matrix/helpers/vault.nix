@@ -139,10 +139,49 @@ let
     in
     builtins.listToAttrs (map (n: { name = n; value = keyOf n; }) missing) // raw;
   opened = builtins.mapAttrs item (data.items or { });
-  items = withNames (withOwnKeys (builtins.mapAttrs (name: value: withLogin opened name (withKey name value)) opened));
+  named = withNames (withOwnKeys (builtins.mapAttrs (name: value: withLogin opened name (withKey name value)) opened));
+
+  # matrix config stores references, never copies of keys. Use the cipher's
+  # _id for an ID lookup, not the custom field "id" (often an OAuth client ID).
+  configKey = field: ref:
+    let
+      keyName = name: builtins.match "key-.+" name != null;
+      matches = builtins.filter (n: keyName (canonical n) && (data.items.${n}._id or null) == ref)
+        (builtins.attrNames (data.items or { }));
+      name = if !builtins.isString ref then throw "matrix config: expected a key reference"
+        else if keyName ref then ref else if builtins.length matches == 1 then builtins.head matches
+        else throw "matrix config: expected a key- item name or its unique vault ID";
+      key = named.${name} or { };
+      # Public halves can be installed with mode 0644. Never fall back to
+      # the private half when the referenced item has no public key.
+      value = if builtins.elem field [ "publicKey" "allowedSigningKey" ]
+        then key.pub or "" else key.key or "";
+    in if key._archived or false || !builtins.isString value || value == "" then
+      throw "matrix config: a referenced key is missing, empty or archived"
+    else value;
+
+  # Keep every existing reader of host-<name> (including network-helper and
+  # the host files) on the same view. Older notes still supply omitted fields.
+  hostSettings = name: builtins.fromJSON (named."host-${name}".settings or "{}");
+  configured = name: item:
+    let
+      match = builtins.match "host-(.+)" (canonical name);
+      settings = hostSettings (builtins.head match);
+      user = settings.user or { };
+      pick = attrs: keys: builtins.intersectAttrs
+        (builtins.listToAttrs (map (n: { name = n; value = null; }) keys)) attrs;
+    in if match == null then item else item
+      // pick (settings.host or { }) [
+        "description" "ip" "sshPort" "public" "adbKey" "adbPort" "hostKeyPub" "interface" "ipv4" "ipv6"
+      ]
+      // pick user [ "fullName" ]
+      // (if user ? name then { user = user.name; } else { })
+      // (if user.password-vault or null == null then { } else { password = configKey "password" user.password-vault; })
+      // (if user.hashedPassword-vault or null == null then { } else { hashedPassword = configKey "hashedPassword" user.hashedPassword-vault; });
+  items = builtins.mapAttrs configured named;
 
   helpers = {
-    inherit items;
+    inherit items configKey hostSettings;
     available = present;
     # A field that holds a list as JSON (the Wi-Fi networks, the sudo rules: what is private but is no single
     # secret), read as Nix. `nx-vault set <item> <field>` stores one. A missing item or field stops the build and

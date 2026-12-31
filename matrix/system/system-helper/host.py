@@ -1,10 +1,12 @@
 """One request per systemd socket connection. Never interpret a command line."""
 
 from collections import deque
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import socket
 import subprocess
 import sys
@@ -61,7 +63,33 @@ ANDROID = {
     ("df", "-h"): "/system/bin/df -h",
     ("logcat",): "/system/bin/logcat -d -t 200 '*:E'",
     ("du", "/storage/emulated/0"): "/system/bin/du -h -d 1 /storage/emulated/0",
+    ("ls", "-l", "/dev/tun", "/dev/net/tun"): "/system/bin/ls -l /dev/tun /dev/net/tun",
 }
+
+# Both transports use the same fixed commands. Privilege belongs to one
+# specific read on the phone. Never accept shell text, paths or flags here.
+ANDROID_ROOT = {
+    ("sm", "list-disks"): "/system/bin/sm list-disks",
+    ("sm", "list-volumes", "all"): "/system/bin/sm list-volumes all",
+    ("sm", "list-volumes", "public"): "/system/bin/sm list-volumes public",
+    ("blkid", "/dev/block/mmcblk0p1"): "/system/bin/blkid /dev/block/mmcblk0p1",
+    ("dmesg", "storage"): (
+        "set -o pipefail; /system/bin/dmesg | /system/bin/grep -iE 'mmcblk|mmc[0-9]|exfat|fat-fs|I/O error'"
+        " | /system/bin/tail -n 80"
+    ),
+    ("ip", "link", "show", "tailnet0"): "/system/bin/ip link show tailnet0",
+    ("ip", "-4", "rule", "show"): "/system/bin/ip -4 rule show",
+    ("ip", "-4", "route", "show", "table", "5255"): "/system/bin/ip -4 route show table 5255",
+    ("ss", "-lnt"): "/system/bin/ss -lnt",
+    ("nixup", "generation"): "/system/bin/cat /data/adb/nixup/generations/last",
+    ("nixup", "apply"): (
+        "set -o pipefail; /system/bin/grep -aE 'FAILED:|Generation [0-9]+' /data/adb/nixup/apply.log"
+        " | /system/bin/tail -n 10"
+    ),
+    **{("nixup", "log", unit): f"/system/bin/tail -n 350 /data/adb/nixup/units/{unit}/log"
+       for unit in ("tailnet-routes", "mpd", "syncthing", "syncthing-guard", "syncthing-init")},
+}
+ANDROID.update({words: "su -c " + shlex.quote(command) for words, command in ANDROID_ROOT.items()})
 
 UNIT = r"[a-zA-Z0-9][a-zA-Z0-9._@:-]{0,254}"
 TIME = r"today|yesterday|[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2}(:[0-9]{2})?)?"
@@ -248,6 +276,87 @@ def remote(peer, command, data=b""):
                 "-p", str(peer["sshPort"]), "--", peer["user"] + "@" + peer["ip"], command], data)
 
 
+def adb_read(stream, size):
+    data = stream.read(size)
+    if len(data) != size:
+        raise ValueError("Incomplete response from the local ADB server.")
+    return data
+
+
+def adb_request(stream, command):
+    data = command.encode()
+    stream.write(f"{len(data):04x}".encode() + data)
+    stream.flush()
+    if adb_read(stream, 4) != b"OKAY":
+        raise ValueError("Local ADB request failed. Check the selected phone's connection and authorization.")
+
+
+def adb_server():
+    # ADB's CLI can start or replace a daemon. Only query the existing
+    # host server, with no device handles or ADB socket in the sandbox.
+    try:
+        return socket.create_connection(("127.0.0.1", 5037), timeout=15)
+    except ConnectionRefusedError:
+        raise ValueError("No ADB server on this computer. Use the SSH checks or run adb devices on the host.")
+
+
+def adb_check(peer, words):
+    if words not in ANDROID and words not in (("devices",), ("get-state",)):
+        raise ValueError(DENIED)
+    with adb_server() as conn, conn.makefile("rwb") as stream:
+        adb_request(stream, "host:devices")
+        size = adb_read(stream, 4)
+        if not re.fullmatch(rb"[0-9a-fA-F]{4}", size):
+            raise ValueError("Invalid ADB device list.")
+        devices = adb_read(stream, int(size, 16)).decode(errors="replace")
+
+    # Even a single USB device may belong to someone else. Resolve the
+    # requested peer from its host record and never return other serials.
+    matches = {}
+    for row in devices.splitlines():
+        serial, _, state = row.partition("\t")
+        if serial == f"{peer['ip']}:{peer.get('adbPort', 5555)}":
+            kind = "network"
+        elif (re.fullmatch(r"[a-zA-Z0-9._-]{1,128}", serial)
+              and hashlib.sha256(serial.encode()).hexdigest() == peer.get("adbSerialHash")):
+            kind = "usb"
+        else:
+            continue
+        if kind in matches:
+            raise ValueError("Ambiguous ADB device.")
+        matches[kind] = (serial, state if state in ("device", "unauthorized", "offline", "recovery",
+                                                     "sideload", "bootloader") else "unavailable")
+    if words == ("devices",):
+        return 0, "".join(f"{kind}\t{state}\n" for kind, (_, state) in matches.items()) or "No matching device.\n"
+    for kind in ("usb", "network"):
+        serial, state = matches.get(kind, ("", ""))
+        if state == "device":
+            break
+    else:
+        raise ValueError("No authorized ADB connection for this phone. Check its network address or configured USB serial.")
+    if words == ("get-state",):
+        return 0, "device\n"
+
+    with adb_server() as conn, conn.makefile("rwb") as stream:
+        adb_request(stream, "host:transport:" + serial)
+        adb_request(stream, "shell,v2,raw:" + ANDROID[words])
+        # ADB shell v2 frames contain a stream ID and a little-endian size.
+        output = bytearray()
+        omitted = False
+        while True:
+            header = adb_read(stream, 5)
+            channel, size = header[0], int.from_bytes(header[1:], "little")
+            if channel == 3 and size == 1:
+                code = adb_read(stream, 1)[0]
+                return code, ("[Earlier output omitted]\n" if omitted else "") + output.decode(errors="replace")
+            if channel not in (1, 2) or size > OUTPUT_LIMIT:
+                raise ValueError("Invalid ADB shell response.")
+            output.extend(adb_read(stream, size))
+            if len(output) > OUTPUT_LIMIT:
+                del output[:-OUTPUT_LIMIT]
+                omitted = True
+
+
 def report(name):
     # Give the operator useful next steps even on machines without a model.
     # Only validated unit names can enter a suggested command.
@@ -288,6 +397,8 @@ def dispatch(config, request):
             # Phone builds leave their logs on the computer that built them.
             if words == ["matrix", "build", "--log"]:
                 return run(["matrix", "build", host, "--log"])
+            if words[0] == "adb":
+                return adb_check(peer, tuple(words[1:]))
             if tuple(words) not in ANDROID:
                 raise ValueError(DENIED)
             return remote(peer, ANDROID[tuple(words)])
