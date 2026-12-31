@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """One-time migrations of Matrix host settings and local NixOS hardware."""
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -10,6 +11,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import textwrap
 import types
 
 
@@ -304,6 +306,61 @@ def install_hardware(target, content):
         raise MigrationError(f"Existing {target} differs. Nothing was overwritten. Review it before continuing.")
 
 
+def inline_hibernation(source, content):
+    # Insert a module expression in the generated imports list. This leaves
+    # all existing definitions (including the swapDevices list) in place.
+    marker = "# Matrix hibernation"
+    block = f"\n      {marker}\n      (\n{textwrap.indent(content, '        ')}      )\n    "
+    if block in source:
+        return source
+    if any(key in source for key in (marker, "boot.resumeDevice", "options.swapDevices", "hibernation.nix")):
+        raise MigrationError("Custom hibernation settings in hardware-configuration.nix. Review them before continuing.")
+    # Match only the outer module body, never an imports list in a nested option.
+    body = re.match(r"(?:\s*#[^\n]*\n)*\s*(?:\{[^{}]*\}\s*:\s*)?\{", source)
+    if not body:
+        raise MigrationError("Expected a generated NixOS hardware module. Nothing changed.")
+    pos = body.end()
+    imports = re.compile(r"\s*imports\s*=\s*\[").match(source, pos)
+    if imports:
+        pos = imports.end()
+        return source[:pos] + block + source[pos:]
+    if re.search(r"\bimports\s*=", source):
+        raise MigrationError("Custom imports in hardware-configuration.nix. Review them before continuing.")
+    return source[:pos] + "\n  imports = [" + block + "];\n" + source[pos:]
+
+
+def merge_hibernation(vault, directory, content):
+    target = directory / "hardware-configuration.nix"
+    if target.is_symlink() or not target.is_file():
+        raise MigrationError(f"Expected a regular file at {target}. Nothing changed.")
+    previous = directory / "hibernation.nix"
+    if os.path.lexists(previous) and (not previous.is_file() or previous.read_bytes() != content.encode()):
+        raise MigrationError(f"Custom settings in {previous}. Review them before continuing.")
+    original = target.read_bytes()
+    source = inline_hibernation(original.decode(), content)
+    vault.check_nix(source)
+    updated = source.encode()
+    if original != updated:
+        # Never run the generated module as root. Back up the exact file
+        # we parsed and replace it atomically, preserving ownership and mode.
+        subprocess.run(["sudo", "sh", "-ec", """
+            file=$(mktemp "$1.new.XXXXXX")
+            trap 'rm -f -- "$file"' EXIT
+            cat > "$file"
+            backup=$(mktemp "$1.before-hibernation.XXXXXX")
+            cp -p -- "$1" "$backup"
+            echo "Hardware backup: $backup" >&2
+            printf '%s  %s\\n' "$2" "$backup" | sha256sum --check --status
+            chown --reference="$backup" "$file"
+            chmod --reference="$backup" "$file"
+            test ! -L "$1" && cmp -s "$backup" "$1" || exit 1
+            mv -T -- "$file" "$1"
+        """, "matrix-hardware", str(target), hashlib.sha256(original).hexdigest()], input=updated, check=True)
+    if target.read_bytes() != updated:
+        raise MigrationError(f"Could not verify {target}. The host note has not changed.")
+    vault.say(f"Verified hibernation in {target}.")
+
+
 def local_hardware(vault, repo, host, doc, directory):
     if doc.data["machine"].get("system", "nixos") != "nixos":
         raise MigrationError("Local hardware files are only used on NixOS.")
@@ -325,7 +382,9 @@ def local_hardware(vault, repo, host, doc, directory):
         raise MigrationError("Custom hardware import in main/host. Review it before continuing.")
     if source != updated:
         vault.check_nix(updated)
-    if name:
+    if name == "hibernation.nix":
+        merge_hibernation(vault, directory, content)
+    elif name:
         vault.check_nix(content)
         install_hardware(directory / name, content)
         vault.say(f"Verified {directory / name} on {host}.")

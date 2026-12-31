@@ -2021,9 +2021,8 @@ The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to
 
 The [NixOS loader](matrix/helpers/local-hardware.nix) reads the machine's own files from `/etc/nixos` at build time. Keep a backup of these files when reinstalling. Manual NixOS evaluations need `--impure`.
 
-- Keep the generated `hardware-configuration.nix` for drivers, mounts and swap.
+- Keep drivers, mounts, swap and any hibernation settings together in `hardware-configuration.nix`.
 - A disko layout in `disk.nix` brings in disko automatically and can stand alone. If you also generate a hardware file, use `--no-filesystems` to avoid declaring the same mounts twice.
-- Add `hibernation.nix` only where needed. It can extend swap settings from the generated file.
 
 Keep reusable modules such as zram, NVIDIA and fingerprint support in `matrix config <host> --pick` or `--nvim`.
 
@@ -2033,7 +2032,9 @@ Before the first build with this change, run the following once **on each existi
 ./scripts/migrate-hosts.py --local-hardware
 ```
 
-This uses the local hostname and the primary vault. It leaves the generated file alone. On nebuchadnezzar it installs the existing hibernation module, and on osiris it installs the disk layout. It asks for sudo only to create a missing file. It verifies the local copy before removing matching old imports from `main/host`. It leaves other hosts, module selections and login settings alone. The files under `scripts/hardware/` are one-time migration sources. Edit the installed copies for future changes.
+This uses the local hostname and the primary vault. On nebuchadnezzar, run it even if you already installed a separate `hibernation.nix`. The script backs up `hardware-configuration.nix` beside the original and adds the hibernation settings directly to its `imports` list. An old `hibernation.nix` stays on disk as an inactive copy. On osiris the script installs the disk layout. It asks for sudo to write local files and verifies them before removing matching old imports from `main/host`. It leaves other hosts, module selections and login settings alone.
+
+Edit the installed files for future changes. The files under `scripts/hardware/` are one-time migration sources. **Running `nixos-generate-config` again can overwrite the hibernation settings.** Save any customizations first. Rerun the migration to restore the original hibernation settings, then reapply your changes.
 
 If interrupted, rerun the same command before rebuilding. A different local file or customized hardware block needs manual review. Preserve your changes in the local file and remove the corresponding import or inline block from `main/host` once the file is in place. Leave offline machines until they return.
 
