@@ -14,6 +14,20 @@
       p7zip
       yt-dlp
       pkgs-unstable.claude-code
+      # Claude Code can also load proxy credentials from settings.json.
+      # Override those settings for this invocation only.
+      (pkgs.writeShellScriptBin "claude-direct" ''
+        unset CLIPROXYAPI_API_KEY ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
+        exec ${lib.getExe pkgs-unstable.claude-code} --settings ${lib.escapeShellArg (builtins.toJSON {
+          forceLoginMethod = "claudeai";
+          apiKeyHelper = "";
+          env = {
+            ANTHROPIC_BASE_URL = "";
+            ANTHROPIC_AUTH_TOKEN = "";
+            ANTHROPIC_API_KEY = "";
+          };
+        })} "$@"
+      '')
       speedtest-cli
       gdu
       inotify-tools

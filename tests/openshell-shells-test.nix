@@ -9,9 +9,11 @@ let
   codex = unstable.codex;
   shared = builtins.fromTOML (builtins.readFile ../modules/home-manager/apps/codex/claude-defaults.toml);
   inherit (pkgs) lib;
-  desktop = import ../modules/home-manager/apps/codex {
+  desktopArgs = {
     inherit lib;
-    pkgs = pkgs // { writeShellScriptBin = _: text: text; };
+    pkgs = pkgs // {
+      writeShellScriptBin = name: text: { inherit name text; outPath = "/test/${name}"; };
+    };
     pkgs-unstable = unstable;
     config = {
       home.homeDirectory = "/home/owner";
@@ -19,7 +21,14 @@ let
       lib.dag.entryAfter = _: script: script;
     };
   };
-  launcher = lib.splitString "\n" (builtins.head desktop.config.home.packages);
+  desktop = import ../modules/home-manager/apps/codex desktopArgs;
+  terminal = import ../profiles/home/cli-base.nix (desktopArgs // {
+    pkgs-unstable = unstable // { claude-code = pkgs.writeShellScriptBin "claude" ""; };
+  });
+  script = module: name: (lib.findFirst (p: p.name == name) null module.config.home.packages).text;
+  launcher = lib.splitString "\n" (script desktop "codex");
+  codexDirect = script desktop "codex-direct";
+  claudeDirect = script terminal "claude-direct";
   desktops = { laptop = "192.0.2.10"; };
   baseEnv = { HOME = "/sandbox"; SHELL = "/bin/bash"; XDG_CONFIG_HOME = "/sandbox/.config"; };
   base = import (nixpkgs + "/nixos/lib/eval-config.nix") {
@@ -457,6 +466,14 @@ assert lib.all (project: (codexConfig project).tui == shared.tui) [ true false ]
 assert lib.hasInfix "claude-defaults.toml" desktop.config.home.activation.codexSettings;
 assert lib.elem "export VISUAL=${lib.getExe pkgs.neovim}" launcher;
 assert lib.elem ''exec ${lib.getExe codex} "$@"'' launcher;
+assert lib.hasInfix "exec /test/codex/bin/codex --no-daemon" codexDirect;
+assert lib.hasInfix ''model_provider="openai"'' codexDirect;
+assert lib.hasInfix ''model="gpt-'' codexDirect;
+assert lib.hasInfix "unset CLIPROXYAPI_API_KEY" codexDirect;
+assert lib.hasInfix ''"forceLoginMethod":"claudeai"'' claudeDirect;
+assert lib.all (key: lib.hasInfix ''"${key}":""'' claudeDirect)
+  [ "ANTHROPIC_BASE_URL" "ANTHROPIC_AUTH_TOKEN" "ANTHROPIC_API_KEY" "apiKeyHelper" ];
+assert lib.all (text: lib.hasSuffix ''"$@"'' (lib.trim text)) [ codexDirect claudeDirect ];
 assert desktop.options.programs.codex.cliproxyapi.model.default == withTools.services.openshell.codexModel;
 assert shared.tui.vim_mode_default;
 assert shared.tui.keymap.chat.edit_queued_message == [ "alt-enter" "alt-up" ];
