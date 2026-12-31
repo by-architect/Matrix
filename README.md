@@ -182,6 +182,12 @@ You can run the command on a server without a desktop. It uses the SSH names con
 
 Offline hosts and missing clipboards are skipped. The command succeeds quietly if at least one clipboard accepts the input.
 
+#### Copy from Vim
+
+Select text with `v` or whole lines with `V`, then type `"+y`. To copy the current line, type `"+yy`. Plain `y` and deletes stay inside Vim.
+
+Vim copies to the local Wayland or X11 clipboard without sharing the text with the group. Over SSH and in project or named shells, it uses the terminal's clipboard instead. The terminal must allow OSC 52 clipboard writes.
+
 #### Build and clean a host
 
 Run these commands from any folder. Leave off the host name to work on the current machine.
