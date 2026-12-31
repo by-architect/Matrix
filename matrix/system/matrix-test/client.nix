@@ -36,7 +36,8 @@ printer.mkApp {
         { action = "screenshot PROFILE [FILE]"; desc = "Save a PNG, default PROFILE.png."; }
         { action = "key PROFILE KEY..."; desc = "Press QEMU key codes together, e.g. ctrl alt t."; }
         { action = "click PROFILE X Y"; desc = "Left-click at screen percentages from 0 to 100."; }
-        { action = "view ID | NAME | --pick"; desc = "Watch and control a running desktop on any configured host by ID, agent or disk name."; }
+        { action = "view ID | NAME | --pick"; desc = "Open a desktop quietly in the background by session ID, agent or disk name on any configured host."; }
+        { action = "view --pick --log"; desc = "Keep the viewer in this terminal and show logs. Works with any view selector."; }
         { action = "share PROFILE"; desc = "Issue an optional private desktop ticket for view --ticket."; }
       ];
     }

@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
@@ -247,6 +248,7 @@ esac
         self.cli("start", "--pick")
         self.assertEqual("ok", self.cli("run", "large-minimal", "printf", "%s", "ok"))
         self.assertEqual("--pick", self.cli("--pick", "run", "printf", "%s", "--pick"))
+        self.assertEqual("--log", self.cli("run", "printf", "%s", "--log"))
         self.assertEqual("--no-pager\n-u\nfoo\n", self.cli("logs", "--pick", "-u", "foo"))
         self.cli("snapshot", "--pick", "clean")
         self.cli("restore", "--pick", "clean")
@@ -308,7 +310,7 @@ printf '%s\n' "$WAYLAND_DISPLAY" "$DISPLAY" "$GDK_BACKEND" "$XAUTHORITY" "$WAYLA
         live = self.enterContext(socket.socket(socket.AF_UNIX))
         live.bind(str(self.base / "wayland-2"))
         live.listen()
-        self.assertEqual(self.cli("view", "desktop"), "wayland-2\n\nwayland,x11\n\n\n\n")
+        self.assertEqual(self.cli("view", "desktop", "--log"), "wayland-2\n\nwayland,x11\n\n\n\n")
         other = self.enterContext(socket.socket(socket.AF_UNIX))
         other.bind(str(self.base / "wayland-3"))
         other.listen()
@@ -317,12 +319,32 @@ printf '%s\n' "$WAYLAND_DISPLAY" "$DISPLAY" "$GDK_BACKEND" "$XAUTHORITY" "$WAYLA
 [[ "$*" == "--user show-environment" ]] || exit 1
 printf '%s\n' WAYLAND_DISPLAY=wayland-3 DISPLAY=:7 XAUTHORITY=/example/auth EXTRA=ignored
 ''')
-        self.assertEqual(self.cli("view", "desktop"), "wayland-3\n:7\nwayland,x11\n/example/auth\n\n\n")
+        self.assertEqual(self.cli("view", "desktop", "--log"), "wayland-3\n:7\nwayland,x11\n/example/auth\n\n\n")
         self.env.update(WAYLAND_DISPLAY=str(self.base / "wayland-2"), DISPLAY=":4")
-        self.assertEqual(self.cli("view", "desktop"), f"{self.base}/wayland-2\n:4\nwayland,x11\n\n\n\n")
+        self.assertEqual(self.cli("view", "--log", "desktop"), f"{self.base}/wayland-2\n:4\nwayland,x11\n\n\n\n")
         self.env.update(DISPLAY="localhost:10.0", XAUTHORITY="/example/forward")
-        self.assertEqual(self.cli("view", "desktop"), "\nlocalhost:10.0\nx11\n/example/forward\n\n\n")
+        self.assertEqual(self.cli("view", "--log", "desktop"), "\nlocalhost:10.0\nx11\n/example/forward\n\n\n")
         self.launch.assert_called_once()
+
+    def test_view_log_keeps_output_and_exit_status(self):
+        self.cli("start", "desktop")
+        self.env.update(DISPLAY=":test", PICK="desktop")
+        self.write("remote-viewer", "echo opened; echo diagnostic >&2; exit 17")
+        for args in (("desktop", "--log"), ("--log", "--pick"), ("--ticket", "--log")):
+            ticket = "large/desktop/example-ticket\n" if "--ticket" in args else ""
+            result = subprocess.run([self.script, "view", *args], env=self.env,
+                                    input=ticket, start_new_session=True, text=True, capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 17, result.stderr)
+            self.assertEqual(result.stdout, "opened\n")
+            self.assertIn("diagnostic", result.stderr)
+            self.assertNotIn("example-ticket", result.stderr)
+
+        # A failed exec must still reach the caller in background mode.
+        (self.base / "remote-viewer").write_text("#!/missing/interpreter\n")
+        result = subprocess.run([self.script, "view", "desktop"], env=self.env,
+                                text=True, capture_output=True, timeout=5)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("--log", result.stderr)
 
     def test_host_viewer_uses_only_the_selected_remote_session(self):
         self.cli("create", "ui-test", "desktop", "--agent", "alice")
@@ -356,11 +378,20 @@ printf '%s\n' WAYLAND_DISPLAY=wayland-3 DISPLAY=:7 XAUTHORITY=/example/auth EXTR
         manager.subprocess.run.side_effect = bridge
         self.write("remote-viewer", r'''
 exec python3 -c '
-import socket, sys
+import os, socket, sys
+print("viewer output")
+print("viewer diagnostic", file=sys.stderr)
+if "VIEW_GATE" in os.environ:
+    gate = socket.socket(socket.AF_UNIX)
+    gate.settimeout(6)
+    gate.connect(os.environ["VIEW_GATE"])
+    assert gate.recv(1) == b"G"
 with socket.socket(socket.AF_UNIX) as s:
     s.settimeout(4)
     s.connect(sys.argv[1].removeprefix("spice+unix://"))
     assert s.recv(1) == b"V"
+    if "VIEW_GATE" in os.environ:
+        gate.sendall(b"V")
 ' "$1"
 ''')
         self.write("socat", r'''
@@ -371,7 +402,8 @@ os.write(a,os.read(b,1))
 ' "$@"
 ''')
         for selector in ("alice", "large-desktop", "ui-test", "--pick"):
-            self.cli("view", selector)
+            self.assertEqual(self.cli("view", selector, "--log"), "viewer output\n")
+        self.check_detached_viewer()
         self.assertIsNone(job.ticket)
         self.assertEqual(self.launch.call_count, 1)
         self.env["MATRIX_TEST_OWNER"] = str(self.owner.pid)
@@ -380,6 +412,34 @@ os.write(a,os.read(b,1))
         with self.assertRaises(ValueError):
             self.large.lookup(request, viewer=True)
         self.assertIn("large-desktop-1", self.cli("status"))
+
+    def check_detached_viewer(self):
+        # Hold the viewer until the launcher has returned and its controlling
+        # terminal has closed. Then open a new SPICE channel through the relay.
+        gate = self.enterContext(socket.socket(socket.AF_UNIX))
+        gate.bind(str(self.base / "gate"))
+        gate.listen()
+        gate.settimeout(5)
+        env = dict(self.env, VIEW_GATE=gate.getsockname(), TMPDIR=str(self.base))
+        master, slave = os.openpty()
+        try:
+            launcher = ("import fcntl, os, sys, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+                        "os.execv(sys.argv[1], sys.argv[1:])")
+            result = subprocess.run([sys.executable, "-c", launcher, self.script, "view", "--pick"],
+                                    env=env, stdin=slave, start_new_session=True, capture_output=True, timeout=4)
+        finally:
+            os.close(master)
+            os.close(slave)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((result.stdout, result.stderr), (b"", b""))
+        with gate.accept()[0] as viewer:
+            viewer.settimeout(5)
+            viewer.sendall(b"G")
+            self.assertEqual(viewer.recv(1), b"V")
+        deadline = time.monotonic() + 4
+        while list(self.base.glob("tmp*/spice")) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertFalse(list(self.base.glob("tmp*/spice")))
 
     def test_capacity_and_exclusive_claims(self):
         request = dict(profile="minimal", key="ssh-ed25519 " + "A" * 68, name="example")

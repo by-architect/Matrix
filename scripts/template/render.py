@@ -473,7 +473,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # services.test-vm.peers.builder = { inherit (net.peers.builder) ip user sshPort; };
   # matrix-test build uses a headless VM. Request a desktop with matrix-test start desktop.
   # On a graphical host, matrix-test view --pick shows running desktops on trusted hosts.
-  # Closing this shell frees the guest and preserves its disk.
+  # The viewer opens in the background. Add --log to keep it in the terminal and see logs.
+  # Closing the shell that started the guest frees it and preserves its disk.
 
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
   # copies here and to available clipboards on trusted machines that allow

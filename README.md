@@ -436,7 +436,11 @@ matrix-test view mjolnir-desktop-1
 matrix-test view ui-test
 ```
 
-If an old tmux pane still points to a previous login, the viewer checks the current desktop settings and looks for a single live Wayland socket. If GTK reports `cannot open display`, try `matrix-test view --pick` in a fresh terminal opened directly from the desktop. The VM stays running.
+The viewer opens quietly in the background. You can close the viewing terminal and keep using the desktop. Keep the shell that started the VM open. Closing that shell releases the guest and disconnects the viewer.
+
+For troubleshooting, add `--log` to any `view` command, for example `matrix-test view --pick --log`. The viewer runs in the foreground, prints its logs in that terminal and returns its exit status.
+
+If an old tmux pane still points to a previous login, the viewer checks the current desktop settings and looks for a single live Wayland socket. If GTK reports `cannot open display`, try `matrix-test view --pick --log` in a fresh terminal opened directly from the desktop.
 
 Use the ID from `list`, a unique saved disk name, or an agent name set by `matrix-test start --agent ui-test desktop`. Use the ID or picker if two agents have the same name. The host account connects through a dedicated socket outside the sandbox. No ticket is needed. The older `share` and `view --ticket` commands still work.
 

@@ -12,7 +12,8 @@
 #          services.test-vm.user = user;
 # No guest starts until requested. Each shell reserves its own guest.
 # In Matrix, import ../../matrix/system/matrix-test to include the client.
-# Use matrix-test view --pick on a graphical host to control a test desktop.
+# On a graphical host, matrix-test view --pick opens a desktop in the background.
+# Use matrix-test view --pick --log to see viewer logs in the terminal.
 # Test desktops allow passwordless administration inside the guest.
 #
 # Nothing imports this file, so it cannot switch on by accident. At the end:

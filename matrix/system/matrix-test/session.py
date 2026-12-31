@@ -162,6 +162,14 @@ def state_root():
     return root, owner, birth
 
 
+def detach():
+    os.setsid()
+    with open(os.devnull, "r+b") as null:
+        for fd in (0, 1, 2):
+            os.dup2(null.fileno(), fd)
+    os.chdir("/")
+
+
 def watch(sock, root, owner, birth, folder, lock):
     # A separate process owns only this reservation. EOF or heartbeat loss
     # also releases the VM if the container or the route disappears.
@@ -169,12 +177,8 @@ def watch(sock, root, owner, birth, folder, lock):
         sock.close()
         return
     try:
-        os.setsid()
         os.close(lock)
-        with open(os.devnull, "r+b") as null:
-            for fd in (0, 1, 2):
-                os.dup2(null.fileno(), fd)
-        os.chdir("/")
+        detach()
         # pidfd reports exit even if the owner remains a zombie. Keep the
         # network connection alive without polling /proc every few seconds.
         try:
@@ -392,9 +396,29 @@ def viewer_environment():
     return env
 
 
-def viewer(access, lease):
+def viewer(access, lease, log):
     check(shutil.which("remote-viewer"), "Run matrix-test view --pick in a graphical host terminal.")
     env = viewer_environment()
+    if log:
+        return serve_viewer(access, lease, env)
+
+    # The relay owns the socket for the lifetime of the window. Detach both
+    # together, keeping tickets in memory and the picker in the terminal.
+    reader, ready = os.pipe()
+    if os.fork():
+        os.close(ready)
+        with os.fdopen(reader, "rb") as pipe:
+            check(pipe.read(1), "Could not launch viewer. Retry with --log for details.")
+        return 0
+    try:
+        os.close(reader)
+        detach()
+        serve_viewer(access, lease, env, ready)
+    finally:
+        os._exit(0)
+
+
+def serve_viewer(access, lease, env, ready=None):
     with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as server:
         address = folder + "/spice"
         server.bind(address)
@@ -402,6 +426,9 @@ def viewer(access, lease):
         children = []
         proc = subprocess.Popen(["remote-viewer", "spice+unix://" + address], env=env)
         try:
+            if ready is not None:
+                os.write(ready, b"1")
+                os.close(ready)
             while proc.poll() is None:
                 if not select.select([server], [], [], 0.25)[0]:
                     continue
@@ -422,14 +449,14 @@ def viewer(access, lease):
                 child.wait()
 
 
-def inspect_session(access, op, entry):
+def inspect_session(access, op, entry, log):
     if op == "status":
         print(f"{describe(entry)}  {entry['phase']}  nodes={2 if entry['profile'] == 'network' else 1}")
         return 0
     # This sibling socket is only available on the host. Bind every SPICE
     # channel to the selected session, even if the disk is leased again.
     return viewer(access.with_name("matrix-test-view"),
-                  {key: entry[key] for key in ("target", "name", "session")})
+                  {key: entry[key] for key in ("target", "name", "session")}, log)
 
 
 def main(access, script, args):
@@ -448,6 +475,9 @@ def main(access, script, args):
     check(args or pick, "Specify an action after --node")
     op, *words = args or ["shell"]
     check(op in ACTIONS, "Unknown action. See matrix-test --help")
+    log = op == "view" and "--log" in words
+    if log:
+        words.remove("--log")
     if op in ("start", "create") and "--agent" in words:
         index = words.index("--agent")
         check(index + 1 < len(words), "Specify an agent name")
@@ -474,7 +504,7 @@ def main(access, script, args):
         return 0
     if op == "view" and not pick and words == ["--ticket"]:
         host, name, ticket = getpass.getpass("View ticket: ").split("/")
-        return viewer(access, dict(target=host, name=name, ticket=ticket))
+        return viewer(access, dict(target=host, name=name, ticket=ticket), log)
     if op == "create":
         check(words, "Specify a name to create")
         if pick:
@@ -484,7 +514,7 @@ def main(access, script, args):
         check(not words, "Use --pick without a session name")
         entries = sessions(access, op)
         entry = choose("Session", {describe(e) + "  " + e["phase"]: e for e in entries})
-        return inspect_session(access, op, entry)
+        return inspect_session(access, op, entry, log)
     elif pick:
         choice = pick_environment(access, op, node)
         if op == "test" and not words:
@@ -505,7 +535,7 @@ def main(access, script, args):
     if op in ("view", "status") and not all_owned and not reservations(alias, exact):
         check(not words, "Unexpected arguments. See matrix-test --help")
         selector = f"{exact}/{alias}" if exact else alias
-        return inspect_session(access, op, resolve_session(access, sessions(access, op), selector))
+        return inspect_session(access, op, resolve_session(access, sessions(access, op), selector), log)
     check(NAME.fullmatch(alias) or SESSION.fullmatch(alias), "Invalid environment name")
     if words[:1] == ["--"]:
         words.pop(0)
@@ -549,7 +579,7 @@ def main(access, script, args):
         return 0
     if op == "view":
         check(lease["profile"] in DESKTOPS, "This guest has no desktop")
-        return viewer(access, lease)
+        return viewer(access, lease, log)
     if op == "share":
         ticket = query(access, op=op, **lease)["ticket"]
         print(f"{lease['target']}/{lease['name']}/{ticket}")
