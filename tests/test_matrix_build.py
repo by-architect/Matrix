@@ -298,8 +298,10 @@ case "$tool" in
     pause hold-update
     if [[ $* == run* ]]; then
       pause hold-phone-build
+      if [[ -n ${BEFORE_SEND_RC:-} ]]; then exit "$BEFORE_SEND_RC"; fi
       echo "== Sending it to the phone"
       pause hold-phone
+      exit "${PHONE_RC:-0}"
     fi
     ;;
   nx-vault) [[ $(cat "$NX_VAULT_TOOL") == fixture ]] ;;
@@ -393,6 +395,7 @@ class MatrixBuild(unittest.TestCase):
         (self.root / "targets").write_text(json.dumps({
             "mjolnir": dict(system="nixos", ip="192.0.2.1", port=2222, user="sam"),
             "phone": dict(system="android", ip="192.0.2.2", port=22, user="sam", adbPort=5555),
+            "mobile": dict(system="android", ip="192.0.2.3", port=22, user="sam"),
         }))
         # A copied file logger wrapper would find itself first on the test PATH.
         tools = os.pathsep.join(folder for folder in os.get_exec_path()
@@ -1580,6 +1583,18 @@ esac
         self.assertEqual(len(list(directory.glob("build-*.log.status"))), 3)
         self.assertEqual(len(list(directory.glob("clean-*.log"))), 1)
         self.assertIn("nix-collect-garbage \n", (self.local / "calls").read_text())
+
+    def test_interrupted_phone_switch_keeps_exit_status_and_suggests_usb_only_for_ssh(self):
+        output = self.call("build", "mobile", PHONE_RC="255", code=255)
+        self.assertIn("matrix health check-android", output)
+        self.assertIn("matrix build mobile adb", output)
+        self.assertIn("finished (exit 255)", output)
+        calls = (self.local / "calls").read_text().splitlines()
+        self.assertEqual(sum(line.startswith("nix run ") for line in calls), 1)
+        for target, variable, code in [("mobile", "BEFORE_SEND_RC", 255),
+                                       ("mobile", "PHONE_RC", 1), ("phone", "PHONE_RC", 255)]:
+            output = self.call("build", target, code=code, **{variable: str(code)})
+            self.assertNotIn("matrix health check-android", output)
 
     def test_phone_targets_and_bad_arguments(self):
         self.call("build", "phone")

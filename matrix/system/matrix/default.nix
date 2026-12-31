@@ -745,7 +745,7 @@ let
           desc = "Check for ${toString cfg.minBuildFreeGiB} GiB free on /nix/store and 2 GiB on /tmp. If low, collect unreferenced Nix files and check again.";
         } ++ lib.optional (name == "build") {
           action = "build <phone> [adb|adb:<serial>]";
-          desc = "Build here with Nixup and apply on the phone. The default uses its configured connection.";
+          desc = "Apply with Nixup over the configured connection. Use adb over USB to stay connected during Tailscale restarts.";
         };
       }];
     }) [ "build" "update" "security-update" "clean" ] ++ [

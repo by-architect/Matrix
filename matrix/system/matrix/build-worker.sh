@@ -372,8 +372,14 @@ stop_if_asked
 if [[ -n $phone ]]; then
   # Nixup builds and applies in one command. The stop command reads its
   # progress from the log to leave the phone alone once files are sent.
-  pmc limited nix run "$repo#nixup-rebuild" -- switch --flake "$repo#$host" --target-host "$phone"
-  exit 0
+  rc=0
+  pmc limited nix run "$repo#nixup-rebuild" -- switch --flake "$repo#$host" --target-host "$phone" || rc=$?
+  # The phone can keep applying the profile after SSH drops. Never replay it automatically.
+  if [[ $rc == 255 && $phone == "$host" && ! -e $log.stop ]] && grep -qxF "== Sending it to the phone" "$log"; then
+    echo "SSH to $host may have dropped during a service restart. Check the last apply with matrix health check-android."
+    echo "If the switch has stopped and needs a retry, connect $host by USB and run matrix build $host adb."
+  fi
+  exit "$rc"
 fi
 pmc limited sudo -n "$MATRIX_SYSTEM_JOB" build
 # From here on the system changes. Keep the lock until this job ends.

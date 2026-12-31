@@ -241,6 +241,8 @@ Each NixOS host needs the updated `matrix` command, `pmc` and vault access. Host
 
 For Android, `matrix build logos` and `matrix build samsung` run Nixup in the background on the computer and apply the result to the phone. Use `matrix build samsung adb` for a USB cable.
 
+Restarting Tailscale can interrupt SSH while the phone continues applying changes. If the build exits with 255 after sending the configuration, run `matrix health check-android` when the phone reconnects. Check the generation time, last apply and services before retrying. If Logos needs another build once the switch has stopped, connect it by USB and run `matrix build logos adb`.
+
 Logos restarts every day at **03:00 local time**, even when asleep. In [the phone settings](hosts/logos/default.nix), change `services.daily-reboot.time` to another 24-hour time or set `services.daily-reboot.enable` to `false`, then run `matrix build logos`. A missed restart waits until the next day. After a restart, unlock the phone once so apps such as Element can receive messages.
 
 #### Automatic cleanup
