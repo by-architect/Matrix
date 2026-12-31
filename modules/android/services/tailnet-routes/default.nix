@@ -74,7 +74,7 @@ in
         printf '%s|00|' "$out"
       }
 
-      tun2socks -device tun://${device} -proxy socks5://${socks} -loglevel warn &
+      tun2socks --device tun://${device} --proxy socks5://${socks} --loglevel warn &
       echo $! > ${run}/tun2socks.pid
       : > ${run}/hosts
       dnsmasq --keep-in-foreground --conf-file=/dev/null --no-resolv --no-hosts --no-poll \

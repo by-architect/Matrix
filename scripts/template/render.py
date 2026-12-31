@@ -461,6 +461,10 @@ EVERY_MACHINE_SETTINGS = r'''
   # Inside, use system-helper hosts and system-helper journalctl -b -p err.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.
 
+  # Import ../../matrix/system/matrix-test for a disposable local NixOS VM.
+  # services.test-vm.user = user;
+  # Run matrix-test build in a Matrix checkout, then matrix-test logs build.
+
   # With matrix/system/matrix, `ls | matrix-copy` or `matrix-copy < file.md`
   # copies here and to available clipboards on trusted machines that allow
   # each other access through matrix.machine.access. Ordinary copies from
