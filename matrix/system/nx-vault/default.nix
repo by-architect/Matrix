@@ -47,13 +47,14 @@ let
     name = "matrix-config";
     displayName = "matrix config";
     description = "Edit an existing host in Vaultwarden. Changes take effect on the next build.";
-    usage = "matrix config <host> [main/host | main/matrix | module | --pick]";
+    usage = "matrix config <host> [main/host | main/matrix | module | --pick | --nvim]";
     help = [
       {
         section = "Commands";
         items = [
           { action = "<host>"; desc = "Open the combined host, user, machine and module JSONC in Vim"; }
           { action = "<host> --pick"; desc = "Choose main/host, main/matrix or any compatible module with fzf"; }
+          { action = "<host> --nvim"; desc = "Edit several sections together in Neovim. Enter opens a file and - returns to the index"; }
           { action = "<host> main/host"; desc = "Edit the trusted root Nix module. Migrated hosts require this module"; }
           { action = "<host> main/matrix"; desc = "Edit host, user and machine JSONC, including sync, Syncthing and logs"; }
           { action = "<host> <module>"; desc = "Edit one module by name or path, such as modules/home-manager/apps/glab"; }
@@ -69,12 +70,13 @@ let
           { action = "-vault"; desc = "Use a key- item name or its vault ID. Never type a secret here."; }
           { action = "password-vault"; desc = "Use key-<host>-password or key-<host>-hashed-password for a hash"; }
           { action = "adbKey-vault"; desc = "Use key-<host>-adb with the public key from ~/.android/adbkey.pub in pub"; }
+          { action = ":wqa"; desc = "In --nvim save all edits together. Use :w to add a new module with its defaults or :cq to cancel everything"; }
           { action = ":wq"; desc = "Save and quit. Use :q! to abandon unsaved changes."; }
           { action = "MATRIX_CONFIG_REPO"; desc = "Matrix checkout to scan, normally ~/Matrix"; }
         ];
       }
     ];
-    runtimeInputs = [ pkgs.vim pkgs.nix pkgs.fzf ];
+    runtimeInputs = [ pkgs.vim pkgs.neovim pkgs.nix pkgs.fzf ];
     text = ''
       if [ "$#" -eq 0 ] || help_wanted "$@"; then help_output; exit 0; fi
       export NIX_PATH="nixpkgs=${pkgs.path}"
@@ -100,7 +102,7 @@ let
           { action = "key add <name>"; desc = "Enter a key or generate one with --generate hex:64"; }
           { action = "key edit <name>"; desc = "Replace a key or change only --generate or --expiry"; }
           { action = "key remove <name>"; desc = "Move a key to the trash after confirmation"; }
-          { action = "renew [item…]"; desc = "Renew named items or review those expiring within 30 days"; }
+          { action = "renew [item…]"; desc = "Renew items by name (including names from key list) or review those expiring within 30 days"; }
         ];
       }
       {

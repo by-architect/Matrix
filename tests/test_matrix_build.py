@@ -458,6 +458,7 @@ class MatrixBuild(unittest.TestCase):
         for args, expected in [(["config", "phone"], ["phone"]),
                                (["config", "mjolnir", "ntfy"], ["mjolnir", "ntfy"]),
                                (["config", "nebuchadnezzar", "--pick"], ["nebuchadnezzar", "--pick"]),
+                               (["config", "nebuchadnezzar", "--nvim"], ["nebuchadnezzar", "--nvim"]),
                                (["help", "config"], ["--help"])]:
             self.assertEqual(self.call(*args, CONFIG_CLI=str(launcher)).splitlines(), expected)
         self.call("build", CONFIG_RC="17", code=17)

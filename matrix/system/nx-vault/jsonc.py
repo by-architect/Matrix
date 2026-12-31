@@ -142,8 +142,8 @@ class ConfigText:
             result = result[:start] + text + result[end:]
         return ConfigText(result) if edits else self
 
-    def module(self, path):
-        _, start, end = self.members(self.modules())[path]
+    def module(self, path, offsets=None):
+        _, start, end = (offsets or self.members(self.modules()))[path]
         return self.text[start:end].replace("\n    ", "\n")
 
     @staticmethod

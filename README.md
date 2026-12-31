@@ -2024,11 +2024,19 @@ Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to se
 ```sh
 matrix config workstation
 matrix config workstation --pick
+matrix config workstation --nvim
 matrix config workstation main/matrix
 matrix config workstation main/host
 matrix config workstation modules/home-manager/apps/glab
 matrix config workstation earlyoom
 ```
+
+Use `--nvim` to edit several files in one Neovim session. The index lists `main/matrix.jsonc`, `main/host.nix` and every compatible module. The labels show which modules were enabled, disabled or new when you opened the editor.
+
+- Search with `/` and press Enter on a row to edit it. Press `-` in Normal mode to return to the index. Each buffer keeps its edits.
+- Write a new module with `:w` to add it with its defaults. Browsing a file leaves it out of the vault.
+- Use `:wqa` to write all changed buffers and exit. Matrix validates the written files together and saves the host note once. If validation fails, you can reopen the files to correct them.
+- Use `:cq` to cancel the entire session, including earlier `:w` writes. A normal exit applies written files. Neovim runs without user plugins, swap, backups or persistent undo. Matrix removes the private temporary files on exit.
 
 Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
 
@@ -2109,7 +2117,9 @@ The room list on mjolnir stores the local part of each Matrix room ID, including
 
 `matrix vault create-key list` shows installed makers and discovers keys by the `key-` prefix, including keys without an expiry or a generation rule. Run `matrix vault create-key demo` or `matrix vault create-key key-demo` to refresh a saved key. An installed maker takes precedence over a short name.
 
-**Deezer** — Run `matrix vault create-key deezer`. Sign in to Deezer, copy the value of the `arl` cookie from your browser and paste it at the hidden prompt. The command updates `key-deezer` or the key field of the older Deezer login. Rebuild the machines that use the cookie, then check with `sm music lists login`.
+Use `matrix vault renew key-demo` to confirm a replacement and set its expiry. Use the full name from `matrix vault key list` even when the key is stored on a website login. Run `matrix vault renew` without names to review items expiring within 30 days.
+
+**Deezer** — Run `matrix vault renew key-deezer` or `matrix vault create-key deezer`. Sign in to Deezer, copy the value of the `arl` cookie from your browser and paste it at the hidden prompt. Both commands update `key-deezer` or the key field of the older Deezer login. Rebuild the machines that use the cookie, then check with `sm music lists login`.
 
 The `generate` field controls the next refresh. For example, `matrix vault key edit demo --generate https://example.invalid/keys` changes the method and keeps the current key.
 
