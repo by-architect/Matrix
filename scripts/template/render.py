@@ -421,6 +421,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
   # Run matrix config <name> --pick to choose a section with fzf.
   # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
+  # Set top-level "enabled": false to exclude this host from Matrix. Rebuild active peers.
+  # Under host, "adbKey-vault": "key-<name>-adb" reads only the public key in pub.
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
   # Run matrix config <name> main/host to edit the root Nix module.
