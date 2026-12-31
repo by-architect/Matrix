@@ -121,7 +121,7 @@ in
     esac
     exec /bin/notmuch "$@"
   '';
-  # Vim has no separate desktop config. Match the portable Neovim options.
+  # Match the portable Neovim options and share Vim's clipboard shortcuts.
   vimConfig = pkgs.writeText "vimrc" ''
     set nocompatible
     let g:netrw_banner = 0
@@ -147,6 +147,7 @@ in
     nnoremap Q <nop>
     nnoremap <leader>o <C-w>v
     nnoremap <leader>b <C-w>s
+    ${builtins.readFile ../../home-manager/apps/vim/clipboard.vim}
   '';
   tmuxConfig = if !(tmux ? sharedConfig) then null else pkgs.writeText "tmux.conf" (with tmux; ''
     set -g default-terminal "${terminal}"

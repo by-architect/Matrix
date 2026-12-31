@@ -16,6 +16,15 @@
 # Alt+Enter focuses a pending question. Press Ctrl+G to open the draft
 # in Neovim, then Vj"+y to copy two lines to the desktop clipboard.
 #
+# The base terminal profile includes Vim. To install it separately, use
+#   imports = [ ../../modules/home-manager/apps/vim ];
+# Type "+y after selecting text or "+yy to copy the current line.
+#
+#   imports = [ ../../modules/home-manager/apps/tmux ];
+# Press Alt+O to split the window and Alt+H to move back. Blue arrows point
+# into the focused pane. The blue box left of the clock shows the short hostname.
+# With Matrix zsh, Alt+0 reloads tmux and rereads .zshrc at each open prompt.
+#
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing user app.
 #
@@ -237,6 +246,9 @@ in
 # programs.vdirsyncer.nextcloudUrl = …;                   # The Nextcloud CalDAV address, ending in /remote.php/dav/
 # programs.vdirsyncer.nextcloudUser = "";                 # Nextcloud user name to log in as
 # programs.vdirsyncer.statePath = …;                      # Where vdirsyncer keeps its sync state between runs
+#
+# ---- modules/home-manager/apps/vim -------------------------------------
+# Vim with clipboard shortcuts for selections and lines
 #
 # ---- modules/home-manager/apps/wezterm ---------------------------------
 # The WezTerm terminal

@@ -65,4 +65,5 @@ let
     else if system == "nix" && systems != [ ] then throw "matrix config: expected Home Manager modules"
     else wrap (if system == "nix" then configure homes else host) source;
 in
-if migrated || extra == [ ] then base else { imports = [ base ] ++ extra; }
+if !(settings.enabled or true) then throw "matrix config: ${hostName} is disabled"
+else if migrated || extra == [ ] then base else { imports = [ base ] ++ extra; }

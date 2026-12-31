@@ -27,6 +27,7 @@ let
     claudeOrange = "#d97757";
     fg = "#c6c6c6";
     fgDim = "#8a8d95";
+    inactivePane = "#141415";
     surface = "#2a2a2a";
     surfaceAlt = "#33363e";
     warning = "#d18f52";
@@ -359,9 +360,7 @@ in
         # Status bar length
         set -g status-left-length 100
         set -g status-right-length 100
-        # Left side - empty (windows will be here by default)
-        # set -g status-left \'\'
-        # Right side - just time in 24h format
+        # Session name before the window list
         set -g status-left '#[fg=${ui.fg},bg=${ui.surface},bold] #S #[fg=${ui.surface},bg=${ui.bgAlt}]'
         # Window status styling
         set -g window-status-style fg='${ui.fgDim}',bg='${ui.bgAlt}'
@@ -374,9 +373,14 @@ in
         set -g @command-spinner '${spinner "◐" "◓" "◑" "◒"}'
         set -g window-status-format '${windowFormat}'
         set -g window-status-current-format '${windowFormat}'
-        # Pane border styling
+        # Point into the focused pane even when an app paints its own background.
+        set -g pane-border-indicators arrows
+        set -g pane-border-lines heavy
         set -g pane-border-style fg='${ui.border}'
-        set -g pane-active-border-style fg='${ui.accent}'
+        set -g pane-active-border-style fg='${ui.accent}',bold
+        set -g window-style bg='${ui.inactivePane}'
+        # "default" would inherit the inactive background from window-style.
+        set -g window-active-style bg=terminal
         # Message styling
         set -g message-style bg='${ui.surface}',fg='${ui.fg}'
         # Clock mode color
@@ -409,7 +413,9 @@ in
         bind -n M-q detach-client
         bind -n M-r command-prompt "rename-window '%%'"
         bind -n M-R command-prompt "rename-session '%%'"
-        bind -n M-0 source-file ~/.config/tmux/tmux.conf
+        # TMUX is socket,server-pid,session. Notify only shells on this server.
+        # Open each FIFO read/write so an exited shell can't block the writer.
+        bind -n M-0 source-file ~/.config/tmux/tmux.conf \; run-shell 'for pipe in "''${TMUX%,*}".zsh-*; do [ -p "$pipe" ] || continue; echo reload 1<>"$pipe"; done'
         bind -n M-s copy-mode \; send-keys ?
 
         # Windows
@@ -432,8 +438,8 @@ in
         bind -n M-8 select-window -t 8
         bind -n M-9 select-window -t 9
 
-        # Override status-right styling (after plugins load)
-        set -g status-right '#[fg=${ui.fgDim},bg=${ui.surfaceAlt}] %H:%M #[fg=${ui.fg},bg=${ui.surface}] %d-%m-%Y '
+        # Short hostname of the tmux server, then local time and date.
+        set -g status-right '#[fg=${ui.bgAlt},bg=${ui.accent},bold] #h #[fg=${ui.fgDim},bg=${ui.surfaceAlt},nobold] %H:%M #[fg=${ui.fg},bg=${ui.surface}] %d-%m-%Y '
 
         #copy-mode
         setw -g mode-keys vi

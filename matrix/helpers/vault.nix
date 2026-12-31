@@ -159,7 +159,7 @@ let
       key = named.${name} or { };
       # Public halves can be installed with mode 0644. Never fall back to
       # the private half when the referenced item has no public key.
-      value = if builtins.elem field [ "publicKey" "allowedSigningKey" ]
+      value = if builtins.elem field [ "publicKey" "allowedSigningKey" "adbKey" ]
         then key.pub or "" else key.key or "";
     in if key._archived or false || !builtins.isString value || value == "" then
       throw "matrix config: a referenced key is missing, empty or archived"
@@ -168,6 +168,7 @@ let
   # Keep every existing reader of host-<name> (including network-helper and
   # the host files) on the same view. Older notes still supply omitted fields.
   hostSettings = name: builtins.fromJSON (named."host-${name}".settings or "{}");
+  hostEnabled = name: (hostSettings name).enabled or true;
   # Only a migrated Matrix note can introduce a machine. Ignore unrelated
   # notes, aliases, and old partial overlays during inventory discovery.
   hostNames = builtins.concatMap (n:
@@ -177,7 +178,7 @@ let
       note = named.${n};
     in if match != null && (note.kind or "") == "note" && !(note._archived or false)
       && builtins.match "Matrix(/.*)?" (note.folder or "") != null
-      && ((hostSettings host).version or 1) == 2 then [ host ] else [ ]
+      && ((hostSettings host).version or 1) == 2 && hostEnabled host then [ host ] else [ ]
   ) (builtins.attrNames named);
   # nx-vault writes the trusted main/host module next to its private cache.
   # Refuse a stale file if a pull was interrupted between the two writes.
@@ -194,6 +195,8 @@ let
       match = builtins.match "host-(.+)" (canonical name);
       settings = hostSettings (builtins.head match);
       user = settings.user or { };
+      host = settings.host or { };
+      adb = host.adbKey-vault or null;
       migrated = (settings.version or 1) == 2;
       # Resolve the host's own reference before applying settings, including
       # any inherited login. Never let a module read a host note as a key.
@@ -213,9 +216,12 @@ let
       # fallback to a previous password after a migrated key is changed.
       base = if migrated then builtins.removeAttrs item [ "password" "hashedPassword" ] else item;
     in if match == null then item else base
-      // pick (settings.host or { }) [
+      // pick host [
         "description" "ip" "sshPort" "public" "adbKey" "adbPort" "hostKeyPub" "interface" "ipv4" "ipv6"
       ]
+      // (if host ? adbKey-vault then {
+        adbKey = if adb == null then null else configKey "adbKey" adb;
+      } else { })
       // pick user [ "fullName" ]
       // (if user ? name then { user = user.name; } else { })
       // credential "password"
@@ -223,7 +229,7 @@ let
   items = builtins.mapAttrs configured named;
 
   helpers = {
-    inherit items configKey hostSettings hostImports hostNames;
+    inherit items configKey hostSettings hostImports hostNames hostEnabled;
     available = present;
     # A field that holds a list as JSON (the Wi-Fi networks, the sudo rules: what is private but is no single
     # secret), read as Nix. `nx-vault set <item> <field>` stores one. A missing item or field stops the build and

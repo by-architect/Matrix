@@ -144,9 +144,12 @@ in
 
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
-  # Once the host file and vault note are ready, run matrix config <name> --migrate.
-  # Later builds use the vault. Run matrix config <name> --pick to choose a section with fzf.
+  # Run matrix config <name> --pick to choose a section with fzf.
+  # Run matrix config <name> --nvim to edit several files. Enter opens one and - returns to the index.
+  # Use :wqa to save all edits together or :cq to cancel the session.
   # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
+  # Set top-level "enabled": false to exclude this host from Matrix. Rebuild active peers.
+  # Under host, "adbKey-vault": "key-<name>-adb" reads only the public key in pub.
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
   # Run matrix config <name> main/host to edit the root Nix module.
@@ -1382,6 +1385,7 @@ in
       # ../../modules/home-manager/apps/tmux              # The terminal multiplexer, with this repo's keys, colors and plugins
       # ../../modules/home-manager/apps/todoman           # The `todo` task list in the terminal
       # ../../modules/home-manager/apps/vdirsyncer        # Keeps a local copy of the Nextcloud calendars and tasks
+      # ../../modules/home-manager/apps/vim               # Vim with clipboard shortcuts for selections and lines
       # ../../modules/home-manager/apps/wezterm           # The WezTerm terminal
       # ../../modules/home-manager/apps/zen               # The Zen web browser, the default for web pages and links when no
 

@@ -4,7 +4,7 @@
 from pathlib import Path
 
 
-HOST_FIELDS = ("description", "ip", "sshPort", "public", "adbKey", "adbPort", "hostKeyPub",
+HOST_FIELDS = ("description", "ip", "sshPort", "public", "adbPort", "hostKeyPub",
                "interface", "ipv4", "ipv6")
 USER_FIELDS = ("name", "fullName", "password-vault", "hashedPassword-vault")
 HOST_NIX = """{ config, lib, pkgs, ... }:
@@ -50,25 +50,20 @@ def check_nix(source):
         raise Failure(f"Invalid Nix{where}. Nothing changed.")
 
 
-def config_options(repo, host, module="", check=None, schemas=None, machine=None, migrate=None):
+def config_options(repo, host, module="", check=None, schemas=None, machine=None, all_defaults=False):
     # The checkout supplies declarations, never the live vault or any of
     # the host's credentials. Keep even edited JSON out of argv and stderr.
     program = repo / "matrix/system/nx-vault/config-options.nix"
     cmd = ["nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--json",
            str(program), "--argstr", "hostName", host, "--argstr", "module", module]
+    if all_defaults:
+        cmd += ["--arg", "allDefaults", "true"]
     if machine and "system" in machine:
         cmd += ["--argstr", "system", machine["system"]]
     env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NIX_PATH": os.getenv("NIX_PATH", ""),
            "MATRIX_VAULT_FILE": "/dev/null/matrix-vault", "MATRIX_VAULT_ACCESS": "/dev/null/matrix-access"}
     try:
         with tempfile.TemporaryDirectory(prefix="matrix-options-", dir=os.getenv("XDG_RUNTIME_DIR") or "/dev/shm") as work:
-            if migrate is not None:
-                # Only the names of imported modules and a placeholder user
-                # are needed to locate option declarations in the old file.
-                cmd += ["--argstr", "migrate", json.dumps(migrate)]
-                sample = Path(work, "sample.json")
-                sample.write_text(json.dumps({"version": 3, "items": {"host-" + host: {"user": "example"}}}))
-                env["MATRIX_VAULT_FILE"] = str(sample)
             if check is not None or schemas is not None:
                 path = Path(work, "options.json")
                 path.touch(mode=0o600)
@@ -117,6 +112,7 @@ def host_document(item, login):
         check_host(doc.data)
         return doc
     return ConfigText(json.dumps({
+        "enabled": True,
         "host": {k: item[k] for k in HOST_FIELDS if k in item},
         "user": login,
         # Editing one module must not pin the checkout's current sync and
@@ -137,6 +133,8 @@ def host_copy(item):
     host, user = doc.data.get("host"), doc.data.get("user")
     if isinstance(host, dict):
         copy.update({name: host[name] for name in HOST_FIELDS if name in host})
+        if "adbKey-vault" in host:
+            copy.pop("adbKey", None)
     if isinstance(user, dict):
         for field, target in (("name", "user"), ("fullName", "fullName")):
             if field in user:
@@ -162,10 +160,12 @@ def write_host_modules(copy):
 
 
 def check_host(doc):
-    for group, fields in (("host", HOST_FIELDS), ("user", USER_FIELDS)):
+    if not isinstance(doc.get("enabled", True), bool):
+        raise Failure("Host enabled must be true or false.")
+    for group, fields in (("host", HOST_FIELDS + ("adbKey", "adbKey-vault")), ("user", USER_FIELDS)):
         if not isinstance(doc.get(group), dict) or doc[group].keys() - set(fields):
             raise Failure(f"Check the {group} settings. Nothing changed.")
-    if (set(doc) - {"hostNix", "version"} != {"host", "user", "machine", "modules"}
+    if (set(doc) - {"hostNix", "version", "enabled"} != {"host", "user", "machine", "modules"}
             or not isinstance(doc["modules"], dict) or not isinstance(doc["machine"], dict)
             or not isinstance(doc.get("hostNix", ""), str)):
         raise Failure("Expected host, user, machine and modules objects. Nothing changed.")
@@ -177,7 +177,11 @@ def check_host(doc):
         raise Failure("Check the login name. Nothing changed.")
     if not isinstance(user.get("fullName", ""), str):
         raise Failure("The user's fullName must be a string.")
+    if "adbKey" in doc["host"] and "adbKey-vault" in doc["host"]:
+        raise Failure("Use only host.adbKey-vault for the ADB public key.")
     for key, value in doc["host"].items():
+        if key == "adbKey-vault" and value is None:
+            continue
         if key in ("sshPort", "adbPort"):
             if type(value) is not int or not 1 <= value <= 65535:
                 raise Failure("Host ports must be integers between 1 and 65535.")
@@ -236,7 +240,7 @@ def check_references(doc, opened, login):
                 if len(groups) == 1 and len(groups[0]) == 1:
                     item = groups[0][0][1]
                     if not item.get("_archived"):
-                        if key in ("publicKey-vault", "allowedSigningKey-vault"):
+                        if key in ("publicKey-vault", "allowedSigningKey-vault", "adbKey-vault"):
                             if not item.get("pub"):
                                 raise Failure("For public keys, choose a key- item with a public key field.")
                             material = item["pub"]
@@ -245,6 +249,7 @@ def check_references(doc, opened, login):
                         if isinstance(material, str) and material:
                             continue
             raise Failure("Use a unique, active key- item name or its vault ID in each -vault field.")
+    visit(doc["host"])
     visit(doc["user"])
     for spec in doc["modules"].values():
         visit(spec["options"])
@@ -265,7 +270,104 @@ def pick_config(host, paths):
     return selected
 
 
-def configure_host(host, module, pick=False, migrate=False):
+def edit_configs(host, sections, modules, validate):
+    """Stage the compatible sections privately for one Neovim session."""
+    try:
+        with tempfile.TemporaryDirectory(prefix="matrix-config-", dir=os.getenv("XDG_RUNTIME_DIR") or "/dev/shm") as work:
+            root = Path(work)
+            index = [f"Matrix {host}", "Enter opens a file    - returns here    / searches",
+                     ":w saves a buffer    :wqa applies saved edits    :cq cancels all",
+                     "Write a new module with :w to add it with its defaults.", ""]
+            files = {}
+            for section, text in sections.items():
+                filename = section + (".nix" if section == "main/host" else ".jsonc")
+                path = root / filename
+                if not path.resolve().is_relative_to(root.resolve()) or "\n" in filename or "\r" in filename:
+                    raise Failure("Invalid configuration path.")
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                path.touch(mode=0o600, exist_ok=False)
+                path.write_text(text.rstrip("\n") + "\n", encoding="utf-8")
+                files[section] = path, path.stat()
+                state = "main" if section.startswith("main/") else "new"
+                if section in modules:
+                    state = "on" if modules[section]["enabled"] else "off"
+                index.append(f"[{state}]".ljust(7) + filename)
+
+            for name, text in (("Matrix", "\n".join(index) + "\n"), ("editor.lua", CONFIG_EDITOR)):
+                path = root / name
+                path.touch(mode=0o600)
+                path.write_text(text, encoding="utf-8")
+            while True:
+                result = subprocess.run([
+                    "nvim", "-u", "NONE", "-n", "-i", "NONE", "--noplugin",
+                    "--cmd", "set hidden noswapfile nomodeline nobackup nowritebackup noundofile",
+                    "-c", "luafile editor.lua", "Matrix",
+                ], cwd=work, env=dict(os.environ, XDG_STATE_HOME=work, XDG_CACHE_HOME=work))
+                if result.returncode:
+                    raise Failure("Neovim exited without applying changes.")
+                edited = {}
+                for section, (path, before) in files.items():
+                    if path.is_symlink() or not path.is_file() or not path.resolve().is_relative_to(root.resolve()):
+                        raise Failure(f"Missing or unsafe file for {section}. Nothing changed.")
+                    after = path.stat()
+                    if (before.st_ino, before.st_mtime_ns) != (after.st_ino, after.st_mtime_ns):
+                        edited[section] = path.read_text(encoding="utf-8")
+                try:
+                    return validate(edited)
+                except Failure as error:
+                    if not sys.stdin.isatty() or not ask_yes(f"{error} Reopen the files to fix them?", default=True):
+                        raise
+    except (OSError, ValueError):
+        raise Failure("Could not edit the settings in Neovim. Nothing changed.") from None
+
+
+def matrix_view(doc, host, item, login, defaults, combined):
+    # Both editors keep executable Nix out of the JSONC. The main/matrix
+    # view also leaves the modules and their comments intact.
+    view, nix = doc.pop_field("hostNix")
+    view, version = view.pop_field("version")
+    modules = None
+    if not combined:
+        view, modules = view.pop_field("modules")
+    complete = view.complete_host(defaults, login)
+    old_host = doc.data["host"]
+    legacy_adb = old_host.get("adbKey", item.get("adbKey"))
+    if "adbKey-vault" not in old_host:
+        complete = complete.host_field("adbKey-vault", "host-" + host if legacy_adb else None, "adbKey")
+
+    def apply(edited):
+        if "settings" in item and edited.strip() == view.text.strip():
+            return doc
+        updated = ConfigText(edited)
+        if "hostNix" in updated.data or "version" in updated.data or (modules is not None and "modules" in updated.data):
+            raise Failure("Use main/host for Nix and a module path for module settings.")
+        address = updated.data.get("host")
+        if isinstance(address, dict):
+            if "adbKey" in address:
+                raise Failure("Use host.adbKey-vault with a public key item.")
+            if (legacy_adb and "adbKey-vault" not in old_host
+                    and address.get("adbKey-vault") == "host-" + host):
+                if "adbKey" in old_host:
+                    updated = updated.host_field("adbKey", legacy_adb, "adbKey-vault")
+                else:
+                    updated, _ = updated.pop_field("adbKey-vault", updated.members(updated.skip(0))["host"][1])
+        return updated.add_field("modules", modules).add_field("hostNix", nix).add_field("version", version)
+
+    return complete.text, apply
+
+
+def apply_host_nix(doc, edited):
+    if edited == doc.data.get("hostNix", ""):
+        return doc
+    if edited.strip():
+        check_nix(edited)
+    elif doc.data.get("version") == 2:
+        raise Failure("A migrated machine needs its main/host module. Nothing changed.")
+    doc, _ = doc.pop_field("hostNix")
+    return doc.add_field("hostNix", json.dumps(edited, ensure_ascii=False)) if edited.strip() else doc
+
+
+def configure_host(host, module, pick=False, nvim=False):
     repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
     if not re.fullmatch(r"[\w][\w.-]*", host) or host in ("add", "create", "remove"):
         raise Failure("Expected an existing host name.")
@@ -277,75 +379,86 @@ def configure_host(host, module, pick=False, migrate=False):
     check_note(item_id, item)
     login = host_login(host, item, opened)
     doc = host_document(item, login)
+    was_enabled = doc.data.get("enabled", True)
     migrated = doc.data.get("version") == 2
     if not migrated and not (repo / "hosts" / host / "default.nix").is_file():
         raise Failure("No migrated configuration or host file. Check the name or MATRIX_CONFIG_REPO.")
-    if migrate:
-        if migrated:
-            say(f"{host} is already migrated.")
-            return 0
-        return migrate_host(repo, host, doc, server, entry, device, opened, token, user_key, item_id, item)
     machine = doc.data["machine"]
-    selected = {}
     info = None
+    if pick or nvim:
+        info = config_options(repo, host, machine=machine, all_defaults=nvim)
     if pick:
-        info = config_options(repo, host, machine=machine)
         module = pick_config(host, info["paths"])
         if module is None:
             return 0
-    if module == "main/host":
-        original = doc.data.get("hostNix", HOST_NIX)
-        edited = edit_config(original, "nix")
-        if edited is None or edited == doc.data.get("hostNix", ""):
-            say("The settings are unchanged.")
-            return 0
-        if edited.strip():
-            check_nix(edited)
-        elif migrated:
-            raise Failure("A migrated machine needs its main/host module. Nothing changed.")
-        doc, _ = doc.pop_field("hostNix")
-        if edited.strip():
-            doc = doc.add_field("hostNix", json.dumps(edited, ensure_ascii=False))
-    elif module in (None, "main/matrix"):
-        # Keep executable Nix out of both JSONC views. main/matrix also
-        # leaves the entire modules object (including its comments) alone.
-        view, nix = doc.pop_field("hostNix")
-        view, version = view.pop_field("version")
-        modules = None
-        if module == "main/matrix":
-            view, modules = view.pop_field("modules")
-        defaults = config_options(repo, host, machine=machine if migrated else None)["machine"]
-        complete = view.complete_host(defaults, {} if migrated else login)
-        edited = edit_config(complete.text)
-        if edited is None or ("settings" in item and edited.strip() == view.text.strip()):
-            say("The settings are unchanged.")
-            return 0
-        doc = ConfigText(edited)
-        if "hostNix" in doc.data or "version" in doc.data or (modules is not None and "modules" in doc.data):
-            raise Failure("Use main/host for Nix and a module path for module settings.")
-        doc = doc.add_field("modules", modules).add_field("hostNix", nix).add_field("version", version)
-        selected = doc.data.get("modules", {})
-    else:
+
+    sections = {}
+    modules = doc.data["modules"]
+    if nvim or module in (None, "main/matrix"):
+        # Legacy defaults come from the checkout even if an older overlay
+        # already specifies a system. A migrated host needs no host file.
+        defaults = info if info and (migrated or not machine.get("system")) else config_options(
+            repo, host, machine=machine if migrated else None)
+        sections["main/matrix"], apply_matrix = matrix_view(
+            doc, host, item, {} if migrated else login, defaults["machine"], combined=not nvim and module is None)
+    if nvim or module == "main/host":
+        sections["main/host"] = doc.data.get("hostNix", HOST_NIX)
+    if nvim or module not in (None, "main/matrix", "main/host"):
         info = info or config_options(repo, host, machine=machine)
-        path = module_path(module, info["paths"])
-        exists = path in doc.data["modules"]
-        if exists:
-            original = doc.module(path)
-        else:
-            defaults = config_options(repo, host, module=path, machine=machine)
-            original = json.dumps({"enabled": True, "options": defaults}, ensure_ascii=False, indent=2)
-        edited = edit_config(original)
-        if edited is None or (exists and edited.strip() == original.strip()):
-            say("The settings are unchanged.")
-            return 0
-        updated = ConfigText(edited)
-        doc = doc.replace_module(path, updated)
-        selected = {path: updated.data}
-    check_host(doc.data)
-    check_references(doc.data, opened, login)
-    config_options(repo, host, check=selected, machine=doc.data["machine"])
-    save_config(server, entry, device, token, user_key, item_id, item, doc)
-    say(f"Saved for the next build of {host}.")
+        paths = info["paths"] if nvim else [module_path(module, info["paths"])]
+        offsets = doc.members(doc.modules())
+        for path in paths:
+            if path in modules:
+                sections[path] = doc.module(path, offsets)
+            else:
+                options = info["defaults"][path] if nvim else config_options(repo, host, module=path, machine=machine)
+                sections[path] = json.dumps({"enabled": True, "options": options}, ensure_ascii=False, indent=2)
+
+    def validate(edits):
+        # Apply main/matrix first so its hidden fields cannot overwrite other
+        # edits. Keep the original intact in case an edit needs correction.
+        updated = doc
+        selected = {}
+        for path, original in sections.items():
+            if path not in edits:
+                continue
+            edited = edits[path]
+            try:
+                if path == "main/matrix":
+                    updated = apply_matrix(edited)
+                elif path == "main/host":
+                    updated = apply_host_nix(updated, edited)
+                elif path not in modules or edited.strip() != original.strip():
+                    spec = ConfigText(edited)
+                    updated = updated.replace_module(path, spec)
+                    selected[path] = spec.data
+            except Failure as error:
+                raise Failure(f"{path}: {error}") from None
+        if updated is doc:
+            return None
+        check_host(updated.data)
+        check_references(updated.data, opened, login)
+        if "main/matrix" in edits:
+            selected = updated.data["modules"]
+        config_options(repo, host, check=selected, machine=updated.data["machine"])
+        return updated
+
+    if nvim:
+        updated = edit_configs(host, sections, modules, validate)
+    else:
+        path, original = next(iter(sections.items()))
+        edited = edit_config(original, "nix") if path == "main/host" else edit_config(original)
+        updated = None if edited is None else validate({path: edited})
+    if updated is None:
+        say("The settings are unchanged.")
+        return 0
+    save_config(server, entry, device, token, user_key, item_id, item, updated)
+    if not updated.data.get("enabled", True):
+        say(f"{host} is disabled. Rebuild its peers to remove it from their targets.")
+    elif not was_enabled:
+        say(f"{host} is enabled. Rebuild its peers to restore their links.")
+    else:
+        say(f"Saved for the next build of {host}.")
     return 0
 
 
@@ -361,7 +474,7 @@ def save_config(server, entry, device, token, user_key, item_id, item, doc):
 
     name = item["name"]
     edit_item(server, entry, token, user_key, item_id, name, update, expected=item)
-    verify_changes(server, entry, device, [(item_id, name, {"name": name, "settings": doc.text})])
+    verify_changes(server, entry, device, [(item_id, name, {"name": name, "settings": doc.text})], token=token)
 
 
 def changed_settings(host, item):
@@ -369,6 +482,8 @@ def changed_settings(host, item):
         return None
     doc = ConfigText(item["settings"])
     check_host(doc.data)
+    if not doc.data.get("enabled", True):
+        raise Failure(f"{host} is disabled. Enable it with matrix config {host} main/matrix before building.")
     modules = doc.data["modules"]
     if not modules:
         return None
@@ -402,15 +517,6 @@ def sync_host_config(host, server, entry, device, opened, left, token, user_key)
     item_id, item = found[0]
     configured = listed_servers()
     writable = configured and server == configured[0] and not is_bitwarden(server)
-    if writable and os.getenv("MATRIX_CONFIG_ACTION") in ("build", "update"):
-        check_note(item_id, item)
-        doc = host_document(item, host_login(host, item, opened))
-        if doc.data.get("version") != 2:
-            if left["unreadable"] or not re.fullmatch(r"[\w][\w.-]*", host):
-                raise Failure("Cannot safely migrate this host. Check the name and unreadable vault items.")
-            repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
-            migrate_host(repo, host, doc, server, entry, device, opened, token, user_key, item_id, item)
-            return True
     updated = changed_settings(host, item)
     if not updated:
         return False
@@ -431,26 +537,15 @@ def sync_host_config(host, server, entry, device, opened, left, token, user_key)
 
 def config_main():
     parser = argparse.ArgumentParser(prog="matrix config", description="Edit an existing host or one module in Vim.")
-    parser.add_argument("host", nargs="?")
+    parser.add_argument("host")
     parser.add_argument("module", nargs="?", help="main/host (Nix), main/matrix (JSONC), or a module name or path")
-    mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--pick", action="store_true", help="Choose a configuration with fzf")
-    mode.add_argument("--migrate", action="store_true", help="Import one host or all checkout hosts into Vaultwarden")
+    parser.add_argument("--pick", action="store_true", help="Choose a configuration with fzf")
+    parser.add_argument("--nvim", action="store_true", help="Edit multiple configurations in Neovim")
     args = parser.parse_args()
     try:
-        if args.module and (args.pick or args.migrate):
-            raise Failure("Choose a module, --pick or --migrate.")
-        if not args.host:
-            if not args.migrate:
-                raise Failure("Expected a host name.")
-            repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
-            hosts = sorted(path.parent.name for path in (repo / "hosts").glob("*/default.nix"))
-            if not hosts:
-                raise Failure("No checkout hosts to migrate. Check MATRIX_CONFIG_REPO.")
-            for host in hosts:
-                configure_host(host, None, migrate=True)
-            return 0
-        return configure_host(args.host, args.module, args.pick, args.migrate)
+        if sum((args.module is not None, args.pick, args.nvim)) > 1:
+            raise Failure("Choose a module, --pick or --nvim.")
+        return configure_host(args.host, args.module, args.pick, args.nvim)
     except Failure as error:
         say(f"matrix config: {error}")
         return 1

@@ -20,5 +20,20 @@ let
   section = name: if overrides ? ${name} then {
     ${name} = (base.${name} or { }) // overrides.${name};
   } else { };
+  given = base // overrides // section "sync" // section "logs";
+  # Omit references only for this evaluation. Re-enabling a host restores
+  # its links without rewriting any other host's saved settings.
+  inherit (vault) hostEnabled;
+  sync = given.sync or { };
+  hotspot = sync.hotspotHost or null;
+  keepPair = pair: builtins.all (side: !(side ? host) || hostEnabled side.host)
+    [ pair.source pair.target ];
 in
-base // overrides // section "sync" // section "logs"
+given
+// (if builtins.isList (given.access or null) then { access = builtins.filter hostEnabled given.access; } else { })
+// (if given ? sudoReaders then { sudoReaders = builtins.filter hostEnabled given.sudoReaders; } else { })
+// (if given ? sync then {
+  sync = sync
+    // (if hotspot != null && !(hostEnabled hotspot) then { hotspotHost = null; } else { })
+    // (if sync ? pairs then { pairs = builtins.filter keepPair sync.pairs; } else { });
+} else { })

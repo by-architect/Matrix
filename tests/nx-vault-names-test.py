@@ -32,6 +32,7 @@ v = types.ModuleType("vault")
 exec(compile(evaluate(f"import {TOOL} {{ hostConfig = true; }}"), TOOL, "exec"), v.__dict__)
 
 
+migration = runpy.run_path(str(ROOT / "scripts/migrate-hosts.py"))
 DESKTOP = ROOT / "modules/home-manager/desktop/dank-material-shell"
 seed_desktop = runpy.run_path(str(DESKTOP / "seed.py"))["seed"]
 
@@ -620,7 +621,7 @@ class VaultNames(unittest.TestCase):
             self.config("nebuchadnezzar", "--pick")
             edit.assert_not_called()
             self.config("nebuchadnezzar", "--pick")
-            self.assertEqual(set(json.loads(edit.call_args.args[0])), {"host", "user", "machine"})
+            self.assertEqual(set(json.loads(edit.call_args.args[0])), {"enabled", "host", "user", "machine"})
             self.config("nebuchadnezzar", "--pick")
             self.assertEqual(edit.call_args.args[1], "nix")
             self.config("nebuchadnezzar", "--pick")
@@ -628,6 +629,184 @@ class VaultNames(unittest.TestCase):
             self.config("nebuchadnezzar", "--pick", fail=True)
             self.assertEqual(edit.call_count, 3)
         self.assertFalse(self.writes)
+
+    def test_config_nvim_edits_many_buffers_in_one_verified_write(self):
+        source = """{
+          "version": 2, "hostNix": "{ ... }: { }", "enabled": true,
+          "host": {"adbKey-vault": null}, "user": {"name": "example"},
+          "machine": {"system": "nixos", "architecture": "x86_64"},
+          "modules": {
+            "modules/home-manager/apps/glab": {
+              // Keep the comment
+              "enabled": true, "options": {"programs": {"glab": {"token-vault": "key-example"}}}
+            },
+            "modules/system/apps/earlyoom": {"enabled":false,"options":{}}
+          }
+        }"""
+        item = self.add("matrix-host-nebuchadnezzar", fields=self.fields(settings=source))
+        self.add("key-example", fields=self.fields(key="hidden sample"))
+        run = subprocess.run
+        sessions = []
+
+        def nvim(argv, **kwargs):
+            if argv[0] != "nvim":
+                return run(argv, **kwargs)
+            root = Path(kwargs["cwd"])
+            sessions.append(root)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            index = (root / "Matrix").read_text()
+            self.assertIn("[on]   modules/home-manager/apps/glab.jsonc", index)
+            self.assertIn("[off]  modules/system/apps/earlyoom.jsonc", index)
+            self.assertIn("[new]  modules/server/ntfy.jsonc", index)
+            self.assertNotIn("modules/android/apps/amaze", index)
+            for file in root.rglob("*"):
+                if file.is_file():
+                    self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                    self.assertNotIn("hidden sample", file.read_text())
+            self.assertNotIn("modules", json.loads((root / "main/matrix.jsonc").read_text()))
+            self.assertEqual(json.loads((root / "modules/server/ntfy.jsonc").read_text())
+                             ["options"]["services"]["ntfy"]["port"], 8018)
+            # Run the packaged mappings and save real buffers, including
+            # unsaved edits kept while navigating back to the index.
+            (root / "test.lua").write_text(r'''
+              local api = vim.api
+              local function press(keys)
+                api.nvim_feedkeys(vim.keycode(keys), "mx", false)
+              end
+              local function open(path, ft)
+                assert(not vim.bo.modifiable)
+                assert(vim.fn.search(path .. "$") > 0, path .. vim.api.nvim_buf_get_name(0))
+                press("<CR>")
+                assert(vim.bo.filetype == ft, vim.bo.filetype)
+                assert(not vim.bo.swapfile and not vim.bo.undofile and not vim.bo.modeline)
+              end
+              open("main/matrix.jsonc", "jsonc")
+              vim.cmd([[%s/"example"/"alex"/]])
+              press("-")
+              open("main/host.nix", "nix")
+              api.nvim_buf_set_lines(0, 0, -1, false, {'{ ... }: { programs.zsh.enable = true; }'})
+              press("-")
+              open("apps/glab.jsonc", "jsonc")
+              vim.cmd([[%s/"enabled": true/"enabled": false/]])
+              press("-")
+              open("server/ntfy.jsonc", "jsonc")
+              vim.cmd([[%s/8018/8123/]])
+              press("-")
+              open("apps/docker.jsonc", "jsonc")
+              vim.cmd("write")
+              press("-")
+              open("apps/earlyoom.jsonc", "jsonc")
+              vim.cmd("wqa")
+            ''')
+            result = run([argv[0], "--headless", *argv[1:-1], "-c", "luafile test.lua", "-c", "cq", argv[-1]],
+                         capture_output=True, stdin=subprocess.DEVNULL, timeout=12, **kwargs)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            return result
+
+        with patch("subprocess.run", side_effect=nvim):
+            self.config("nebuchadnezzar", "--nvim")
+        self.assertEqual(len(sessions), 1)
+        self.assertFalse(sessions[0].exists())
+        self.assertEqual(self.writes, [item])
+        saved = v.open_item(self.ciphers[item], self.key, {})["settings"]
+        self.assertIn("// Keep the comment", saved)
+        self.assertIn('{"enabled":false,"options":{}}', saved)
+        doc = v.ConfigText(saved).data
+        self.assertEqual(doc["user"]["name"], "alex")
+        self.assertIn("programs.zsh.enable", doc["hostNix"])
+        modules = doc["modules"]
+        self.assertEqual(len(modules), 4)
+        self.assertFalse(modules["modules/home-manager/apps/glab"]["enabled"])
+        self.assertEqual(modules["modules/server/ntfy"]["options"]["services"]["ntfy"]["port"], 8123)
+        self.assertTrue(modules["modules/system/apps/docker"]["enabled"])
+
+    def test_config_nvim_no_partial_saves_or_implicit_imports(self):
+        item = self.add("host-samsung", fields=self.fields(user="example"))
+        run = subprocess.run
+        work = []
+
+        def nvim(argv, **kwargs):
+            if argv[0] != "nvim":
+                return run(argv, **kwargs)
+            root = Path(kwargs["cwd"])
+            work.append(root)
+            self.assertTrue((root / "modules/android/apps/amaze.jsonc").exists())
+            self.assertFalse((root / "modules/server/ntfy.jsonc").exists())
+            if mode != "quit":
+                (root / "main/host.nix").write_text("{" if mode == "nix" else "{ ... }: {}")
+                path = root / "modules/android/services/daily-reboot.jsonc"
+                if mode == "json":
+                    path.write_text("{")
+                elif mode == "type":
+                    path.write_text(path.read_text().replace('"03:00"', "45"))
+                else:
+                    path.write_text(path.read_text().replace("03:00", "04:12"))
+            return subprocess.CompletedProcess(argv, int(mode == "cancel"))
+
+        with patch("subprocess.run", side_effect=nvim):
+            for mode in ("quit", "cancel", "nix", "json", "type", "stale"):
+                if mode == "stale":
+                    self.stale = item
+                self.config("samsung", "--nvim", fail=mode != "quit")
+                if mode == "json":
+                    self.assertIn("daily-reboot", self.message)
+                if mode == "stale":
+                    self.assertIn("changed since", self.message)
+                self.assertFalse(work[-1].exists())
+                self.assertFalse(self.writes)
+        for flag in ("--pick", "main/matrix"):
+            self.config("samsung", "--nvim", flag, fail=True)
+            self.assertIn("Choose a module", self.message)
+
+    def test_config_nvim_reopens_invalid_edits_before_writing(self):
+        item = self.add("host-samsung", fields=self.fields(user="example"))
+        run = subprocess.run
+        sessions = []
+
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        def nvim(argv, **kwargs):
+            if argv[0] != "nvim":
+                return run(argv, **kwargs)
+            root = Path(kwargs["cwd"])
+            sessions.append(root)
+            self.assertFalse(self.writes)
+            host = root / "main/host.nix"
+            module = root / "modules/android/apps/amaze.jsonc"
+            if len(sessions) == 1:
+                module.write_text("{")
+                host.write_text("{ ... }: { }")
+            else:
+                self.assertEqual(len(sessions), 2)
+                self.assertEqual(host.read_text(), "{ ... }: { }")
+                self.assertEqual(module.read_text(), "{")
+                module.write_text('{"enabled":true,"options":{}}')
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(io, "StringIO", Terminal), patch("subprocess.run", side_effect=nvim), \
+                patch.object(v, "ask_yes", return_value=True) as prompt:
+            self.config("samsung", "--nvim")
+        prompt.assert_called_once()
+        self.assertEqual(sessions[0], sessions[1])
+        self.assertFalse(sessions[0].exists())
+        self.assertEqual(self.writes, [item])
+        saved = json.loads(self.saved("host-samsung")["settings"])
+        self.assertEqual(saved["hostNix"], "{ ... }: { }")
+        self.assertEqual(list(saved["modules"]), ["modules/android/apps/amaze"])
+
+    def migrate(self, *args, fail=False):
+        out = io.StringIO()
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache.parent),
+                        MATRIX_VAULT_ACCESS=v.ACCESS_FILE, MATRIX_VAULT_FILE=v.COPY_FILE), \
+                patch.object(v, "api_login", wraps=v.api_login) as login, \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = migration["main"](args, vault=v)
+        self.message = out.getvalue()
+        self.assertEqual(code, int(fail), self.message)
+        self.assertNotIn("hidden sample", self.message)
+        self.assertEqual(login.call_count, 1)
 
     def test_migrate_all_hosts_then_evaluate_without_a_hosts_directory(self):
         hosts = sorted(p.parent.name for p in (ROOT / "hosts").glob("*/default.nix"))
@@ -644,10 +823,10 @@ class VaultNames(unittest.TestCase):
         self.add("config-services", fields=self.fields(settings='{"card":"ABCD-1234"}'))
         self.cli("pull")
         before = json.loads(evaluate("builtins.toJSON (import ./matrix/helpers/machines.nix {})", self.cache))
-        self.config("--migrate")
+        self.migrate("--all")
         writes = list(self.writes)
         self.assertEqual(len(writes), len(hosts) + 3)
-        self.config("--migrate")
+        self.migrate("--all")
         self.assertEqual(self.writes, writes)
         self.cli("pull")
         for name in hosts:
@@ -719,28 +898,42 @@ class VaultNames(unittest.TestCase):
             cwd=ROOT, env=env, text=True)
         self.assertEqual(names.splitlines(), sorted(name for name in before if before[name]["system"] == "android"))
 
-    def test_only_regular_primary_builds_migrate_the_target_once(self):
-        phone = self.add("host-samsung", fields=self.fields(user="example"))
-        self.add("host-logos", fields=self.fields(user="example"))
+    def test_builds_never_run_the_one_time_migration(self):
+        self.add("host-samsung", fields=self.fields(user="example", password="hidden sample"))
         with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="samsung", MATRIX_CONFIG_REPO=str(ROOT),
-                        MATRIX_CONFIG_ACTION="security-update", XDG_RUNTIME_DIR=str(self.cache.parent)):
-            self.cli("pull")
-            self.assertFalse(self.writes)
-            os.environ["MATRIX_CONFIG_ACTION"] = "build"
-            v.write_private(v.SERVERS_FILE, ["https://primary.example.invalid", SERVER])
-            self.cli("pull")
-            self.assertFalse(self.writes)
-            with patch.object(v, "fetch", side_effect=v.Unreachable("offline")):
+                        XDG_RUNTIME_DIR=str(self.cache.parent)):
+            for action in ("build", "update", "security-update"):
+                # Older installed workers may still export the action.
+                os.environ["MATRIX_CONFIG_ACTION"] = action
                 self.cli("pull")
                 self.assertNotIn("settings", self.saved("host-samsung"))
-            v.write_private(v.SERVERS_FILE, [SERVER])
-            self.cli("pull")
-            self.assertEqual(self.writes, [phone])
-            self.assertNotIn("settings", self.saved("host-logos"))
-            self.assertEqual(json.loads(self.saved("host-samsung")["settings"])["version"], 2)
-            os.environ["MATRIX_CONFIG_ACTION"] = "update"
-            self.cli("pull")
-            self.assertEqual(self.writes, [phone])
+                self.assertFalse(self.writes)
+        for host_config in ("true", "false"):
+            program = evaluate(f"import {TOOL} {{ hostConfig = {host_config}; }}")
+            self.assertNotIn("migrate_host", program)
+            self.assertNotIn("--migrate", program)
+            self.assertNotIn("MATRIX_CONFIG_ACTION", program)
+
+    def test_migration_resumes_after_login_limit_and_skips_completed_hosts(self):
+        completed = ("logos", "mjolnir", "nebuchadnezzar")
+        for host in completed:
+            doc = {"version": 2, "host": {}, "hostNix": "{ ... }: {}",
+                   "machine": {"system": "nixos", "architecture": "x86_64"},
+                   "user": {"name": "example"}, "modules": {}}
+            self.add("matrix-host-" + host, fields=self.fields(settings=json.dumps(doc)))
+        osiris = self.add("matrix-host-osiris", fields=self.fields(user="example", hashedPassword="hidden sample"))
+        phone = self.add("matrix-host-samsung", fields=self.fields(user="example"))
+        self.http.side_effect = lambda *args, **kw: (429, {"message": "Too many login requests"})
+        self.migrate("--all", fail=True)
+        self.assertIn("Too many login requests", self.message)
+        self.assertNotIn("refused the API key", self.message)
+        self.assertEqual(self.http.call_count, 1)
+        self.assertFalse(self.writes)
+        self.http.side_effect = self.request
+        self.migrate("--all")
+        self.assertEqual(self.writes, [self.saved("key-osiris-hashed-password")["_id"], osiris, phone])
+        for host in completed:
+            self.assertIn(f"Skipping {host}", self.message)
 
     def test_migrate_preserves_comments_overrides_and_extra_nix(self):
         source = """{
@@ -753,7 +946,7 @@ class VaultNames(unittest.TestCase):
           }
         }"""
         host = self.add("matrix-host-samsung", fields=self.fields(settings=source, password="hidden sample"))
-        self.config("samsung", "--migrate")
+        self.migrate("samsung")
         text = v.open_item(self.ciphers[host], self.key, {})["settings"]
         self.assertIn('/* login */ "key-samsung-password"', text)
         self.assertIn("// keep disabled", text)
@@ -764,22 +957,22 @@ class VaultNames(unittest.TestCase):
         self.assertFalse(spec["enabled"])
         self.assertFalse(spec["options"]["programs"]["tailscale"]["tailnetOnly"])
         self.config("samsung", "main/host", stdin="", fail=True)
-        self.config("samsung", "--migrate")
+        self.migrate("samsung")
         self.assertEqual(len(self.writes), 2)
 
     def test_login_migration_refuses_collision_and_recovers_after_interruption(self):
         host = self.add("host-samsung", fields=self.fields(user="example", password="hidden sample"))
         other = self.add("key-samsung-password", fields=self.fields(key="other"))
-        self.config("samsung", "--migrate", fail=True)
+        self.migrate("samsung", fail=True)
         self.assertIn("key-samsung-password", self.message)
         self.assertFalse(self.writes)
         self.ciphers.pop(other)
         self.reject = host
-        self.config("samsung", "--migrate", fail=True)
+        self.migrate("samsung", fail=True)
         self.assertEqual(self.writes, [other])
         self.assertNotIn("settings", v.open_item(self.ciphers[host], self.key, {}))
         self.reject = None
-        self.config("samsung", "--migrate")
+        self.migrate("samsung")
         self.assertEqual(self.writes, [other, host])
 
     def test_config_vim_only_opens_selected_json_and_keeps_the_other_settings(self):
@@ -807,7 +1000,8 @@ class VaultNames(unittest.TestCase):
                 self.assertEqual(doc["user"]["name"], "old")
                 self.assertEqual(doc["user"]["password-vault"], "host-samsung")
                 self.assertIsNone(doc["user"]["hashedPassword-vault"])
-                self.assertEqual(doc["host"], {"ip": "192.0.2.1"})
+                self.assertEqual(doc["host"], {"ip": "192.0.2.1", "adbKey-vault": None})
+                self.assertIs(doc["enabled"], True)
                 self.assertEqual(doc["machine"]["access"], "none")
                 doc["user"].update(name="riley", **{"password-vault": "key-demo"})
                 doc["machine"]["consumableNetwork"] = True
@@ -935,7 +1129,8 @@ class VaultNames(unittest.TestCase):
 
         def editor(text):
             doc = json.loads(text)
-            self.assertEqual(doc["host"]["adbKey"], "example-public")
+            self.assertEqual(doc["host"]["adbKey-vault"], "host-nebuchadnezzar")
+            self.assertNotIn("example-public", text)
             self.assertIsNone(doc["user"]["password-vault"])
             doc["user"]["password-vault"] = key
             return json.dumps(doc)
@@ -948,6 +1143,162 @@ class VaultNames(unittest.TestCase):
           data = (import ./matrix/helpers/host-data.nix {}).nebuchadnezzar;
         in assert data.adb.publicKey == "example-public";
            assert v.host-nebuchadnezzar.password == "hidden sample"; "ok" """, self.cache), "ok")
+
+    def test_host_switch_controls_inventory_monitor_and_build_targets(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="example", ip="192.0.2.1"))
+        self.add("host-samsung", fields=self.fields(user="example", ip="192.0.2.2"))
+        self.add("host-osiris", fields=self.fields(user="example", ip="192.0.2.3", public=True))
+        self.add("matrix-host-logos", fields=self.fields(user="example", ip="192.0.2.4"))
+        self.migrate("--disable", "osiris")
+        self.assertFalse(json.loads(self.saved("host-osiris")["settings"])["enabled"])
+        writes = self.writes.copy()
+        self.migrate("--disable", "osiris")
+        self.assertEqual(self.writes, writes)
+        # A legacy host with a checkout file can be disabled too.
+        with patch.object(v, "edit_config", side_effect=lambda text: text.replace('"enabled": true', '"enabled": false', 1)):
+            self.config("logos", "main/matrix")
+        self.assertIn("disabled", self.message)
+        with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="logos"):
+            self.cli("pull", fail=True)
+        self.assertIn("disabled", self.message)
+        self.cli("pull")
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          hostName = "nebuchadnezzar";
+          net = (import ./matrix/helpers/network-helper.nix {}).forHost hostName;
+          machines = import ./matrix/helpers/machines.nix {};
+          m = machines.${hostName};
+          mod = import ./matrix/system/matrix {
+            lib = lib // { mkMerge = builtins.head; getExe = _: ""; };
+            config = {
+              networking = { inherit hostName; };
+              services.matrix.monitor.enable = false;
+              programs.nx-vault.cli = "";
+            };
+            pkgs = {
+              writeText = name: text: if builtins.elem name
+                [ "matrix-hosts.json" "matrix-devices.json" "matrix-build-targets.json" ]
+                then "registry@" + name + "@" + text + "@" else "";
+              writeTextFile = _: "";
+              writeShellApplication = app: app.text;
+            };
+          };
+        in assert !(machines ? osiris || machines ? logos);
+           assert !(net.hosts ? logos || net.publicHosts ? osiris);
+           assert !(net.canReach hostName "osiris" || net.canReach "logos" hostName);
+           assert net.hostAt "192.0.2.3" == null;
+           assert m.sync.hotspotHost == null;
+           mod.config.services.matrix.package"""
+        script = evaluate(expr, self.cache)
+
+        def registry(name):
+            return json.loads(script.split("registry@matrix-" + name + ".json@")[1].split("@")[0])
+
+        self.assertEqual([h["hostName"] for h in registry("hosts")], ["nebuchadnezzar"])
+        self.assertEqual([h["hostName"] for h in registry("devices")], ["nebuchadnezzar", "samsung"])
+        self.assertEqual(list(registry("build-targets")), ["samsung"])
+        for name in ("osiris", "logos"):
+            with patch.object(v, "edit_config", side_effect=lambda text: text.replace('"enabled": false', '"enabled": true', 1)):
+                self.config(name, "main/matrix")
+        self.assertEqual(evaluate("""let net = import ./matrix/helpers/network-helper.nix {};
+          in assert net.canReach "nebuchadnezzar" "osiris" && net.hosts ? logos; "ok" """, self.cache), "ok")
+
+    def test_disabled_links_are_skipped_without_editing_peers(self):
+        source = json.dumps({"user": {"name": "example"}, "host": {}, "modules": {}, "machine": {
+            "access": ["logos", "samsung"], "sudoReaders": ["logos"],
+            "sync": {"pairs": [{"source": {"host": "logos"}, "target": {}},
+                               {"source": {}, "target": {"host": "logos"}},
+                               {"source": {}, "target": {"host": "samsung"}}]}}})
+        self.add("host-nebuchadnezzar", fields=self.fields(settings=source))
+        self.add("host-samsung", fields=self.fields(user="example"))
+        self.add("host-logos", fields=self.fields(user="example"))
+        self.config("logos", "main/matrix", stdin=json.dumps({
+            "enabled": False, "user": {"name": "example"}, "machine": {}, "host": {}}))
+        result = evaluate("""let
+          n = (import ./matrix/helpers/network-helper.nix {}).forHost "nebuchadnezzar";
+          m = n.self.machine;
+          manager = import ./matrix/home/sync-backup-manager {
+            lib = import <nixpkgs/lib>;
+            hostName = "nebuchadnezzar";
+            pkgs = {};
+            config.services.sync-backup-manager = {
+              pairs = [{ name = "skip"; source.host = "logos"; target = {}; interval = "1h"; }];
+              backups = [];
+              notify.enable = false;
+            };
+          };
+        in assert manager.config.systemd.user.services == {};
+           builtins.toJSON [n.self.access m.sudoReaders (map (p: p.target.host) m.sync.pairs)]""", self.cache)
+        self.assertEqual(json.loads(result), [["samsung"], [], ["samsung"]])
+        self.assertEqual(self.saved("host-nebuchadnezzar")["settings"], source)
+        for enabled in (0, "false", None):
+            self.config("logos", "main/matrix", fail=True, stdin=json.dumps({
+                "enabled": enabled, "user": {"name": "example"}, "machine": {}, "host": {}}))
+            self.assertIn("enabled", self.message)
+
+    def test_adb_migration_upgrades_existing_hosts_and_uses_only_public_material(self):
+        source = """{
+          "version": 2, "hostNix": "{ ... }: {}", "modules": {}, "enabled": false,
+          "host": {"adbKey": /* trust */ "example-public"}, "user": {"name": "example"},
+          "machine": {"system": "nixos", "architecture": "x86_64", "access": "all"}
+        }"""
+        laptop = self.add("matrix-host-nebuchadnezzar", fields=self.fields(settings=source))
+        self.add("host-logos", fields=self.fields(user="example", adbKey="phone-public"))
+        self.migrate("nebuchadnezzar", "logos")
+        writes = self.writes.copy()
+        self.migrate("nebuchadnezzar", "logos")
+        self.assertEqual(self.writes, writes)
+        saved = v.open_item(self.ciphers[laptop], self.key, {})["settings"]
+        self.assertNotIn("example-public", saved)
+        self.assertNotIn("adbKey", self.saved("host-logos"))
+        self.assertIn('/* trust */ "key-nebuchadnezzar-adb"', saved)
+        self.assertFalse(v.ConfigText(saved).data["enabled"])
+        self.assertEqual(self.saved("key-nebuchadnezzar-adb")["pub"], "example-public")
+        self.assertEqual(self.saved("key-logos-adb")["pub"], "phone-public")
+        trusted = """let
+          lib = import <nixpkgs/lib>;
+          hostName = "logos";
+          module = import ./matrix/helpers/configured-host.nix { inherit lib hostName; system = "android"; };
+          args = { inherit lib hostName; };
+          body = module (builtins.mapAttrs (n: _: args.${n} or {}) (lib.functionArgs module));
+        in builtins.toJSON body.android.adb.trustedKeys"""
+        self.assertEqual(json.loads(evaluate(trusted, self.cache)), ["phone-public"])
+        self.cli("item", "edit", "key-logos-adb", "pub", stdin="rotated")
+        other = self.add("key-other", fields=self.fields(key="hidden sample", publicKey="other-public"))
+        self.add("key-private", fields=self.fields(key="hidden sample"))
+
+        def editor(text):
+            self.assertNotIn("example-public", text)
+            return text.replace('"key-nebuchadnezzar-adb"', json.dumps(other)).replace('"enabled": false', '"enabled": true')
+
+        with patch.object(v, "edit_config", side_effect=editor):
+            self.config("nebuchadnezzar")
+        self.assertEqual(self.writes[-1], laptop)
+        self.assertEqual(json.loads(evaluate(trusted, self.cache)), ["other-public", "rotated"])
+        self.assertEqual(evaluate("""let net = import ./matrix/helpers/network-helper.nix {};
+          in assert net.hosts.nebuchadnezzar.adbKey == "other-public";
+             assert net.hosts.logos.adbKey == "rotated"; "ok" """, self.cache), "ok")
+        for host in ({"adbKey": "raw"}, {"adbKey-vault": "key-private"}, {"adbKey-vault": "key-missing"}):
+            self.config("nebuchadnezzar", "main/matrix", fail=True, stdin=json.dumps({
+                "host": host, "machine": v.ConfigText(source).data["machine"], "user": {"name": "example"}}))
+        with patch.object(v, "edit_config", side_effect=lambda text: text.replace('"key-logos-adb"', "null")):
+            self.config("logos", "main/matrix")
+        self.assertEqual(evaluate("""let n = import ./matrix/helpers/network-helper.nix {};
+          in assert n.hosts.logos.adbKey == null; "ok" """, self.cache), "ok")
+
+    def test_adb_migration_refuses_collisions_and_resumes(self):
+        host = self.add("host-samsung", fields=self.fields(user="example", adbKey="example-public"))
+        key = self.add("key-samsung-adb", fields=self.fields(pub="other-public"))
+        self.migrate("samsung", fail=True)
+        self.assertIn("key-samsung-adb", self.message)
+        self.assertFalse(self.writes)
+        self.ciphers.pop(key)
+        self.reject = host
+        self.migrate("samsung", fail=True)
+        self.assertEqual(self.writes, [key])
+        self.reject = None
+        self.migrate("samsung")
+        self.assertEqual(self.writes, [key, host])
 
     def test_main_matrix_combines_legacy_settings_with_real_host_lists_and_preserves_modules(self):
         source = """{
@@ -967,7 +1318,7 @@ class VaultNames(unittest.TestCase):
 
         def editor(original):
             doc = v.ConfigText(original).data
-            self.assertEqual(set(doc), {"host", "user", "machine"})
+            self.assertEqual(set(doc), {"enabled", "host", "user", "machine"})
             self.assertEqual(doc["host"]["ip"], "192.0.2.6")
             machine = doc["machine"]
             self.assertEqual(machine["system"], "nixos")

@@ -345,11 +345,9 @@ if [[ -f $script ]]; then
   tool="$(mktemp --suffix=.py)"
   nix-instantiate --store dummy:// --eval --strict --raw --argstr file "$script" \
     -E '{ file }: import (/. + file) { }' > "$tool"
-  # The checkout's reader can migrate this target on a regular build.
-  # Security trials only reconcile existing options.
+  # Reconcile options for modules already saved on this target.
   stop_if_asked
   NX_VAULT_TOOL="$tool" MATRIX_CONFIG_REPO="$repo" MATRIX_CONFIG_BUILD_HOST="$host" \
-    MATRIX_CONFIG_ACTION="$action" \
     NIX_PATH="${MATRIX_CONFIG_NIX_PATH:-${NIX_PATH:-}}" nx-vault pull
   stop_if_asked
 else

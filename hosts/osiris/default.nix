@@ -338,6 +338,7 @@ in
       ../../matrix/home/ssh
       ../../modules/home-manager/apps/tmux           # (also saves the sessions at shutdown)
       ../../modules/home-manager/apps/nvim
+      ../../modules/home-manager/apps/vim
       ../../matrix/home/fct
       # ../../modules/home-manager/apps/python
     ];

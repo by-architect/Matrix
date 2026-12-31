@@ -684,6 +684,8 @@ def api_login(server, entry, device):
     if status == 200 and isinstance(answer, dict) and answer.get("access_token"):
         return answer["access_token"], answer
     message = error_text(status, answer)
+    if status == 429 or "too many login requests" in message.lower():
+        raise Failure(f"Too many login requests to {label(server)}. Wait for the rate limit to clear and try again.")
     if status in (400, 401) and "invalid_client" in str(answer).lower() + message.lower():
         message += " (the API key was changed or deleted: nx-vault setup sets it up again)"
     raise Failure(f"{label(server)} refused the API key: {message}")
@@ -974,9 +976,10 @@ def copy_of(opened, server, left):
 
 # ---------------------------------------------------------------- pull
 
-def fetch(server, entry, device):
+def fetch(server, entry, device, *, token=None):
     """One vault's items, opened: (opened [(id, item)], left, token, user key)."""
-    token, _ = api_login(server, entry, device)
+    if token is None:
+        token, _ = api_login(server, entry, device)
     api, _ = endpoints(server)
     status, sync = request("GET", api + "/sync?excludeDomains=true", token=token, timeout=90)
     if status != 200 or not isinstance(sync, dict):
@@ -2119,8 +2122,8 @@ def import_settings(text, apply=False):
 
 ${builtins.readFile ./manage.py}
 ${builtins.readFile ./jsonc.py}
+CONFIG_EDITOR = ${builtins.toJSON (if hostConfig then builtins.readFile ./config-editor.lua else "")}
 ${builtins.readFile ./config.py}
-${builtins.readFile ./migrate.py}
 
 # ---------------------------------------------------------------- main
 

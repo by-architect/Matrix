@@ -1,6 +1,6 @@
 # Evaluated from the checkout by matrix config with a dummy store and no
 # private vault. Machine paths use placeholders in the editor.
-{ hostName, module ? "", checkFile ? "", schemaFile ? "", system ? "", migrate ? "" }:
+{ hostName, module ? "", checkFile ? "", schemaFile ? "", system ? "", allDefaults ? false }:
 let
   lib = import <nixpkgs/lib>;
   machine = if system != "" then (import ../../helpers/machines.nix { defaultsOnly = true; }) // { inherit system; }
@@ -15,32 +15,7 @@ let
   check = path: spec: if !(catalog ? ${path}) then throw "unknown module" else
     registry.configure (_: ref: ref) path (spec // { enabled = true; }) { };
 in
-if migrate != "" then
-  let
-    file = ../../../hosts + "/${hostName}/default.nix";
-    host = import file;
-    args = builtins.mapAttrs (name: _:
-      if name == "lib" then lib else if name == "hostName" then hostName
-      else throw "host-dependent value") (builtins.functionArgs host);
-    body = host args;
-    # Ask Nix where a declared option was set. Never evaluate the value.
-    # The caller only moves self-contained assignments from these lines.
-    locate = source: schema: builtins.mapAttrs (key: child:
-      let
-        name = lib.removeSuffix "-vault" key;
-        pos = builtins.unsafeGetAttrPos name source;
-      in if builtins.isList child then
-        if pos != null && pos.file == toString file then pos.line else null
-      else let group = builtins.tryEval (source.${key} or { });
-           in locate (if group.success && builtins.isAttrs group.value then group.value else { }) child
-    ) schema;
-    home = body.home-manager.users.example or { };
-    options = path:
-      let source = if catalog.${path} != "home" || machine.system == "nix" then body
-                   else if builtins.isFunction home then home { config = { }; } else home;
-      in locate source (registry.schema path);
-  in lib.genAttrs (builtins.fromJSON migrate) options
-else if schemaFile != "" then
+if schemaFile != "" then
   lib.genAttrs (builtins.fromJSON (builtins.readFile schemaFile)) (path:
     if catalog ? ${path} then registry.schema path else throw "unknown module")
 else if checkFile != "" then
@@ -63,4 +38,6 @@ else if module != "" then
 else {
   paths = builtins.attrNames catalog;
   inherit machine;
+} // lib.optionalAttrs allDefaults {
+  defaults = lib.mapAttrs (path: _: registry.defaults path) catalog;
 }

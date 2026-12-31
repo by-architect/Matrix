@@ -182,6 +182,12 @@ You can run the command on a server without a desktop. It uses the SSH names con
 
 Offline hosts and missing clipboards are skipped. The command succeeds quietly if at least one clipboard accepts the input.
 
+#### Copy from Vim
+
+Select text with `v` or whole lines with `V`, then type `"+y`. To copy the current line, type `"+yy`. Plain `y` and deletes stay inside Vim.
+
+Vim copies to the local Wayland or X11 clipboard without sharing the text with the group. Over SSH and in project or named shells, it uses the terminal's clipboard instead. The terminal must allow OSC 52 clipboard writes.
+
 #### Build and clean a host
 
 Run these commands from any folder. Leave off the host name to work on the current machine.
@@ -1382,7 +1388,7 @@ Syncthing follows the same Data Saver switch as scheduled file copies and checks
 
 Tabs that match the session's project use the default white text. Orange dots spin while Codex or Claude is working, including in OpenShell. A split window shows the dots if either pane has a working assistant. Codex keeps its usual white completion alert.
 
-The rotating circle marks a foreground command on the host. Leaving a shell, editor, or assistant open keeps the tab quiet. Press **Alt+0** to reload the settings in a running tmux server.
+The rotating circle marks a foreground command on the host. Leaving a shell, editor, or assistant open keeps the tab quiet.
 
 </details>
 
@@ -1999,9 +2005,15 @@ Run `matrix vault pull` before using a server script or a manual build. The rebu
 
 #### Migrate existing hosts
 
-After installing the updated Matrix command, the first `matrix build` or `matrix update` with access to the primary Vaultwarden migrates the target host before evaluation. Security updates, backups and offline builds skip migration. Run `matrix config --migrate` to move all checkout hosts immediately, or `matrix config workstation --migrate` to move just one. Use a trusted, current checkout in `~/Matrix` or set `MATRIX_CONFIG_REPO`. Each host needs an existing `host-<host>` note in the Matrix folder.
+Run the [one-time migration script](scripts/migrate-hosts.py) from a trusted checkout on a machine with access to the primary Vaultwarden. The script uses the vault client from that checkout, so you can run it before rebuilding. Builds, updates and vault pulls never start the migration. Each host needs an existing `host-<host>` note in the Matrix folder.
 
-Migration works one host at a time. It reads the original host files, keeps saved overrides and comments, and verifies each write. If interrupted, rerun the command. It skips completed hosts. An existing password or hash is copied to `key-workstation-password` or `key-workstation-hashed-password` and verified before the host starts using it. A conflicting key stops migration. Explicit key choices stay in place. The old login fields remain for rollback. Change the dedicated key for future password updates.
+```sh
+./scripts/migrate-hosts.py --all
+```
+
+To move only selected hosts, pass their names instead of `--all`, for example `./scripts/migrate-hosts.py workstation server`. The script signs in once for the whole batch and verifies each write. If interrupted, rerun the same command. It skips completed hosts and can move an inline ADB public key on an already migrated host without replacing its Nix or module settings. Use `./scripts/migrate-hosts.py workstation --disable server` to migrate both machines and leave the server disabled. This only needs the checkout and Vaultwarden. Neither machine needs to be online. If Vaultwarden reports too many login requests, wait for the limit to clear before retrying.
+
+Migration preserves saved overrides and comments. It copies an existing password or hash to `key-workstation-password` or `key-workstation-hashed-password` and verifies the key before the host starts using it. A conflicting key stops migration. Explicit key choices stay in place. The old login fields remain for rollback. Change the dedicated key for future password updates.
 
 The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to turn the pulled settings into a Nix module. Migrated hosts are discovered from the vault even without a host directory. Unmigrated machines continue to use their checkout files. Keep the original files until you have verified the migrated builds. Editing an old host file after migration has no effect.
 
@@ -2012,19 +2024,37 @@ Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to se
 ```sh
 matrix config workstation
 matrix config workstation --pick
+matrix config workstation --nvim
 matrix config workstation main/matrix
 matrix config workstation main/host
 matrix config workstation modules/home-manager/apps/glab
 matrix config workstation earlyoom
 ```
 
+Use `--nvim` to edit several files in one Neovim session. The index lists `main/matrix.jsonc`, `main/host.nix` and every compatible module. The labels show which modules were enabled, disabled or new when you opened the editor.
+
+- Search with `/` and press Enter on a row to edit it. Press `-` in Normal mode to return to the index. Each buffer keeps its edits.
+- Write a new module with `:w` to add it with its defaults. Browsing a file leaves it out of the vault.
+- Use `:wqa` to write all changed buffers and exit. Matrix validates the written files together and saves the host note once. If validation fails, you can reopen the files to correct them.
+- Use `:cq` to cancel the entire session, including earlier `:w` writes. A normal exit applies written files. Neovim runs without user plugins, swap, backups or persistent undo. Matrix removes the private temporary files on exit.
+
 Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
+
+The top-level `"enabled": true` applies to the whole host. Older notes default to enabled. Set it to `false` in `matrix config server main/matrix` to keep the configuration while excluding the host from Matrix. You can still edit it and set it back to `true`. The `enabled` flag inside a module only controls that import.
+
+Rebuild the active peers after a change. Their installed commands use the host list from their last build. Disabled hosts disappear from monitor, health checks, logs, remote build targets, SSH links, ADB trust lists and sync jobs. Saved links return when the host is enabled again and peers rebuild. Check any custom Nix that directly names the disabled host or its address. Matrix cannot rewrite arbitrary commands or URLs.
 
 After migration the editor shows `"password-vault": "key-workstation-password"` under `user` for a stored login password. A hash uses `hashedPassword-vault`. An unused field stays `null`. Before migration the same fields may refer to `host-workstation`.
 
 To supply a separate password, run `matrix vault key add workstation-password` and enter it at the hidden prompt. Set `user.password-vault` to `"key-workstation-password"` in `matrix config workstation main/matrix`. For a host that uses `hashedPassword`, store the hash and set `user.hashedPassword-vault` instead. Explicit key references take precedence. Prefer names when using a backup vault, since its item IDs can differ.
 
-`host.adbKey` holds the public key from `~/.android/adbkey.pub` that Android devices trust. Keep the private `adbkey` file on the computer.
+For Android debugging, set `"adbKey-vault": "key-workstation-adb"` under `host`. Matrix reads only the item's `pub` field. Use `null` for a machine without an ADB public key. The migration script moves an existing public key into this item and verifies it before switching the reference. Before that move the editor shows `host-workstation` for an existing key. Keep the private `adbkey` file on the computer.
+
+To add a new public key, run the following on the computer whose key Android should trust. Use `item edit` in place of `item add` for a replacement. Rebuild the affected Android devices to update their trust lists.
+
+```sh
+matrix vault item add key-workstation-adb pub < ~/.android/adbkey.pub
+```
 
 Paths can start with `${home}`, `${homeOf:server}` (replace `server` with another host’s name), or `${cardRoot}` for the phone’s SD card. Matrix resolves these at build time. A saved list or Syncthing folder map replaces the whole corresponding value. Use `[]` or `{}` to clear it. Rebuild peers that read changed shared settings.
 
@@ -2352,6 +2382,10 @@ Commands: `:ws-tab-route tor|vpn:NAME|dns|off`, `:ws-route tor|vpn:NAME|dns|off`
 
 <details>
 <summary><h3>tmux</h3></summary>
+
+Press **Alt+0** to reload tmux and reread `.zshrc` in every Matrix zsh shell on that tmux server. A shell running a command waits until you return to the prompt. Unfinished input stays in place.
+
+After installing this shortcut for the first time, press **Alt+0** to load the new binding. In zsh shells that were already open, run `source "${ZDOTDIR:-$HOME}/.zshrc"` once to enable future reloads.
 
 </details>
 
