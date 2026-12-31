@@ -9,8 +9,10 @@ let
   outputs = pkgs.writeShellApplication {
     name = "umbriel-outputs";
     runtimeInputs = [ package pkgs.jq ];
-    runtimeEnv.SCALES = builtins.toJSON cfg.monitors;
-    text = builtins.readFile ./outputs.sh;
+    text = ''
+      SCALES=${lib.escapeShellArg (builtins.toJSON cfg.monitors)}
+      ${builtins.readFile ./outputs.sh}
+    '';
   };
   numbers = lib.range 1 10;
   workspace = i: let name = toString i; in

@@ -6,8 +6,10 @@ let
   outputs = pkgs.writeShellApplication {
     name = "niri-outputs";
     runtimeInputs = [ pkgs.niri pkgs.jq ];
-    runtimeEnv.SCALES = builtins.toJSON cfg.monitors;
-    text = builtins.readFile ./outputs.sh;
+    text = ''
+      SCALES=${lib.escapeShellArg (builtins.toJSON cfg.monitors)}
+      ${builtins.readFile ./outputs.sh}
+    '';
   };
   output = name: scale: {
     output = {

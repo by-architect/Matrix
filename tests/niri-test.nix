@@ -134,7 +134,8 @@ pkgs.runCommand "niri-config-test" {
   ln -s "$umbriel" "$XDG_CONFIG_HOME/umbriel/config.toml"
   umbriel config validate
   bash ${./player-volume-test.sh} ${../modules/home-manager/desktop/main/niri/player-volume.sh}
-  bash ${./niri-outputs-test.sh} ${../modules/home-manager/desktop/main/niri/outputs.sh}
-  bash ${./umbriel-outputs-test.sh} ${../modules/home-manager/desktop/main/umbriel/outputs.sh}
+  # Exercise the complete startup scripts, including the scale data supplied by Nix.
+  bash ${./niri-outputs-test.sh} ${home.config.wayland.windowManager.niri.settings.spawn-at-startup}
+  bash ${./umbriel-outputs-test.sh} ${builtins.head settings.general.autostart}
   touch "$out"
 ''

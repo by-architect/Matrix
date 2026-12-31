@@ -1,8 +1,14 @@
 #!/usr/bin/env bash
 # Only change modes and fallback scaling at connection time.
 set -euo pipefail
-script=${1:-"$(dirname "$0")/../modules/home-manager/desktop/main/umbriel/outputs.sh"}
-export SCALES='{"eDP-1":1.6,"DP-2":1,"*":1.6}'
+if (( $# )); then
+    # The packaged script must supply its own scales.
+    script=$1
+    unset SCALES
+else
+    script="$(dirname "$0")/../modules/home-manager/desktop/main/umbriel/outputs.sh"
+    export SCALES='{"eDP-1":1.6,"DP-2":1,"*":1.6}'
+fi
 umbriel() {
     case "$*" in
         "subscribe outputs")
