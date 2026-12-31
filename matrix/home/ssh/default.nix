@@ -25,6 +25,8 @@
 #      keys back here (programs.ssh.acceptedHosts = vault.json "ssh-known_hosts"
 #      "hosts";). The vault is fetched first, so a key another machine filed
 #      meanwhile stays; off the tailnet the import tries again.
+#   5. Connects to GitHub over SSH on port 443 so Git works on networks
+#      that block port 22. Existing GitHub remote URLs stay the same.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/matrix/home/ssh ];
 #              with the key pair and the known hosts: programs.ssh = { privateKey = vault."ssh-main".key;
@@ -222,6 +224,13 @@ in
       enable = true;
       enableDefaultConfig = false;
       settings = hostBlocks // sudoBlocks // {
+        "github.com" = {
+          HostName = "ssh.github.com";
+          Port = 443;
+          User = "git";
+          # Both endpoints use the same keys. Check the existing known_hosts entry.
+          HostKeyAlias = "github.com";
+        };
         "*" = {
           ControlMaster = "auto";
           ControlPath = "~/.ssh/cm-%r@%h:%p";
