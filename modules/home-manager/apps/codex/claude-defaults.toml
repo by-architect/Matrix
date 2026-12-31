@@ -12,6 +12,8 @@ vim_mode_default = true
 # Ctrl+V, Esc and Shift+Tab (change mode) are already handled by Codex.
 # Alt+Y also reaches Codex when the terminal takes Ctrl+Shift+C.
 [tui.keymap.global]
+# Leave Ctrl+L unbound in Codex.
+clear_terminal = []
 copy = ["ctrl-shift-c", "alt-y"]
 # tmux sends F6 for Shift+H in Normal mode. Global letters also capture typing.
 open_agents = ["f6"]
