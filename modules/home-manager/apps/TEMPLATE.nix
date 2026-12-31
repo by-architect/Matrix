@@ -19,6 +19,7 @@
 #   imports = [ ../../modules/home-manager/apps/tmux ];
 # Press Alt+O to split the window and Alt+H to move back. Blue arrows point
 # into the focused pane. The blue box left of the clock shows the short hostname.
+# With Matrix zsh, Alt+0 reloads tmux and rereads .zshrc at each open prompt.
 #
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing user app.

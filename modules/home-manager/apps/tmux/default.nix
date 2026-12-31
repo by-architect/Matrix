@@ -413,7 +413,9 @@ in
         bind -n M-q detach-client
         bind -n M-r command-prompt "rename-window '%%'"
         bind -n M-R command-prompt "rename-session '%%'"
-        bind -n M-0 source-file ~/.config/tmux/tmux.conf
+        # TMUX is socket,server-pid,session. Notify only shells on this server.
+        # Open each FIFO read/write so an exited shell can't block the writer.
+        bind -n M-0 source-file ~/.config/tmux/tmux.conf \; run-shell 'for pipe in "''${TMUX%,*}".zsh-*; do [ -p "$pipe" ] || continue; echo reload 1<>"$pipe"; done'
         bind -n M-s copy-mode \; send-keys ?
 
         # Windows
