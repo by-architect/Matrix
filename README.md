@@ -364,41 +364,88 @@ The shell can edit **all checkouts under `Matrix/branches`** at `/sandbox/Projec
 
 The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. From anywhere else the shell opens in `/sandbox` for diagnostics. If you first create `Matrix/branches` after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
 
-#### Test builds in a local NixOS VM
+#### Reserve a NixOS test environment
 
-On **mjolnir** and **nebuchadnezzar**, run `matrix-test` from the host terminal or inside `matrix shell config`. Each machine starts its own VM on the first connection. The configured developer and the agent in that shell have **root access inside the guest**. Host diagnostics still use `system-helper`.
-
-From a Matrix checkout, try these commands.
+Run `matrix-test` from a host terminal or in `matrix shell config` on **mjolnir** or **nebuchadnezzar**. A new shell starts no VM. Ask the agent to use a test environment when you want a guest. For example, “Build this checkout in minimal and show the build log” or “Open Niri, test the shortcut and take a screenshot.”
 
 ```sh
-matrix-test start
+matrix-test list
 matrix-test build
-matrix-test logs build
+matrix-test status
 matrix-test run id
-matrix-test run nix eval --impure --file tests/matrix-test-vm.nix
+matrix-test logs build
 matrix-test logs -b -u nix-daemon -n 50
-matrix-test shell
+matrix-test stop
 ```
 
-- `matrix-test build` copies the current checkout and builds the test guest's NixOS system. It streams the output and returns the build's exit code. For other targets use `matrix-test build nixpkgs#hello` or `matrix-test build .#myPackage` in a project that provides that output.
-- `matrix-test sync` replaces the guest's `/work` with the current Git checkout. Both sync and build include uncommitted edits and new files visible to Git. They skip deleted files, ignored new files, `.git`, submodule contents and `secrets/`. Check for sensitive files before copying. The VM has its own Nix store and receives no host vault or hardware configuration. Use fixtures for tests that need those inputs.
-- `matrix-test run COMMAND ...` and `matrix-test shell` use the existing `/work`. Use `exit` to leave the terminal. All sessions on the same machine share one guest. Finish a build before replacing its checkout.
-- `matrix-test logs` accepts guest `journalctl` options, including `-f`. While `matrix-test start` waits for SSH, follow startup in another host terminal with `journalctl -b -fu matrix-test-vm.service`. Inside the config shell, use `system-helper journalctl -b -u matrix-test-vm.service -n 30`. These startup logs remain available even if QEMU exits before the guest boots.
-- `matrix-test stop` powers off the guest and **discards its files, build cache and logs**. The next connection starts fresh. A host reboot or restart of the VM service also clears the guest.
+For a new reservation, the client compares available RAM, CPU load and free disk on the local host and configured peers. Unavailable peers are skipped. The host checks capacity again while assigning an idle disk or creating another. Only the requesting shell can operate its running guest. Commands in that shell reuse the reservation, even if another host becomes less busy. A failed launch releases it. `list` shows hosts, disk names and occupancy without starting VMs. `status` shows your own reservation.
 
-To add it to another NixOS host, use this in `hosts/<name>/default.nix` with the same local user as OpenShell.
+| Profile | What starts on request |
+| --- | --- |
+| `minimal` (default) | One headless NixOS guest for builds and commands |
+| `server` | A headless guest with Docker, PostgreSQL, Redis and SQLite tools |
+| `desktop` | An Xfce desktop with automatic login |
+| `hyprland`, `niri` | The selected Wayland session with software rendering |
+| `network` | Two headless guests connected by a private network |
+
+`matrix-test start`, `shell`, `run`, `sync`, `build` and `test` request a guest when needed. Use the profile after the action, as in `matrix-test shell server`. `matrix-test` alone opens a root shell in minimal. Use `run -- COMMAND` to run a program whose name matches a profile. A separate `matrix shell config COMMAND` is a one-command session. Open an interactive shell for work across commands.
+
+**Build and test code.** `sync`, `build` and `test` replace the guest's `/work` with the current Git checkout. The copy includes changed and new files. It skips ignored new files, deleted files, submodule contents, `.git`, `secrets/`, `.ssh/`, `.gnupg/`, `.env` and local `.env` overrides. The checkout is never mounted. Check for other sensitive files before copying. Use fixtures in place of host hardware and vault data. The guest has its own writable Nix store. `run` and `shell` reuse the existing copy.
+
+```sh
+matrix-test build server
+matrix-test build nixpkgs#hello
+matrix-test test visual
+matrix-test test network
+matrix-test test tests/my-nixos-test.nix
+matrix-test start network
+matrix-test --node 2 run network ping -c 1 192.168.76.1
+matrix-test stop network
+```
+
+With no build arguments, `build` builds the selected guest configuration from the Matrix checkout. Additional arguments go to `nix build`. The two [NixOS test examples](tests/matrix-test-scenarios.nix) run inside the headless guest. The visual example launches a nested Xfce machine, checks text with OCR, types into a dialog and copies `matrix-test-visual.png` back to the current folder. The network example checks HTTP between two test machines. Nested tests can be slow without nested KVM. For interactive network work, node 1 uses `192.168.76.1` and node 2 uses `192.168.76.2`.
+
+**Inspect a desktop.** Only graphical profiles provide SPICE, screenshots and input. Wait for the desktop to finish logging in after SSH becomes available. Key names follow QEMU key codes. Click coordinates are percentages of the screen.
+
+```sh
+matrix-test start desktop
+matrix-test key desktop ctrl alt t
+matrix-test click desktop 50 50
+matrix-test screenshot desktop screen.png
+matrix-test view desktop
+```
+
+Use `view` in a graphical host terminal. To watch and control an agent's guest from a separate terminal, run `matrix-test share desktop` in the owning shell, then `matrix-test view --ticket` on the host and paste the private ticket. A ticket grants desktop access until replaced or the reservation ends. No host window opens automatically. `logs` reads the guest journal. For startup failures check `system-helper --host NAME journalctl -b -u matrix-test-vm.service -n 30` in the config shell.
+
+**Save and release.** The first start prepares a shared read-only store image for that profile. Each guest has its own growing QCOW2 overlay. `stop desktop` releases one reservation. Plain `stop` and exiting the owning shell release all its guests, keeping the disks, files and build caches. A lost connection also releases the guest after the heartbeat timeout. A later reservation may reuse that disk. Keep private data out of it.
+
+```sh
+matrix-test create review desktop
+matrix-test snapshot review clean
+matrix-test run --env review hostname
+matrix-test restore review clean
+matrix-test stop review
+matrix-test list
+```
+
+Snapshots and restores shut down the selected guest or pair, then restart it. Save open work first. **Restoring replaces later disk changes.** Snapshots cover writable disks. The read-only system image follows the current host configuration, so an upgrade can change which system boots with a saved disk. For a specific saved disk use `matrix-test start HOST/NAME` from the list. Use `--env NAME` after `run`, `logs` or `build` for a custom name. **`matrix-test destroy HOST/NAME` deletes a stopped disk and all its snapshots.**
+
+**Add another host.** In `hosts/<name>/default.nix`, set the same local user as OpenShell. The following resource limits are defaults per guest. The network profile counts twice.
 
 ```nix
 imports = [ ../../matrix/system/matrix-test ];
 services.test-vm = {
   inherit user;
   cores = 2;
-  memorySize = 4096;
-  diskSize = 65536;
+  memorySize = 4096; # MiB
+  diskSize = 65536;  # MiB, sparse
+  maxGuests = 4;
+  # Optional trusted Matrix host with the same module installed
+  # peers.builder = { inherit (net.peers.builder) ip user sshPort; };
 };
 ```
 
-Only the user is required. The example shows the defaults in MiB for memory and the growing disk. QEMU uses KVM when available. The first connection can take several minutes while the service creates the guest's store image. The client uses a private Unix socket and a dedicated key generated on the host. There is no host SSH port for the VM, forwarded agent or shared filesystem. The VM can download build inputs from the internet using public DNS (Quad9 and Cloudflare). The service blocks loopback, link-local, private and Tailscale address ranges with systemd IP filters.
+The shell receives a Unix socket. The host relay uses a fixed SSH receiver on explicitly configured peers. Peer access requires the configured user's `~/.ssh/id_rsa` and a known SSH host key for the peer address and port. Only a temporary public key goes into each guest. The guest can fetch build inputs using public DNS. The VM service blocks loopback, private, link-local and Tailscale ranges with systemd IP filters. Host diagnostics remain under `system-helper`.
 
 #### Read-only system help
 

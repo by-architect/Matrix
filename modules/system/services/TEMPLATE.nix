@@ -10,7 +10,7 @@
 #
 # Example: imports = [ ../../modules/system/services/test-vm ];
 #          services.test-vm.user = user;
-# This starts a disposable NixOS guest on the first local SSH connection.
+# No guest starts until requested. Each shell reserves its own guest.
 # In Matrix, import ../../matrix/system/matrix-test to include the client.
 #
 # Nothing imports this file, so it cannot switch on by accident. At the end:
@@ -200,10 +200,12 @@ in
 # services.snapcast.user = …;                             # Whose sound is streamed: the machine's main user
 #
 # ---- modules/system/services/test-vm -----------------------------------
-# An on-demand NixOS build machine with a private local SSH socket
-# services.test-vm.cores = 2;                             # Virtual CPU cores
-# services.test-vm.diskSize = 65536;                      # Maximum size of the disposable guest disk in MiB
+# A pool of NixOS guests reserved on request by individual shells
+# services.test-vm.cores = 2;                             # Virtual CPU cores per guest
+# services.test-vm.diskSize = 65536;                      # Maximum size of each sparse guest disk in MiB
+# services.test-vm.maxGuests = 4;                         # Maximum running VMs on this host, including both network nodes
 # services.test-vm.memorySize = 4096;                     # Guest memory in MiB
-# services.test-vm.user = …;                              # Local user with root access to the test guest
+# services.test-vm.peers = { };                           # Other hosts that accept test reservations over SSH
+# services.test-vm.user = …;                              # Local user with root access to the test guests
 #
 # ==== END GENERATED OPTION LIST ====

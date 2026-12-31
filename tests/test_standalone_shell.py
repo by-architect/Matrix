@@ -279,6 +279,18 @@ class StandaloneShellTest(unittest.TestCase):
             self.matrix("notes", "pwd")
             self.assertEqual(execute.call_args.args[1][-4:], ["--workdir", "/sandbox", "--", "pwd"])
 
+    def test_vm_enabled_config_marks_the_owning_process_without_starting_a_vm(self):
+        self.config_checkout()
+        self.spec["paths"].append(dict(source="/var/lib/matrix-test-control", target="/sandbox/.matrix-test",
+                                       readOnly=True))
+        self.existing("Ready")
+        with patch.object(matrix_shell.os, "execvp") as execute:
+            self.matrix("config", "codex", "resume", "a b")
+        args = execute.call_args.args[1]
+        self.assertEqual(args[args.index("--") + 1:],
+                         ["/bin/bash", "-c", 'export MATRIX_TEST_OWNER=$$; exec "$@"',
+                          "matrix-test-owner", "codex", "resume", "a b"])
+
     def test_config_keeps_settings_views_and_rejects_paths_outside_the_shares(self):
         root = self.config_checkout()
         (root / "link").symlink_to(self.home)

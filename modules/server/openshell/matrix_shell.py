@@ -111,6 +111,10 @@ def session(spec, action, command, clients=None, directory="/sandbox"):
         command = [spec["environment"].get("SHELL", "/bin/bash"), "-i"]
     elif Path(command[0]).name == "codex":
         action = "codex"
+    # Use the entry process, even when Codex runs commands in short-lived
+    # child shells. Recording the owner starts no guest or background task.
+    if name == "config" and any(p["target"] == "/sandbox/.matrix-test" for p in spec["paths"]):
+        command = ["/bin/bash", "-c", 'export MATRIX_TEST_OWNER=$$; exec "$@"', "matrix-test-owner", *command]
     shell_clipboard.launch([*args, "--", *command], spec["gateway"], name, action, clients)
 
 
