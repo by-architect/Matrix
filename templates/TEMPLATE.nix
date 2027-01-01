@@ -548,6 +548,7 @@ in
 
   # ---- modules/system/apps/desktop -------------------------------------
   # programs.desktop.filePicker = true;                   # Use the terminal file picker for "open file" dialogs
+  # programs.desktop.nixInterruptUser = null;             # User who can interrupt Nix build workers with the desktop shortcuts
 
   # ---- modules/system/apps/display-manager/autologin.nix ---------------
   # programs.autologin.user = …;                          # The user logged straight into Hyprland at boot: the machine's main user
@@ -1754,6 +1755,8 @@ in
     # All three use these screen scales and Super+0 for the external display.
     # Hyprland and Umbriel use Super+Ctrl+J/K for the previous/next workspace.
     # In Niri, Super+Ctrl+H/L changes workspaces and Super+Ctrl+J/K changes columns.
+    # Super+Delete force-stops the busiest CPU process. Add Shift for resident RAM.
+    # Preview with emergency-interrupt cpu --dry-run or emergency-interrupt memory --dry-run.
     # programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };
     # programs.desktop.primaryMonitor = "eDP-1";
     # programs.desktop.workspaces."10" = "DP-2";

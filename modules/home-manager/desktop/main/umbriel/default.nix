@@ -84,7 +84,6 @@ let
       "Alt+Tab" = "window-focus-next";
       "Ctrl+Alt+Delete" = once "session-quit skip-confirmation";
       "Ctrl+Alt+Shift+Delete" = once "spawn poweroff";
-      "Mod+Delete" = once "spawn systemctl hibernate";
       "Mod+Ctrl+K" = "workspace-next";
       "Mod+Ctrl+J" = "workspace-previous";
       "Mod+Ctrl+Shift+K" = "window-move-to-workspace-next";

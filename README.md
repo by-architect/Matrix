@@ -1686,6 +1686,21 @@ Use the same session name for follow-up answers. The service also accepts `/v1/a
 <details>
 <summary><h3>desktop</h3></summary>
 
+#### Emergency shortcuts
+
+Hyprland, Niri and Umbriel share these [desktop commands](modules/home-manager/desktop/main/commands.nix). The dedicated Sleep key still hibernates.
+
+| Shortcut | Terminal command | Target |
+| --- | --- | --- |
+| Super+Delete | `emergency-interrupt cpu` | Process that used the most CPU time during a 350 ms sample |
+| Super+Shift+Delete | `emergency-interrupt memory` | Process with the largest resident memory use |
+
+**One press sends SIGKILL immediately. Unsaved work in the selected process can be lost, and killing a build worker can fail a build.** Holding the key does not repeat the command. To preview a selection without sending a signal, run `emergency-interrupt cpu --dry-run` or `emergency-interrupt memory --dry-run`. The target can change between samples.
+
+The command considers your processes and eligible Nix workers. It skips the compositor, key session services, its own launch chain and root processes. It reports the selected process and PID in a desktop notification. A CPU sample with no activity leaves everything running.
+
+The system desktop module allows the autologin user to run a fixed helper as a Nix build account. Without autologin, set `programs.desktop.nixInterruptUser` to the desktop login in the system module. The helper checks the worker's owner, start time and Nix daemon cgroup before sending the signal. Workers can belong to any build on the machine. The helper has no root access.
+
 </details>
 
 <details>
