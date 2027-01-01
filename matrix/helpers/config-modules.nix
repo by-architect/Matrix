@@ -107,8 +107,8 @@ let
 
   # Also translate references inside lists and free-form settings, for example
   # the pass-vault field of an rclone section.
-  nested = resolve: value:
-    if builtins.isList value then map (nested resolve) value
+  nested = resolve: labels: value:
+    if builtins.isList value then map (nested resolve labels) value
     else if !builtins.isAttrs value then value
     else if value ? _type then throw "matrix config: Nix merge directives are not allowed"
     else lib.mapAttrs' (name: v:
@@ -116,8 +116,8 @@ let
       in if name != target then
         if value ? ${target} then throw "matrix config: conflicting vault fields"
         else lib.nameValuePair target (if v == null then null else resolve target v)
-      else if secret name then throw "matrix config: use a -vault reference for credentials"
-      else lib.nameValuePair name (nested resolve v)
+      else if !labels && secret name then throw "matrix config: use a -vault reference for credentials"
+      else lib.nameValuePair name (nested resolve labels v)
     ) value;
 
   # Walk only declared options. A JSON object cannot supply imports, module
@@ -131,7 +131,12 @@ let
           opt = tree.${name} or (throw "matrix config: unknown option");
           value = values.${key} or null;
           ref = lib.hasSuffix "-vault" key;
-          result = if ref then resolve name value else nested resolve value;
+          # Group and feed names are user labels, e.g. "Turkey" ends in
+          # "key". Keep credential checks on ordinary option records.
+          labels = name == "feedGroups" && opt.type.name == "attrsOf"
+            && (opt.type.nestedTypes.elemType.name or "") == "attrsOf"
+            && (opt.type.nestedTypes.elemType.nestedTypes.elemType.name or "") == "str";
+          result = if ref then resolve name value else nested resolve labels value;
           group = change resolve enabled opt value (acc.${name} or { });
         in
         if !lib.isOption opt then

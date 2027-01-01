@@ -12,11 +12,11 @@
 #      stand-in disks to get past their mounts: "/" and each drive
 #      drive-recover remounts (it checks that they are in fileSystems).
 #   3. Prints "ok <host>" or the error for each one; exits 1 if any failed.
-#   4. A phone (a host whose host file says matrix.machine.system =
+#   4. A phone (a host with matrix.machine.system =
 #      "android", configured by Seraph) gets the part that evaluates without
 #      it: its repositories and secrets. The rest needs the phone's app
-#      indexes: `nixup-rebuild dry-activate` checks all of it (see
-#      hosts/logos/default.nix), and --build leaves phones out.
+#      indexes: `nixup-rebuild dry-activate` checks all of it.
+#      --build leaves phones out.
 #   5. --build also builds the system, without switching to it: that is what
 #      runs shellcheck over every tool and unit script, which evaluating
 #      alone never does. Only what changed is built; the rest comes from the

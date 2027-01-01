@@ -8,37 +8,60 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-# Use actions present in this version of Zen. Do not invent entries or
-# replace the shortcut catalogue with one from a different browser version.
+# Zen 1.28b uses Firefox CustomKeys. These are <key> IDs from the Linux
+# browser.xhtml. Bind the second location action so Ctrl+L keeps working.
+CUSTOM_KEYS = {
+    "Alt-t": "key_newNavigatorTab",
+    "Alt-w": "key_close",
+    "Alt-Shift-t": "key_undoCloseTab",
+    "Alt-u": "zen-pinned-tab-reset-shortcut",
+    "Alt-f": "key_searchTabs",
+    "Alt-p": "zen-toggle-pin-tab",
+    "Alt-m": "key_toggleMute",
+    "Alt-h": "goBackKb",
+    "Alt-l": "goForwardKb",
+    "Alt-o": "focusURLBar2",
+    "Alt-r": "key_reload",
+    "Alt-Shift-r": "key_reload_skip_cache",
+    "Alt-s": "key_find",
+    "Alt-y": "zen-copy-url",
+    "Alt-n": "key_newNavigator",
+    "Alt-Shift-n": "key_privatebrowsing",
+    "Alt-q": "key_closeWindow",
+    "Ctrl-Alt-h": "zen-workspace-backward",
+    "Ctrl-Alt-l": "zen-workspace-forward",
+    "Alt-Shift-a": "zen-workspace-create",
+    "Alt-a": "zen-toggle-sidebar",
+    **{f"Ctrl-{i}": f"zen-workspace-switch-{i}" for i in range(1, 10)},
+}
+
+# These default bindings conflict even on a profile without customKeys.json.
+DEFAULT_CONFLICTS = {
+    "zen-new-little-window": "Alt-l",
+    "zen-split-view-horizontal": "Ctrl-Alt-h",
+}
+
+# Older Zen profiles list actions explicitly. Only edit entries present there.
 KEYS = {
+    **{key: (action,) for key, action in CUSTOM_KEYS.items()},
     "Alt-j": ("key_nextTab", "zen-next-tab"),
     "Alt-k": ("key_prevTab", "key_previousTab", "zen-previous-tab"),
     "Alt-Shift-j": ("key_moveTabForward", "zen-move-tab-down"),
     "Alt-Shift-k": ("key_moveTabBackward", "zen-move-tab-up"),
-    "Alt-t": ("key_newNavigatorTab",),
-    "Alt-w": ("key_close",),
-    "Alt-Shift-t": ("key_undoCloseTab",),
-    "Alt-u": ("zen-reset-pinned-tab", "zen-pinned-tab-reset"),
+    "Alt-u": ("zen-pinned-tab-reset-shortcut", "zen-reset-pinned-tab", "zen-pinned-tab-reset"),
     "Alt-f": ("key_searchTabs", "zen-search-tabs"),
     "Alt-p": ("zen-toggle-pin-tab", "key_pinTab"),
-    "Alt-m": ("key_toggleMute",),
     "Alt-h": ("key_back", "goBackKb"),
     "Alt-l": ("key_forward", "goForwardKb"),
     "Alt-o": ("key_openLocation", "key_openLocation2", "focusURLBar"),
     "Alt-Shift-o": ("key_openLocation2", "focusURLBar"),
-    "Alt-r": ("key_reload",),
-    "Alt-Shift-r": ("key_reload_skip_cache",),
-    "Alt-s": ("key_find",),
     "Alt-y": ("zen-copy-url", "zen-copy-current-url"),
-    "Alt-n": ("key_newNavigator",),
-    "Alt-Shift-n": ("key_privatebrowsing",),
-    "Alt-q": ("key_closeWindow",),
     "Ctrl-Alt-h": ("zen-workspace-backward", "zen-workspace-prev"),
     "Ctrl-Alt-l": ("zen-workspace-forward", "zen-workspace-next"),
     "Ctrl-Alt-Shift-j": ("zen-move-tab-to-previous-workspace",),
     "Ctrl-Alt-Shift-k": ("zen-move-tab-to-next-workspace",),
     "Alt-Shift-s": ("zen-workspace-switcher",),
-    "Alt-Shift-a": ("zen-new-workspace", "zen-workspace-new"),
+    "Alt-Shift-a": ("zen-workspace-create", "zen-new-workspace", "zen-workspace-new"),
     "Alt-Shift-p": ("zen-toggle-essential", "zen-toggle-essentials"),
     "Alt-Shift-g": ("zen-toggle-folder",),
     "Alt-Shift-w": ("zen-unload-tab", "key_unloadTab"),
@@ -47,6 +70,39 @@ KEYS = {
 for index in range(1, 10):
     KEYS[f"Alt-{index}"] = (f"zen-essential-{index}", f"zen-select-essential-{index}")
     KEYS[f"Ctrl-{index}"] = (f"zen-workspace-switch-{index}", f"zen-workspace-{index}")
+
+
+def binding(keys):
+    parts = keys.lower().split("-")
+    modifiers = sorted("accel" if part == "ctrl" else part for part in parts[:-1])
+    return {"key": parts[-1].upper(), "modifiers": ",".join(modifiers)}
+
+
+def custom_chord(entry):
+    mods = entry.get("modifiers", "").lower().replace(" ", "").split(",")
+    mods = sorted("accel" if m in ("ctrl", "control") else m for m in mods)
+    return entry.get("key", "").upper(), ",".join(mods)
+
+
+def remap_custom(data):
+    """Merge into the sparse action-to-binding map that CustomKeys loads."""
+    if not isinstance(data, dict) or not all(isinstance(v, dict) for v in data.values()):
+        raise ValueError("Unknown customKeys.json format")
+    targets = {action: keys for keys, action in CUSTOM_KEYS.items()}
+    assigned = {custom_chord(binding(keys)): keys for keys in CUSTOM_KEYS}
+    defaults = {action: binding(keys) for action, keys in DEFAULT_CONFLICTS.items()}
+    for action, entry in (defaults | data).items():
+        if action in targets:
+            continue
+        conflict = assigned.get(custom_chord(entry))
+        if conflict:
+            print(f"Reassigned {conflict} from {action}")
+            data[action] = {}  # CustomKeys.clearKey, suppress the shipped default
+    for action, keys in targets.items():
+        entry = data.setdefault(action, {})
+        entry.pop("keycode", None)
+        entry.update(binding(keys))  # Keep zen-website-conflict and other settings.
+    return targets
 
 
 def chord(entry):
@@ -86,37 +142,64 @@ def remap(entries):
     return targets
 
 
-def default_profile():
-    root = Path.home() / ".zen"
+PROFILE_FILES = ("customKeys.json", "zen-keyboard-shortcuts.json", "prefs.js")
+
+
+def profile_candidates(root):
     ini = configparser.ConfigParser(interpolation=None)
     ini.read(root / "profiles.ini")
-    defaults = {root / ini[name]["Default"] for name in ini
-                if name.startswith("Install") and ini[name].get("Default")}
-    if not defaults:
-        defaults = {root / ini[name]["Path"] for name in ini
-                    if name.startswith("Profile") and ini[name].get("Default") == "1"}
-    if len(defaults) != 1:
-        raise ValueError("Specify the Zen profile directory shown in about:profiles")
-    return defaults.pop()
+    installs = [ini[name] for name in ini if name.startswith("Install")]
+    profiles = [ini[name] for name in ini if name.startswith("Profile")]
+    for sections, key in ((installs, "Default"),
+                          ([p for p in profiles if p.get("Default") == "1"], "Path"),
+                          (profiles, "Path")):
+        paths = {root / s[key] for s in sections if s.get(key)}
+        existing = {p.resolve() for p in paths if p.is_dir()}
+        if existing:
+            return existing
+    # A profile can exist before Zen has recorded an installation default.
+    return {p.resolve() for p in root.iterdir() if p.is_dir() and
+            any((p / name).is_file() for name in PROFILE_FILES)}
+
+
+def default_profile():
+    home = Path.home()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    for root in (config / "zen", home / ".zen"):
+        if not root.is_dir():
+            continue
+        candidates = profile_candidates(root)
+        if len(candidates) == 1:
+            return candidates.pop()
+        if candidates:
+            raise ValueError("Multiple Zen profiles. Pass the Root Directory from "
+                             "about:profiles to zen-qute-shortcuts")
+    raise ValueError("No Zen profile found. Pass the Root Directory from "
+                     "about:profiles to zen-qute-shortcuts")
 
 
 def apply(profile):
-    path = profile / "zen-keyboard-shortcuts.json"
+    modern = profile / "customKeys.json"
+    legacy = profile / "zen-keyboard-shortcuts.json"
+    path = legacy if not os.path.lexists(modern) and os.path.lexists(legacy) else modern
     if path.is_symlink():
         raise ValueError("This profile's shortcuts are managed by a symlink")
-    if not path.is_file():
-        raise ValueError("In Zen, save a change in Settings → Keyboard Shortcuts, "
-                         "quit Zen and run zen-qute-shortcuts again")
-    original = path.read_bytes()
-    data = json.loads(original)
-    entries = data if isinstance(data, list) else data["shortcuts"]
-    if not isinstance(entries, list):
-        raise ValueError("Unknown Zen shortcut format")
-    before = json.dumps(entries)
-    targets = remap(entries)
-    if before != json.dumps(entries):
+    if not path.exists() and not (profile / "prefs.js").is_file():
+        raise ValueError("No Zen preferences in this directory. Pass the Root Directory "
+                         "from about:profiles to zen-qute-shortcuts")
+    original = path.read_bytes() if path.exists() else None
+    data = json.loads(original) if original is not None else {}
+    before = json.dumps(data)
+    if path == modern:
+        targets = remap_custom(data)
+    else:
+        entries = data if isinstance(data, list) else data["shortcuts"]
+        if not isinstance(entries, list):
+            raise ValueError("Unknown Zen shortcut format")
+        targets = remap(entries)
+    if before != json.dumps(data):
         backup = path.with_suffix(".json.before-qute")
-        if not backup.exists():
+        if original is not None and not backup.exists():
             with backup.open("xb") as output:
                 output.write(original)
         with tempfile.TemporaryDirectory(dir=profile) as work:
@@ -131,10 +214,10 @@ def apply(profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="zen-qute-shortcuts", description=__doc__)
     parser.add_argument("profile", nargs="?", type=Path, help="Zen profile directory")
     args = parser.parse_args()
-    if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "zen(-beta)?(-bin)?"],
+    if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "zen|zen-bin|zen-beta|zen-beta-bin"],
                       stdout=subprocess.DEVNULL).returncode != 1:
         parser.error("Quit Zen before changing shortcuts")
     try:

@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import runpy
 from pathlib import Path
 import signal
 import subprocess
@@ -15,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
+write_sample_vault = runpy.run_path(str(ROOT / "tests/sample_vault.py"))["write_sample_vault"]
 
 
 def evaluate(expr, vault="/nonexistent"):
@@ -41,10 +43,10 @@ def bridge_config():
     with tempfile.TemporaryDirectory() as folder:
         vault = Path(folder) / "hosts.json"
         names = ("mjolnir", "nebuchadnezzar", "logos", "samsung", "osiris")
-        vault.write_text(json.dumps({"version": 3, "items": {
+        write_sample_vault(vault, {
             "host-" + name: dict(user="test", ip=name, sshPort=2222, public=name == "osiris")
             for name in names
-        }}))
+        })
         command = evaluate("""
           let
             lib = builtins // {

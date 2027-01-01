@@ -409,9 +409,24 @@ let
     }];
   };
   vpnEnabled = config.programs ? matrix-vpn;
-  vpnCli = if vpnEnabled then "${config.programs.matrix-vpn.package}/bin/matrix-vpn" else "";
+  openvpn = if vpnEnabled then "${config.programs.matrix-vpn.package}/bin/matrix-vpn" else "";
+  protonHelp = {
+    description = "Proton WireGuard protects untrusted Wi-Fi automatically.";
+    usage = "matrix security shield vpn <command>";
+    help = [{
+      section = "Proton VPN";
+      items = [
+        { action = "connect"; desc = "Use Proton even on a trusted network until disconnect or reboot"; }
+        { action = "disconnect"; desc = "Stop the VPN. Untrusted Wi-Fi stays blocked until reconnect or a network change"; }
+        { action = "status [--json]"; desc = "Show profile availability and connection state"; }
+      ];
+    }] ++ lib.optionals vpnEnabled config.programs.matrix-vpn.help.help;
+  };
+  proton = import ./proton-cli.nix { inherit printer pkgs lib openvpn; help = protonHelp; };
+  vpnCli = if cfg.protonProfile != null then "${proton}/bin/matrix-proton" else openvpn;
   vpnTopic =
-    if vpnEnabled then config.programs.matrix-vpn.help // { name = "vpn"; }
+    if cfg.protonProfile != null then protonHelp // { name = "vpn"; }
+    else if vpnEnabled then config.programs.matrix-vpn.help // { name = "vpn"; }
     else missingTopic "vpn" "The VPN (OpenVPN)" "matrix/system/openvpn";
   torEnabled = config.programs ? matrix-tor;
   torCli = if torEnabled then "${config.programs.matrix-tor.package}/bin/matrix-tor" else "";
@@ -490,7 +505,7 @@ let
           { action = "knock"; desc = "Who was turned away by the firewall or the tailnet's rules, and at which ports"; }
           { action = "sessions"; desc = "Who is logged in to this host right now, and from where"; }
           { action = "sudo"; desc = "What was run as root, and what sudo refused"; }
-          { action = "vpn <command>"; desc = "OpenVPN: up <file.ovpn>, down, status and the rest"; }
+          { action = "vpn <command>"; desc = if cfg.protonProfile != null then "Proton VPN connect, disconnect and status" else "OpenVPN: up <file.ovpn>, down, status and the rest"; }
           { action = "tor <command>"; desc = "Tor for everything: on, off, first, last, status and the rest"; }
         ];
       }
@@ -518,6 +533,8 @@ let
   };
 in
 {
+  imports = [ ./proton.nix ];
+
   options.services.security-manager = {
     # Read-only: set by this module, consumed by matrix. See the identical
     # option on sync-backup-manager for why the CLI is a package rather than

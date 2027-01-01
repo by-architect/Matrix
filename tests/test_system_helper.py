@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import shlex
 import socket
@@ -15,9 +16,11 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
+write_sample_vault = runpy.run_path(str(ROOT / "tests/sample_vault.py"))["write_sample_vault"]
 SRC = ROOT / "matrix/system/system-helper"
 
 
@@ -61,6 +64,16 @@ def request(*args):
 
 def worker_request(kind, args):
     return host.serve(None, io.BytesIO(json.dumps(args).encode() + b"\n"), worker=kind)
+
+
+def screenshot(width):
+    def chunk(kind, data):
+        return len(data).to_bytes(4, "big") + kind + data + zlib.crc32(kind + data).to_bytes(4, "big")
+
+    header = width.to_bytes(4, "big") * 2 + b"\x08\x02\0\0\0"
+    pixels = (b"\0" + b"\x00\xff\x0a" * width) * width
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+            + chunk(b"IDAT", zlib.compress(pixels, 0)) + chunk(b"IEND", b""))
 
 
 class SystemHelper(unittest.TestCase):
@@ -237,6 +250,116 @@ class SystemHelper(unittest.TestCase):
         self.assertEqual(result, (0, "[Earlier output omitted]\ndefgh"))
         self.assertEqual(commands, ["host:transport:192.0.2.11:5557",
                                     "shell,v2,raw:su -c '/system/bin/tail -n 350 /data/adb/nixup/units/mpd/log'"])
+
+    def test_ui_checks_require_a_selected_opted_in_android_peer_and_fixed_arguments(self):
+        commands = [("launcher",), ("omalauncher", "files"), ("omalauncher", "log"), ("screenshot",)]
+        self.assertEqual(set(host.ANDROID_UI), set(commands))
+        with patch.object(host, "run") as run, patch.object(socket, "create_connection") as connect:
+            for prefix in ([], ["adb"]):
+                for target in ("", "server", "unknown", "phone"):
+                    for words in commands:
+                        self.assertEqual(request(target, *prefix, *words)[0], 2)
+                with patch.dict(CONFIG["reachable"]["phone"], androidUi=True):
+                    for words in ("screenshot /tmp/out", "screenshot -d 2", "screencap -p", "launcher home",
+                                  "omalauncher log -c", "omalauncher files ../", "omalauncher files;id",
+                                  "input keyevent HOME", "cmd package list packages", "dumpsys window"):
+                        self.assertEqual(request("phone", *prefix, *words.split())[0], 2)
+            connect.assert_not_called()
+            run.assert_not_called()
+
+    def test_launcher_checks_use_the_same_fixed_reads_on_both_transports(self):
+        packets = b"\x01\x02\0\0\0ok\x03\x01\0\0\0\0"
+        with patch.dict(CONFIG["reachable"]["phone"], androidUi=True), \
+                patch.object(host, "run", return_value=(0, "ok")) as run:
+            for words in (("launcher",), ("omalauncher", "files"), ("omalauncher", "log")):
+                self.assertEqual(request("phone", *words), (0, "ok"))
+                ssh = run.call_args.args[0]
+                self.assertEqual(ssh[-2], "guest@192.0.2.11")
+                self.assertEqual(shlex.split(ssh[-1]), ["su", "-c", host.ANDROID_UI[words]])
+                result, commands = self.adb("192.0.2.11:5555\tdevice\n", words, packets)
+                self.assertEqual(result, (0, "ok"))
+                self.assertEqual(commands, ["host:transport:192.0.2.11:5555", "shell,v2,raw:" + ssh[-1]])
+                subprocess.run(["sh", "-n", "-c", host.ANDROID_UI[words]], check=True)
+
+    def test_adb_screenshot_is_binary_framed_and_never_truncated_like_logs(self):
+        def frame(channel, data):
+            return bytes([channel]) + len(data).to_bytes(4, "little") + data
+
+        png = screenshot(72)
+        devices = "other\tdevice\n192.0.2.11:5555\tdevice\n"
+        done = frame(3, b"\0")
+        with patch.dict(CONFIG["reachable"]["phone"], androidUi=True), patch.object(host, "OUTPUT_LIMIT", 128):
+            packets = frame(1, png[:50]) + frame(2, b"warning\n") + frame(1, png[50:]) + done
+            result, commands = self.adb(devices, ["screenshot"], packets)
+            self.assertEqual(result, (0, png))
+            self.assertEqual(commands, ["host:transport:192.0.2.11:5555", "shell,v2,raw:/system/bin/screencap -p"])
+            for bad in (frame(1, png[:-1]) + done, frame(1, b"not PNG") + done, packets[:-1],
+                        frame(1, png) + frame(3, b"\x01"), b"\x01" + (host.SCREENSHOT_LIMIT + 1).to_bytes(4, "little")):
+                code, message = self.adb(devices, ["screenshot"], bad)[0]
+                self.assertNotEqual(code, 0)
+                self.assertIsInstance(message, str)
+            self.assertEqual(self.adb("other\tdevice\n", ["screenshot"])[0][0], 2)
+
+    def test_omalauncher_log_never_falls_back_to_all_apps(self):
+        command = host.ANDROID_UI["omalauncher", "log"]
+        with tempfile.TemporaryDirectory() as tmp:
+            # Supply package-manager output, and have logcat show its arguments.
+            for name, body in (("cmd", 'printf "%s\\n" "$PACKAGES"'), ("logcat", 'echo "logcat $*"')):
+                executable = Path(tmp) / name
+                executable.write_text("#!/bin/sh\n" + body + "\n")
+                executable.chmod(0o700)
+                command = command.replace("/system/bin/" + name, str(executable))
+            command = command.replace("/system/bin/sed", "sed")
+            package = "package:dev.omalauncher uid:12345"
+            other = "package:dev.omalauncher.debug uid:98765"
+            for listing in (other + "\n" + package, other, package + "\n" + package, package + ";id", ""):
+                proc = subprocess.run(["sh", "-c", command], env=dict(os.environ, PACKAGES=listing),
+                                      text=True, capture_output=True)
+                if listing == other + "\n" + package:
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(proc.stdout.strip(), "logcat -d -t 200 --uid=12345 *:W")
+                else:
+                    self.assertNotEqual(proc.returncode, 0)
+                    self.assertNotIn("logcat", proc.stdout)
+
+    def test_screenshot_through_ssh_and_the_real_helper_socket(self):
+        png = screenshot(360)
+        self.assertGreater(len(png), host.OUTPUT_LIMIT)
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+            path = Path(tmp)
+            sock = str(path / "check.sock")
+            listener.bind(sock)
+            listener.listen()
+            listener.settimeout(10)
+            with patch.dict(CONFIG["reachable"]["phone"], androidUi=True):
+                (path / "config").write_text(json.dumps(CONFIG))
+            (path / "image").write_bytes(png)
+            tool = path / "ssh"
+            tool.write_text(f"""#!{sys.executable}
+import pathlib, shlex, sys
+assert sys.argv[-2] == 'guest@192.0.2.11'
+assert shlex.split(sys.argv[-1]) == ['su', '-c', '/system/bin/screencap -p']
+print('private warning', file=sys.stderr)
+sys.stdout.buffer.write(pathlib.Path(__file__).with_name('image').read_bytes())
+""")
+            tool.chmod(0o700)
+
+            def serve():
+                with listener.accept()[0] as server:
+                    subprocess.run([sys.executable, "-I", SRC / "host.py", path / "config"],
+                                   stdin=server, stdout=server, timeout=10, check=True,
+                                   env=dict(os.environ, PATH=tmp + ":" + os.environ["PATH"]))
+
+            with ThreadPoolExecutor(1) as pool, redirect_stdout(io.StringIO()) as output:
+                worker = pool.submit(serve)
+                code = client.query(sock, ["phone", "screenshot"])
+                worker.result()
+            self.assertEqual(code, 0)
+            saved = Path(output.getvalue().strip())
+            self.assertEqual(saved.parent, Path("/tmp"))
+            self.addCleanup(saved.unlink)
+            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(saved.read_bytes(), png)
 
     def test_scans_stay_local_and_noninteractive(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp, patch.object(host, "run") as run:
@@ -465,7 +588,7 @@ class SystemHelper(unittest.TestCase):
     def test_nixos_modules(self):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "hosts.json"
-            fixture.write_text(json.dumps({"version": 3, "items": {
+            write_sample_vault(fixture, {
                 "config-accounts": {"settings": "{}"},
                 "config-services": {"settings": '{"card":"ABCD-1234"}'},
                 "host-logos": {"user": "phone", "ip": "192.0.2.1", "sshPort": 2222,
@@ -473,7 +596,7 @@ class SystemHelper(unittest.TestCase):
                 "host-nebuchadnezzar": {"user": "owner", "ip": "192.0.2.2", "sshPort": 2222},
                 "host-mjolnir": {"user": "server", "ip": "192.0.2.3", "sshPort": 2222},
                 "host-osiris": {"user": "owner", "ip": "192.0.2.4", "public": True},
-            }}))
+            })
             result = subprocess.check_output([
                 "nix-instantiate", "--eval", "--strict", "--store", "dummy://",
                 "--arg", "nixpkgs", "<nixpkgs>", "tests/system-helper-test.nix",

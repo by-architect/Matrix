@@ -25,7 +25,10 @@ let
     inherit (peer) ip user sshPort system;
   } // lib.optionalAttrs peer.seraph (
     let note = vault."host-${host}";
-    in { adbPort = note.adbPort or 5555; }
+    in {
+      adbPort = note.adbPort or 5555;
+      androidUi = lib.elem host config.matrix.systemHelper.androidUi;
+    }
       // lib.optionalAttrs ((note.adbSerial or null) != null) {
         adbSerialHash = builtins.hashString "sha256" note.adbSerial;
       }
@@ -41,8 +44,19 @@ in
     (import ./storage.nix { inherit storageGroup home; })
   ];
 
+  # The module editor reads options from the module selected with matrix config.
+  options.matrix.systemHelper.androidUi = lib.mkOption {
+    type = lib.types.listOf lib.types.str;
+    default = [ ];
+    example = [ "phone" ];
+    description = ''
+      Reachable Android phones whose screen and launcher the config shell may inspect.
+      A screenshot includes the visible display, which can contain private information.
+    '';
+  };
+
   # Hosts without a model relay still get a terminal and all diagnostics.
-  services.openshell = {
+  config.services.openshell = {
     user = lib.mkDefault net.self.user;
     address = lib.mkDefault "127.0.0.1";
     dnsName = lib.mkDefault name;
@@ -100,9 +114,9 @@ in
 
   # The same socket handles local checks and requests from the fixed SSH
   # receiver. Replacing a socket leaves the directory mount usable.
-  environment.systemPackages = [ (client "matrix-system-helper-local") ];
-  systemd.tmpfiles.rules = [ "d ${root} 0711 root root -" ];
-  systemd.sockets.matrix-system-helper = {
+  config.environment.systemPackages = [ (client "matrix-system-helper-local") ];
+  config.systemd.tmpfiles.rules = [ "d ${root} 0711 root root -" ];
+  config.systemd.sockets.matrix-system-helper = {
     wantedBy = [ "sockets.target" ];
     listenStreams = [ "${root}/check.sock" ];
     socketConfig = {
@@ -113,11 +127,11 @@ in
       MaxConnections = 4;
     };
   };
-  systemd.services.matrix-openshell-shell-config = {
+  config.systemd.services.matrix-openshell-shell-config = {
     after = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-vm.socket" ];
     requires = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-vm.socket" ];
   };
-  systemd.services."matrix-system-helper@" = {
+  config.systemd.services."matrix-system-helper@" = {
     description = "Read diagnostics for one system-helper request";
     path = [
       pkgs.coreutils pkgs.procps pkgs.util-linux pkgs.gdu pkgs.openssh

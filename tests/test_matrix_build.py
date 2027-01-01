@@ -16,6 +16,7 @@ import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+write_sample_vault = runpy.run_path(str(ROOT / "tests/sample_vault.py"))["write_sample_vault"]
 MODULE = ROOT / "matrix/system/matrix"
 TRUNCATED = "cannot read file from tarball: Truncated tar archive detected while reading data"
 SCRIPT = """
@@ -38,14 +39,12 @@ in builtins.mapAttrs (host: _: rules host) (import ../../helpers/host-data.nix {
 TIMERS = """
 let
   timer = host: let
-    file = import (../../../hosts + "/${host}/default.nix");
-    settings = (file (builtins.mapAttrs (_: _: null) (builtins.functionArgs file))).services.matrix;
     module = import ./. {
       config.networking.hostName = host;
-      config.services.matrix.cleanAbovePercent = settings.cleanAbovePercent;
+      config.services.matrix.cleanAbovePercent = 94;
       config.services.matrix.logger.enable = false;
       config.services.matrix.securityUpdates = {
-        inherit (settings.securityUpdates) enable;
+        enable = module.options.services.matrix.securityUpdates.enable.default;
         calendar = module.options.services.matrix.securityUpdates.calendar.default;
       };
       lib = {
@@ -371,10 +370,10 @@ class MatrixBuild(unittest.TestCase):
         cls.users = {"nebuchadnezzar": "laptop", "mjolnir": "server", "osiris": "public"}
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "fixture.json"
-            vault.write_text(json.dumps({"version": 3, "items": {
+            write_sample_vault(vault, {
                 f"host-{host}": {"user": user, "public": host == "osiris"}
                 for host, user in cls.users.items()
-            }}))
+            })
             cls.rules = json.loads(sp.check_output([*nix, "--json", "-E", RULES], cwd=MODULE,
                                                    env=dict(os.environ, MATRIX_VAULT_FILE=str(vault))))
             cls.timers = json.loads(sp.check_output([*nix, "--json", "-E", TIMERS], cwd=MODULE,

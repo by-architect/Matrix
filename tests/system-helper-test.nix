@@ -11,14 +11,12 @@ let
     config.services.project-manager.pmc.buildMemory = "25%";
   };
   testVM = ../matrix/system/matrix-test;
-  hostSettings = name:
-    let file = import (../hosts + "/${name}/default.nix");
-    in file (lib.mapAttrs (_: _: null) (builtins.functionArgs file) // {
-      inherit lib;
-      modulesPath = nixpkgs + "/nixos/modules";
-      inputs.disko.nixosModules.disko = { };
-    });
-  hasVM = name: lib.any (item: builtins.isPath item && item == testVM) (hostSettings name).imports;
+  hasVM = name: lib.elem name [ "nebuchadnezzar" "mjolnir" ];
+  vmSettings = name: let net = (import ../matrix/helpers/network-helper.nix {}).forHost name; in {
+    user = net.self.user;
+    peers = lib.mapAttrs (_: peer: { inherit (peer) ip user sshPort; })
+      (lib.filterAttrs (_: peer: peer.nixos) net.peers);
+  };
   expectedPaths = withModel: [
     { source = "/var/lib/matrix-system-helper"; target = "/sandbox/.system-helper"; readOnly = true; }
     { source = "/home/owner/Matrix"; target = "/sandbox/Matrix"; readOnly = true; }
@@ -46,7 +44,7 @@ let
     specialArgs.pkgs-unstable = pkgs;
     modules = lib.optionals (hasVM name) [
       testVM
-      { services.test-vm = (hostSettings name).services.test-vm; }
+      { services.test-vm = vmSettings name; }
     ] ++ [
       helper
       ../matrix/system/nx-vault
@@ -65,6 +63,7 @@ let
         boot.isContainer = true;
         system.stateVersion = "26.05";
         networking.hostName = name;
+        matrix.systemHelper.androidUi = lib.optional withModel "logos";
         users.users.owner = { isNormalUser = true; uid = 1001; };
         services.matrix.monitor.enable = false;
         services.openshell = lib.mkIf withModel {
@@ -82,7 +81,7 @@ let
               data.name == name && data.reachable == (if withModel then {
                 logos = {
                   ip = "192.0.2.1"; sshPort = 2222; user = "phone"; system = "android";
-                  adbPort = 5557;
+                  adbPort = 5557; androidUi = true;
                   adbSerialHash = builtins.hashString "sha256" "example-usb";
                 };
                 mjolnir = { ip = "192.0.2.3"; sshPort = 2222; user = "server"; system = "nixos"; };
@@ -145,6 +144,7 @@ let
       errors = map (c: c.message) (lib.filter (c: !c.assertion) cfg.assertions);
     in
     assert lib.assertMsg (errors == [ ]) (builtins.toJSON errors);
+    assert cfg.matrix.systemHelper.androidUi == lib.optional withModel "logos";
     assert !(units ? matrix-openshell-shell-system-helper);
     assert map (s: s.name) cfg.services.openshell.shells == [ "config" ];
     assert shell.skills == [ ../matrix/skills/matrix ../matrix/shell-skills/system-helper ];
@@ -191,12 +191,14 @@ let
     );
     true;
 in
+assert lib.attrNames fleet.nixosConfigurations == [ "mjolnir" "nebuchadnezzar" "osiris" ];
+assert lib.attrNames fleet.nixupConfigurations == [ "logos" ];
 assert lib.all (modules: lib.elem helper modules) (lib.attrValues fleet.nixosConfigurations);
 assert lib.all (modules: !(lib.elem helper modules)) (lib.attrValues fleet.nixupConfigurations);
 assert lib.all (modules: lib.elem hardware modules) (lib.attrValues fleet.nixosConfigurations);
 assert lib.all (modules: !(lib.elem hardware modules)) (lib.attrValues fleet.nixupConfigurations);
-assert hasVM "mjolnir" && (hostSettings "mjolnir").services.test-vm.user == "server";
-assert lib.attrNames (hostSettings "mjolnir").services.test-vm.peers == [ "nebuchadnezzar" ];
+assert hasVM "mjolnir" && (vmSettings "mjolnir").user == "server";
+assert lib.attrNames (vmSettings "mjolnir").peers == [ "nebuchadnezzar" ];
 assert hasVM "nebuchadnezzar" && !(hasVM "osiris");
 assert check "nebuchadnezzar" true;
 assert check "osiris" false;

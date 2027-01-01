@@ -16,7 +16,25 @@ import unittest
 from unittest.mock import patch
 
 
-ROOT = Path(__file__).resolve().parents[1]
+CHECKOUT = Path(__file__).resolve().parents[1]
+
+
+def legacy_checkout(root):
+    # Exercise the old importer in an isolated tree. Never put test machines
+    # in the flake's inventory or depend on Git history for the source files.
+    shutil.copyfile(CHECKOUT / "flake.lock", root / "flake.lock")
+    for folder in ("matrix", "modules", "profiles", "scripts"):
+        shutil.copytree(CHECKOUT / folder, root / folder, symlinks=True)
+    for name, sample in {"logos": "phone", "samsung": "guest", "nebuchadnezzar": "laptop",
+                         "mjolnir": "server", "osiris": "public"}.items():
+        directory = root / "hosts" / name
+        directory.mkdir(parents=True)
+        shutil.copyfile(CHECKOUT / f"tests/legacy/{sample}.nix", directory / "default.nix")
+    return root
+
+
+_work = tempfile.TemporaryDirectory()
+ROOT = legacy_checkout(Path(_work.name))
 SERVER = "https://vault.example.invalid"
 TOOL = "./matrix/system/nx-vault/vault-script.nix"
 
@@ -600,6 +618,69 @@ class VaultNames(unittest.TestCase):
         self.assertEqual(code, int(fail), self.message)
         self.assertNotIn("hidden sample", self.message)
 
+    def test_launcher_and_helper_on_already_migrated_hosts(self):
+        for name, system in (("nebuchadnezzar", "nixos"), ("logos", "android")):
+            modules = {} if system == "nixos" else {
+                "modules/android/apps/kvaesitso": {"enabled": True, "options": {}}
+            }
+            doc = {"version": 2, "hostNix": "{ ... }: { }", "host": {}, "user": {"name": "example"},
+                   "machine": {"system": system, "architecture": "aarch64" if modules else "x86_64"},
+                   "modules": modules}
+            self.add("host-" + name, fields=self.fields(user="example", settings=json.dumps(doc)))
+        self.cli("pull")
+        helper = {"enabled": True, "options": {"matrix": {"systemHelper": {"androidUi": ["logos"]}}}}
+        self.config("nebuchadnezzar", "system-helper", stdin=json.dumps(helper))
+        self.config("logos", "omalauncher/logos", stdin='{"enabled":true,"options":{}}')
+        writes = list(self.writes)
+        for name in ("nebuchadnezzar", "logos"):
+            with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST=name, MATRIX_CONFIG_REPO=str(ROOT)):
+                self.cli("pull")
+                self.cli("pull")
+        self.assertEqual(self.writes, writes)
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          module = hostName: system: import ./matrix/helpers/configured-host.nix {
+            inherit lib hostName system;
+          };
+          laptop = module "nebuchadnezzar" "nixos" {};
+          old = "de.mm20.launcher2.release";
+          phone = (lib.evalModules {
+            specialArgs.pkgs = {
+              fdroid.de.mm20.launcher2.release = old;
+              python3 = { outPath = "/python"; pkgs = {
+                aiohttp = "aiohttp"; cryptography = "cryptography";
+                makePythonPath = modules: lib.concatStringsSep ":" modules;
+              }; };
+              writeText = name: text: assert text != ""; "/test/" + name;
+            };
+            modules = [ (module "logos" "android") {
+              options.matrix.machine = lib.mkOption { type = lib.types.attrs; };
+              options.environment = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
+              options.systemd.services = lib.mkOption { type = lib.types.attrs; };
+              options.services.caldav = lib.mkOption { default = {
+                enable = true;
+                accounts.nextcloud = {
+                  url = "https://example.invalid/remote.php/dav";
+                  userName = "example";
+                  passwordFile = "/private/sample";
+                };
+              }; };
+              options.android = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
+            } ];
+          }).config;
+        in assert laptop.matrix.systemHelper.androidUi == [ "logos" ];
+           assert phone.android.packages.fdroid == [ old ];
+           assert phone.android.apps.${old}.defaultFor == [];
+           assert phone.android.apps."dev.omalauncher".defaultFor == [ "home" ];
+           assert phone.environment.etc."omalauncher/widgets/logos.owl".text != "";
+           assert phone.environment.etc."omalauncher/home/layout.toml".text != "";
+           assert phone.systemd.services.logos-tasks.serviceConfig.DynamicUser;
+           assert phone.systemd.services.logos-home.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/home.py";
+           assert !(lib.hasInfix "/private/sample" (builtins.toJSON phone.environment.etc));
+           assert lib.hasInfix "aiohttp:cryptography" phone.environment.etc."logos-tasks/bridge.py".text;
+           "ok" """
+        self.assertEqual(evaluate(expr, self.cache), "ok")
+
     def test_config_pick_selects_only_compatible_paths_and_can_cancel(self):
         self.add("host-nebuchadnezzar", fields=self.fields(user="example", password="hidden sample"))
         run = subprocess.run
@@ -969,6 +1050,55 @@ class VaultNames(unittest.TestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 migration["main"](["--local-hardware", *args], vault=v)
 
+    def test_migrate_github_with_nixos_flake_search_path(self):
+        # The normal store resolves the registry alias. The dummy store used
+        # for private validation cannot import a flake into its store.
+        lib = subprocess.check_output(["nix-instantiate", "--find-file", "nixpkgs/lib"], text=True).strip()
+        pkgs = self.cache.parent / "pkgs"
+        (pkgs / "lib").mkdir(parents=True)
+        (pkgs / "lib/default.nix").write_text(f"import {lib}")
+        registry = self.cache.parent / "registry.json"
+        registry.write_text(json.dumps({"version": 2, "flakes": [{
+            "from": {"type": "indirect", "id": "nixpkgs"}, "to": {"type": "path", "path": str(pkgs)}
+        }]}))
+        config = os.getenv("NIX_CONFIG", "") + f"\nextra-experimental-features = flakes\nflake-registry = {registry}"
+        path = "modules/server/synapse/github.nix"
+        source = """{ matrixRoot, ... }:
+        let private = import (matrixRoot + "/matrix/helpers/private-settings.nix") {};
+        in {
+          services.synapse.bridges.github = {
+            inherit (private.services) repos follow;
+          };
+        }"""
+        github = {"follow": None, "repos": None}
+        options = {"services": {"synapse": {"bridges": {"github": github}}}}
+        doc = {"version": 2, "hostNix": source, "user": {"name": "example"}, "host": {},
+               "machine": {"system": "nixos", "architecture": "x86_64"},
+               "modules": {path: {"enabled": True, "options": options}}}
+        item = self.add("matrix-host-mjolnir", fields=self.fields(settings=json.dumps(doc)))
+        lists = {"repos": ["example/app", {"repo": "example/lib", "issues": True}],
+                 "follow": ["https://github.com/example/app/issues/1"]}
+        self.add("config-services", fields=self.fields(settings=json.dumps(lists)))
+
+        def offline_client(repo):
+            client = migration["load_vault"](repo)
+            client.request = self.request
+            return client
+
+        # Exercise standalone setup, which the injected-vault tests skip.
+        out = io.StringIO()
+        with patch.dict(os.environ, NIX_PATH="nixpkgs=flake:nixpkgs", NIX_CONFIG=config,
+                        MATRIX_VAULT_ACCESS=v.ACCESS_FILE, MATRIX_VAULT_FILE=v.COPY_FILE,
+                        MATRIX_VAULT_SERVERS=v.SERVERS_FILE), \
+                patch.dict(migration["main"].__globals__, load_vault=offline_client), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = migration["main"](["mjolnir", "--module", "synapse/github"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(self.writes, [item])
+        github.update(lists)
+        self.assertEqual(json.loads(self.saved("matrix-host-mjolnir")["settings"]), doc)
+        self.assertNotIn("example/app", out.getvalue())
+
     def test_migrate_existing_service_lists_and_edit_github_watches(self):
         path = "modules/server/synapse/github.nix"
         host_nix = """{ matrixRoot, ... }:
@@ -1063,6 +1193,13 @@ class VaultNames(unittest.TestCase):
         self.migrate("vaultonly", fail=True)
         self.assertIn("config-services.settings.repos", self.message)
         self.assertFalse(self.writes)
+        self.ciphers[shared]["fields"] = self.fields(settings='{"repos":[{"repo":"example/app","token":"hidden sample"}]}')
+        self.migrate("vaultonly", "--module", "synapse/github", fail=True)
+        self.assertIn("config-services.settings.repos", self.message)
+        self.assertIn("services.synapse.bridges.github.repos", self.message)
+        self.assertIn("-vault reference", self.message)
+        self.assertNotIn("example/app", self.message)
+        self.assertFalse(self.writes)
         self.ciphers[shared]["fields"] = self.fields(settings='{"repos":["example/test"],"follow":[]}')
         self.migrate("vaultonly")
         self.assertEqual(self.writes, [item])
@@ -1070,6 +1207,73 @@ class VaultNames(unittest.TestCase):
         self.assertFalse(saved["enabled"])
         self.assertEqual(saved["options"]["services"]["synapse"]["bridges"]["github"],
                          {"repos": ["example/test"], "follow": None})
+
+    def test_service_lists_check_only_changed_options_and_support_a_single_module(self):
+        source = """{ matrixRoot, ... }:
+          let private = import (matrixRoot + "/matrix/helpers/private-settings.nix") {};
+          in {
+            services.synapse.bridges.github = {
+              inherit (private.services) repos follow;
+            };
+            services.karakeep.rss = {
+              feedGroups = private.services.feedGroups;
+            };
+          }"""
+        github = "modules/server/synapse/github.nix"
+        rss = "modules/server/karakeep/rss.nix"
+        modules = {
+            github: {"enabled": True, "options": {"services": {"synapse": {"bridges": {
+                "github": {"repos": None, "follow": None}}}}}},
+            rss: {"enabled": True, "options": {"services": {"karakeep": {"rss": {"feedGroups": None}}}}},
+            "modules/server/ntfy": {"enabled": False, "options": {"services": {"ntfy": {"retired": None}}}},
+        }
+        doc = {"version": 2, "hostNix": source, "host": {}, "user": {"name": "example"},
+               "machine": {"system": "nixos", "architecture": "x86_64"}, "modules": modules}
+        item = self.add("host-mjolnir", fields=self.fields(settings=json.dumps(doc)))
+        settings = {"repos": ["example/app"], "follow": ["https://github.com/example/app/issues/44"],
+                    "feedGroups": "hidden sample"}
+        shared = self.add("config-services", fields=self.fields(settings=json.dumps(settings)))
+        self.migrate("mjolnir", fail=True)
+        self.assertIn("config-services.settings.feedGroups", self.message)
+        self.assertFalse(self.writes)
+        self.migrate("mjolnir", "--module", "synapse/github")
+        self.assertIn("services.synapse.bridges.github.repos", self.message)
+        self.migrate("mjolnir", "--module", github)
+        self.assertEqual(self.writes, [item])
+        watches = modules[github]["options"]["services"]["synapse"]["bridges"]["github"]
+        watches.update(repos=settings["repos"], follow=settings["follow"])
+        self.assertEqual(json.loads(self.saved("host-mjolnir")["settings"]), doc)
+
+        # These are feed labels, not keys. Check the build reader as well.
+        feeds = {"Turkey": {"Example Key": "https://example.invalid/rss"}}
+        settings["feedGroups"] = feeds
+        self.ciphers[shared]["fields"] = self.fields(settings=json.dumps(settings))
+        self.migrate("mjolnir")
+        self.assertEqual(self.writes, [item, item])
+        modules[rss]["options"]["services"]["karakeep"]["rss"]["feedGroups"] = feeds
+        self.assertEqual(json.loads(self.saved("host-mjolnir")["settings"]), doc)
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          registry = import ./matrix/helpers/config-modules.nix { inherit lib; hostName = "mjolnir"; };
+          spec = (import ./matrix/helpers/vault.nix {}).hostSettings "mjolnir";
+          path = "modules/server/karakeep/rss.nix";
+          result = registry.configure (_: _: throw "unexpected credential") path spec.modules."modules/server/karakeep/rss.nix" {};
+        in builtins.toJSON result.services.karakeep.rss.feedGroups"""
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), feeds)
+
+    def test_config_validation_uses_private_stdin_without_runtime_directory(self):
+        machine = {"system": "nixos"}
+        path = "modules/server/synapse/github.nix"
+        repos = ["example/app", {"repo": "example/lib", "name": "hidden sample"}]
+        check = {path: {"enabled": True, "options": {"services": {"synapse": {"bridges": {
+            "github": {"repos": repos}
+        }}}}}}
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache / "missing")), \
+                patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.assertTrue(v.config_options(ROOT, "mjolnir", machine=machine, check=check))
+            self.assertNotIn("hidden sample", repr(run.call_args.args))
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["modules"], check)
+            self.assertIn(path, v.config_options(ROOT, "mjolnir", machine=machine, schemas=[path]))
 
     def test_migrate_all_hosts_then_evaluate_without_a_hosts_directory(self):
         hosts = sorted(p.parent.name for p in (ROOT / "hosts").glob("*/default.nix"))
@@ -1458,6 +1662,7 @@ class VaultNames(unittest.TestCase):
               programs.nx-vault.cli = "";
             };
             pkgs = {
+              python3 = "/test";
               writeText = name: text: if builtins.elem name
                 [ "matrix-hosts.json" "matrix-devices.json" "matrix-build-targets.json" ]
                 then "registry@" + name + "@" + text + "@" else "";
@@ -1582,7 +1787,7 @@ class VaultNames(unittest.TestCase):
         self.migrate("samsung")
         self.assertEqual(self.writes, [key, host])
 
-    def test_main_matrix_combines_legacy_settings_with_real_host_lists_and_preserves_modules(self):
+    def test_main_matrix_combines_legacy_settings_with_sample_lists_and_preserves_modules(self):
         source = """{
           "host": {"ip": "192.0.2.6"},
           "user": {"name": "riley"},
@@ -2207,13 +2412,13 @@ raise SystemExit(status)
         env = {**os.environ, "NX_VAULT": str(client), "KEY_MAKERS_JSON": str(makers)}
         env.pop("NX_VAULT_NEW_VALUE", None)
         command = ["bash", "-euc", dispatcher, "matrix-vault", "create-key"]
-        listing = subprocess.check_output(command + ["list"], cwd=ROOT, env=env, text=True)
+        listing = subprocess.check_output(command + ["list"], cwd=CHECKOUT, env=env, text=True)
         self.assertIn("Demo maker", listing)
         self.assertIn("key-demo-site", listing)
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        with subprocess.Popen(command + ["demo-site"], cwd=ROOT, env=env, stdin=slave, stdout=slave, stderr=slave,
+        with subprocess.Popen(command + ["demo-site"], cwd=CHECKOUT, env=env, stdin=slave, stdout=slave, stderr=slave,
                               start_new_session=True) as proc:
             output = b""
             try:

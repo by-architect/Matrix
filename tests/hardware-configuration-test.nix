@@ -35,20 +35,11 @@ let
   system = systemWith (sample "");
   inherit (system) config options;
 
-  host = import ../hosts/nebuchadnezzar {
-    inherit (system) pkgs;
-    inherit (nixpkgs) lib;
-    config = { };
-    inputs = { };
-    system = "x86_64-linux";
-    pkgs-unstable = system.pkgs;
-    hostName = "nebuchadnezzar";
-  };
   hibernation = ../scripts/hardware/hibernation.nix;
   zram = ../modules/system/hardware/common/zram.nix;
   laptopSystem = systemWith (sample "(\n${builtins.readFile hibernation}\n)");
   laptopWith = extra: (laptopSystem.extendModules {
-    modules = [ zram { hardware.zram = host.hardware.zram; } extra ];
+    modules = [ zram { hardware.zram.memoryPercent = 150; } extra ];
   }).config;
   laptop = laptopWith { };
   fileOnly = laptopWith { swapDevices = nixpkgs.lib.mkForce [ { device = "/var/lib/swapfile"; } ]; };
@@ -60,7 +51,6 @@ assert builtins.elem "nvme" config.boot.initrd.availableKernelModules;
 assert config.fileSystems."/".device == "/dev/disk/by-label/sample";
 assert builtins.all (check: check.assertion) config.assertions;
 assert config.boot.resumeDevice == "" && builtins.all (s: s.priority == null) config.swapDevices;
-assert !(builtins.elem hibernation host.imports) && builtins.elem zram host.imports;
 assert laptop.boot.initrd.luks.devices.swap.crypttabExtraOpts == [ "tpm2-device=auto" ];
 assert builtins.elem "resume=/dev/disk/by-uuid/unlocked-swap" laptop.boot.kernelParams;
 assert laptop.zramSwap.priority == 100 && laptop.zramSwap.memoryPercent == 150;

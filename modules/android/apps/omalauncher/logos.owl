@@ -1,0 +1,192 @@
+widget "Nextcloud Tasks" {
+  meta { owl: 24 }
+  page: 1
+  order: 1
+  size: 6x9
+  minSize: 4x5
+
+  state chosen = "" persist
+  state snapshot = null
+  state picking = false
+  state completed = false
+  state editing = ""
+  state draft = ""
+  state draftList = ""
+  state removing = false
+  state pending = false
+  state reply = 0
+  state problem = ""
+
+  // Only Nixup's app-private copy is paired. Never share the installed copy.
+  let headers = {Authorization: "Bearer @TOKEN@"}
+  source feed = http("https://127.0.0.1:18761/tasks?list=${enc(chosen)}", headers, pin: "@PIN@") every 15s timeout 12s json status
+  let lists = snapshot.lists ?? []
+  let activeList = snapshot.selected ?? ""
+  let selectedName = lists.filter(c => c.id == activeList)[0].name ?? "Nextcloud Tasks"
+  let items = (snapshot.tasks ?? []).filter(t => t.done == completed)
+  let online = feed.ok == true && feed.out.selected == activeList && chosen == activeList
+  let writable = online && snapshot.writable && !pending
+  let wrongList = draft != "" && draftList != activeList
+  let stale = wrongList || (editing != "" && !contains((snapshot.tasks ?? []).map(t => t.id), editing))
+
+  on feed first {
+    if value.ok {
+      snapshot = value.out
+      if chosen != value.out.selected { chosen = value.out.selected }
+    }
+  }
+  on reply {
+    if value != 0 {
+      pending = false
+      removing = false
+      if value.ok {
+        draft = ""
+        editing = ""
+        problem = ""
+      } else {
+        problem = value.code == 409 ? "Changed elsewhere. Refresh and select again." : value.code == 403 ? "Read-only list" : "Save unconfirmed. Refresh before retrying."
+        refresh()
+      }
+    }
+  }
+
+  Column {
+    fill: true
+    gap: 10
+    Row {
+      align: center
+      Text {
+        text: picking ? "Choose a list" : "${selectedName}  ▾"
+        style: title
+        weight: 1
+        onTap: { if !pending && draft == "" && editing == "" { picking = !picking } }
+      }
+      Text { text: pending ? "Saving…" : "Refresh"; color: accent; padding: 8; onTap: refresh() }
+    }
+    if feed == null {
+      Text { text: "Connecting to Nextcloud…"; style: muted }
+    } else if !feed.ok {
+      Text { text: snapshot == null ? "Cannot reach tasks. Tap Refresh to retry." : "Offline · showing last sync"; color: red }
+    } else if chosen != activeList {
+      Text { text: "Switching lists…"; style: muted }
+    } else if len(lists) == 0 {
+      Text { text: "No Nextcloud task lists"; style: muted }
+    }
+    if problem != "" { Text { text: problem; color: red; style: small } }
+
+    if wrongList || (!snapshot.writable && (editing != "" || draft != "")) {
+      Text { text: "List unavailable. Your draft was not saved."; color: red }
+      Text { text: draft }
+      Row {
+        Button { text: "Copy"; onTap: copy(draft) }
+        Button { text: "Cancel"; onTap: { editing = ""; draft = ""; removing = false; problem = "" } }
+      }
+    } else if picking {
+      Column {
+        weight: 1
+        lazy: true
+        for c in lists key c.id {
+          Text {
+            text: c.id == activeList ? "✓  ${c.name}" : c.name
+            padding: 12
+            fill: width
+            onTap: { chosen = c.id; picking = false; completed = false; problem = "" }
+          }
+        }
+      }
+    } else if activeList != "" && activeList == chosen {
+      if snapshot.writable {
+        if stale {
+          Text { text: "This task changed. Cancel to reload it."; color: red; style: small }
+        }
+        Row {
+          align: center
+          if pending {
+            Text { text: draft; weight: 1; maxLines: 1 }
+          } else {
+            Input {
+              text: draft
+              weight: 1
+              placeholder: editing == "" ? "New task" : "Task title"
+              onChange: { draftList = activeList; draft = value; removing = false }
+              onSubmit: {
+                if writable && !stale && trim(value) != "" {
+                  pending = true
+                  reply = 0
+                  reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: editing == "" ? "add" : "edit", id: editing, title: trim(value)}, headers, pin: "@PIN@")
+                }
+              }
+            }
+            if trim(draft) != "" && writable && !stale {
+              Button {
+                text: editing == "" ? "Add" : "Save"
+                onTap: {
+                  pending = true
+                  reply = 0
+                  reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: editing == "" ? "add" : "edit", id: editing, title: trim(draft)}, headers, pin: "@PIN@")
+                }
+              }
+            }
+          }
+        }
+        if !pending && (editing != "" || draft != "") {
+          Row {
+            Button { text: "Cancel"; onTap: { editing = ""; draft = ""; removing = false; problem = "" } }
+            if editing != "" && writable && !stale {
+              Button {
+                text: removing ? "Confirm delete" : "Delete"
+                color: red
+                onTap: {
+                  if removing {
+                    pending = true
+                    reply = 0
+                    reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: "delete", id: editing}, headers, pin: "@PIN@")
+                  } else {
+                    removing = true
+                  }
+                }
+              }
+            }
+          }
+        }
+      } else {
+        Text { text: "Read-only"; style: muted }
+      }
+      Row {
+        Text { text: completed ? "Completed · ${len(items)}" : "Open · ${len(items)}"; style: label; weight: 1 }
+        Text { text: completed ? "Show open" : "Show completed"; color: accent; onTap: completed = !completed }
+      }
+      if len(items) == 0 { Text { text: completed ? "No completed tasks" : "All caught up"; style: muted } }
+      Column {
+        weight: 1
+        lazy: true
+        onPull: refresh()
+        for task in items key task.id {
+          Row {
+            align: center
+            let allowed = writable && task.editable && draft == "" && editing == ""
+            Text {
+              text: task.done ? "☑" : "☐"
+              fontSize: 24
+              padding: 8
+              color: allowed ? accent : muted
+              onTap: {
+                if allowed {
+                  pending = true
+                  reply = 0
+                  reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: task.done ? "reopen" : "complete", id: task.id}, headers, pin: "@PIN@")
+                }
+              }
+            }
+            Text {
+              text: task.title == "" ? "Untitled task" : task.title
+              weight: 1
+              padding: [0, 10]
+              onTap: { if allowed { editing = task.id; draftList = activeList; draft = task.title; removing = false; problem = "" } }
+            }
+          }
+        }
+      }
+    }
+  }
+}

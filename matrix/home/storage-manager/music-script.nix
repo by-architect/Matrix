@@ -2070,7 +2070,7 @@ tr '\n' '\0' | xargs -0 -r -P $SM_DEEP_JOBS -I{} sh -c 'e=\$(ffmpeg -v error -i 
   sm_music_ready() {
     if [ -z "$SM_ARTISTS" ]; then
       fail "no artists path configured"
-      note "set services.storage-manager.music.artistsPath in this host's hosts/<host>/default.nix"
+      note "set services.storage-manager.music.artistsPath in matrix config <host> storage-manager"
       return 1
     fi
   }

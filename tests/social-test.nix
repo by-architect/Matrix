@@ -1,16 +1,8 @@
-# Check the standalone service and mjolnir's selections without a private vault.
+# Check the standalone service and mailbox selection without a private vault.
 { nixpkgs ? <nixpkgs> }:
 let
   pkgs = import nixpkgs { };
   inherit (pkgs) lib;
-  host = import ../hosts/mjolnir {
-    inherit pkgs lib;
-    config = server;
-    inputs = { };
-    hostName = "mjolnir";
-    system = pkgs.stdenv.hostPlatform.system;
-    pkgs-unstable = pkgs;
-  };
   sample = address: {
     inherit address;
     imap = { host = "imap.example.invalid"; password = "unused"; };
@@ -29,9 +21,11 @@ let
     ../modules/server/synapse/mail-fetch.nix
     {
       networking.hostName = "mjolnir";
-      services.social = host.services.social;
+      services.social.mailboxes = builtins.attrNames (lib.filterAttrs (_: box:
+        lib.toLower box.domain == "disroot.org" && lib.toLower box.mailbox == "byarchitect"
+      ) server.services.synapse.bridges.postmoogle.fetch.accounts);
       services.synapse.user = "owner";
-      services.synapse.port = host.services.synapse.port;
+      services.synapse.port = 8008;
       # The bridge derives mailbox names from the addresses. Give the project
       # a different alias, a namesake elsewhere and a neighbour at its provider.
       services.synapse.bridges.postmoogle.fetch.accounts = {
@@ -39,7 +33,7 @@ let
         personal = sample "ByArchitect@two.example.invalid";
         other = (sample "other@one.example.invalid") // { domain = "disroot.org"; };
       };
-      services.nextcloud.port = host.services.nextcloud.port;
+      services.nextcloud.port = 8001;
     }
   ];
   settings = service: builtins.fromJSON service.environment.SOCIAL_SETTINGS;
@@ -49,8 +43,6 @@ let
   watcher = server.systemd.services.matrix-server-synapse-github;
   setup = server.systemd.services.matrix-social-accounts;
 in
-assert builtins.elem ../matrix/system/social host.imports;
-assert builtins.elem ../modules/server/synapse/mail-fetch.nix host.imports;
 assert standalone.systemd.services.matrix-server-social.serviceConfig.LoadCredential == [ "accounts:/private/accounts" ];
 assert settings standalone.systemd.services.matrix-server-social ==
   { listName = "response"; mailboxes = [ ]; skipAutomaticMail = true; interval = 60; };

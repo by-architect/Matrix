@@ -210,7 +210,12 @@ impl SysCollector {
 pub fn privacy() -> Option<crate::proto::Privacy> {
     let read = |p: &str| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     let tor = read("/run/matrix/tor.json");
-    let vpn = read("/run/matrix/vpn.json");
+    let path = std::path::Path::new("/run/matrix/proton.json");
+    let proton = read("/run/matrix/proton.json").filter(|v| {
+        v["state"] == "on" && std::path::Path::new("/sys/class/net/wg-proton").exists()
+            && path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() <= 30)
+    });
+    let vpn = proton.or_else(|| read("/run/matrix/vpn.json"));
     let has = std::path::Path::new("/var/lib/matrix/tor").exists() || std::path::Path::new("/var/lib/matrix/openvpn").exists();
     if tor.is_none() && vpn.is_none() && !has {
         return None;

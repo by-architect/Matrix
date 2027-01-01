@@ -65,6 +65,18 @@
   # imports = [ ../modules/android/apps/dicio ];
   # programs.dicio.apk = /path/to/dicio-v1.0.apk;
 
+  # Omalauncher installs from signed GitHub releases and takes the Home role.
+  # If keeping Kvaesitso as a fallback, clear its Home role as well.
+  # imports = [ ../modules/android/apps/omalauncher ];
+  # android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
+  # Stage a face in Nixup's /etc/omalauncher without changing the app's layout.
+  # programs.omalauncher.files."widgets/clock.owl" = builtins.readFile ./clock.owl;
+  # For both launchers and a tasks-only Home, use this import with an enabled
+  # services.caldav.accounts.nextcloud. Run logos-tasks lists in the root Nixup shell.
+  # Use logos-home-restore before removing the preset to bring back the stock layout.
+  # imports = [ ../modules/android/apps/omalauncher/logos.nix ];
+  # On a migrated phone, select it with matrix config PHONE omalauncher/logos.
+
   # Apps from their developers' own releases (GitHub, GitLab, Codeberg, Forgejo), as Obtainium does.
   android.packages.obtainium = [
     {
@@ -516,8 +528,8 @@
   services.caldav = {
     enable = false;                               # true: the accounts below, synced both ways
     accounts = {
-      # home = {
-      #   url = "https://dav.example.org/";       # the server (its calendars and address books are found there)
+      # nextcloud = {
+      #   url = "https://dav.example.org/remote.php/dav";       # the server (its calendars and address books are found there)
       #   userName = "sam";
       #   passwordFile = ./dav-password;          # secret: a file next to this one, put on the phone root-only
       #   accountName = null;                     # its name in Android's accounts; null: the email address the server has

@@ -106,6 +106,8 @@
     ipt -A MATRIX-TOR -d 127.0.0.0/8 -j ACCEPT
     ipt -A MATRIX-TOR -m owner --uid-owner "$TOR_UID" -j ACCEPT
     ipt -A MATRIX-TOR -m mark --mark "$TS_MARK" -j ACCEPT
+    # Only the WireGuard carrier packets have this mark (security-manager/proton.py).
+    [ "$o" = last ] && ipt -A MATRIX-TOR -p udp -m mark --mark 52176 -j ACCEPT
     # DNS over TCP would leave as itself: only Tor and Tailscale (above) ask that way.
     ipt -A MATRIX-TOR -p tcp --dport 53 -j REJECT --reject-with tcp-reset
     ipt -A MATRIX-TOR -o tailscale0 -j ACCEPT

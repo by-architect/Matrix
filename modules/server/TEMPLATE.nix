@@ -18,6 +18,8 @@
 # reopen a running project after changing the selection.
 # Give a selected skill extra tools and access through the host configuration.
 #   services.t3code.skillSettings.android = import ../../matrix/skills/android/shell.nix;
+# Attach the skill on every branch of one project alongside manual selections.
+#   services.t3code.projectSkills.Example = [ "android" ];
 #   services.t3code.skillSettings.review = {
 #     packages = [ "nixfmt" ];
 #     environment.REVIEW_TOOLS = "/sandbox/review";
@@ -74,7 +76,7 @@
 #   matrix shell config
 #   matrix shell config --path Matrix/branches/main codex
 # Inside, edit the project branch and compare it with the read-only ~/Matrix.
-#   ls /sandbox/Matrix/hosts
+#   ls /sandbox/Matrix/matrix/helpers
 #   system-helper --host mjolnir journalctl -b -p err
 #   matrix update mjolnir --log
 # Only the host helper service joins the group for read-only storage checks.
@@ -238,7 +240,7 @@ in
 #
 # Every server app (modules/server) and its settings, with their defaults and what they do.
 # A module is on once a host imports it (the path in its header); a setting
-# is written in that host only to change it. hosts/TEMPLATE.nix shows them
+# is written in that host only to change it. templates/TEMPLATE.nix shows them
 # all in place.
 #
 # ---- modules/server/agent ----------------------------------------------

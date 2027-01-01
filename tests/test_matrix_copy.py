@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 from pathlib import Path
 import re
 import shutil
@@ -12,6 +13,7 @@ import unittest
 
 
 ROOT = Path(__file__).resolve().parents[1]
+write_sample_vault = runpy.run_path(str(ROOT / "tests/sample_vault.py"))["write_sample_vault"]
 MODULE = ROOT / "matrix/system/matrix"
 RENDER = r"""
 let
@@ -45,10 +47,10 @@ class MatrixCopy(unittest.TestCase):
         # phone is reachable in just one direction and osiris is public.
         with tempfile.TemporaryDirectory() as folder:
             vault = Path(folder) / "hosts.json"
-            vault.write_text(json.dumps({"version": 3, "items": {
+            write_sample_vault(vault, {
                 f"host-{name}": {"public": name == "osiris"}
                 for name in ("nebuchadnezzar", "mjolnir", "logos", "samsung", "osiris")
-            }}))
+            })
             cls.commands = json.loads(sp.check_output(
                 ["nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--json", "-E", RENDER],
                 cwd=ROOT, env=os.environ | {"MATRIX_VAULT_FILE": str(vault)}))

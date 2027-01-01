@@ -1007,6 +1007,18 @@ mod tests {
     }
 
     #[test]
+    fn mobile_data_and_ethernet_need_no_wifi_trust_mark() {
+        let mut st = home_and_away(json!([]));
+        let phone = &mut st.hosts[2].sys.as_mut().unwrap().nets[0];
+        phone.name = "rmnet0".into();
+        phone.kind = "mobile".into();
+        phone.ssid.clear();
+        phone.rx_bps = 1.0;
+        assert_eq!((exposed(&st, 1), exposed(&st, 2)), (None, None));
+        assert!(listed(&app(None), &st).iter().any(|line| line.starts_with("logos →") && line.ends_with("mobile data")));
+    }
+
+    #[test]
     fn an_untrusted_wifi_is_red_until_something_covers_the_traffic() {
         let mut st = home_and_away(json!([]));
         assert_eq!((exposed(&st, 0), exposed(&st, 1), exposed(&st, 2)), (None, None, Some("Cafe")));

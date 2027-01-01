@@ -153,7 +153,7 @@ in
 #
 # Every system service (modules/system/services, mounts, rules) and its settings, with their defaults and what they do.
 # A module is on once a host imports it (the path in its header); a setting
-# is written in that host only to change it. hosts/TEMPLATE.nix shows them
+# is written in that host only to change it. templates/TEMPLATE.nix shows them
 # all in place.
 #
 # ---- modules/system/mounts/cloud.nix -----------------------------------

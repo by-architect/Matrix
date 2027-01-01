@@ -2,7 +2,7 @@
 # logos-setup.sh — make the phone (Termux) keys-only and tailnet-only, and
 # give the agent tools their way in.
 #
-# Now the phone's SSH is Seraph's (hosts/logos/default.nix): the same port,
+# Now the phone's SSH is Nixup's: the same port,
 # logging in user.name as Termux's own user, with the machines' rules.
 # Steps 4 to 6 (Termux's sshd_config, its switch and its Termux:Boot script)
 # are for a phone without it, and Termux's sshd must not run beside it. Steps
@@ -55,7 +55,7 @@ source "$repo/scripts/lib-host-data.sh"
 hosts_dir="$(host_data_dir "$repo")" || exit 1
 trap 'rm -rf "$hosts_dir"' EXIT
 host_file="$hosts_dir/$host.json"
-[ -f "$host_file" ] || { echo "no vault note host-$host for a machine in hosts/ (the vault's copy: $vault_copy)" >&2; exit 1; }
+[ -f "$host_file" ] || { echo "no vault note host-$host for a configured machine (the vault's copy: $vault_copy)" >&2; exit 1; }
 
 user="$(jq -r '.user.name' "$host_file")"
 ip="$(jq -r '.ssh.ip' "$host_file")"

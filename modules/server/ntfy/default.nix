@@ -6,7 +6,7 @@
 #   2. Matrix apps on the phone (UnifiedPush) get their pushes through it.
 #   3. With `tailscaleServe` it is also on HTTPS, at port 8443 of the tailnet
 #      name: Android refuses plain HTTP for this.
-#   4. The phone uses it through Nixup's services.ntfy (hosts/logos), with
+#   4. The phone uses it through Nixup's services.ntfy, with
 #      no ntfy app: Nixup is the phone's UnifiedPush distributor, so the
 #      Matrix apps' push topics (up…) are here, and it listens to the
 #      phone's own topic, "logos": curl -d "text" https://<this>:8443/logos

@@ -1378,6 +1378,8 @@
       none) table_row "$(cell muted "·")" "vpn" "$(cell muted "not set up on this host")" ;;
       on) table_row "$(cell success "●")" "vpn" "$(fact '.vpn.name'): $(fact '.vpn.chain')" ;;
       connecting) table_row "$(cell warning "◐")" "vpn" "$(cell warning "$(fact '.vpn.name'): connecting")" ;;
+      blocked) table_row "$(cell warning "◐")" "vpn" "disconnected, direct Wi-Fi blocked" ;;
+      missing) table_row "$(cell error "○")" "vpn" "missing Proton profile, direct Wi-Fi blocked" ;;
       off) table_row "$(cell muted "○")" "vpn" "none up" ;;
       *) table_row "$(cell warning "◐")" "vpn" "$(cell warning "status unknown")" ;;
     esac
@@ -1574,6 +1576,7 @@
       def vpn:
         ((.vpn // {}).state // "none") as $m
         | { none: ["muted", "· none"], on: ["success", "● \(.vpn.name)"], connecting: ["warning", "◐ connecting"],
+            blocked: ["warning", "◐ Wi-Fi blocked"], missing: ["error", "○ missing profile"],
             off: ["muted", "○ off"] }[$m] // ["warning", "◐ unknown"];
       def tor:
         ((.tor // {}).state // "none") as $m

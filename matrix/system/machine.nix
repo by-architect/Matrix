@@ -2,10 +2,10 @@
 # other machines need to know of it: who it may reach, its Syncthing folders, its sync pairs and backups, its logs.
 #
 # How it works:
-#   1. The host file sets matrix.machine. The flake reads it to pick how to build the machine, and the other
+#   1. `matrix config <host> main/matrix` sets matrix.machine. The flake reads it to pick how to build the machine, and the other
 #      machines read it to treat this one right (a phone, a laptop on battery, one on mobile data):
-#      matrix/helpers/machines.nix takes it straight out of the host file, without building this machine.
-#      So it is written in plain values: no config, pkgs, lib or anything else the host file computes.
+#      matrix/helpers/machines.nix takes it from the pulled vault note, without building this machine.
+#      Use plain values in this section.
 #   2. system: "nixos" (a NixOS machine), "android" (a phone, configured by Nixup) or "nix" (Nix on another
 #      Linux, its user's Home Manager alone). architecture: its processor; with it the flake builds for
 #      <architecture>-linux (x86_64-linux, aarch64-linux).
@@ -20,7 +20,7 @@
 #      shows them (matrix/home/sync-backup-manager).
 #   7. logs: its named logs and the journal logs it copies into files; `matrix log <name>` reads them on it
 #      from every machine (matrix/system/matrix).
-#   Paths in them are written out in full, so a host file gives them from its let (its home, from the vault).
+#   Paths can use the home and cardRoot placeholders expanded by machine-settings.nix.
 #
 # Use it:      import it in a host: imports = [ …/matrix/system/machine.nix ];   then matrix.machine = { … };
 { lib, ... }:
@@ -151,7 +151,7 @@
           The rsync pairs this machine runs: each copies a source folder or file to a target.
 
           source and target: { path; } on this machine, { host; path; } on
-          another one (host: its name, hosts/<name>), which this one must
+          another one (host: its name), which this one must
           be able to reach (access). interval: a systemd time span ("1h"),
           or "inotify:<fallback>" to copy as soon as files change. The rest
           (move, deleteTarget, requireMount, silent, ignore, …) is what

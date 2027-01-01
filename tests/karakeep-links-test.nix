@@ -11,12 +11,7 @@ let
       "/src";
   };
   collector = ../modules/server/synapse/karakeep-links.nix;
-  host = import ../hosts/mjolnir;
   address = "https://cloud.example.invalid";
-  settings = host ((builtins.mapAttrs (_: _: { }) (builtins.functionArgs host)) // {
-    inherit pkgs lib;
-    config.virtualisation.oci-containers.containers.matrix-server-nextcloud.environment.OVERWRITECLIURL = address;
-  });
   render = nextcloudUrl:
     let
       cfg = (lib.evalModules {
@@ -46,9 +41,8 @@ let
       config = builtins.fromJSON (lib.removePrefix "/python/bin/python3 /src/collector.py " command);
     };
   direct = render null;
-  linked = render settings.services.synapse.karakeepLinks.nextcloudUrl;
+  linked = render address;
 in
-assert builtins.elem collector settings.imports;
 assert direct.config.nextcloudUrl == null && direct.path == [ ];
 assert linked.config.nextcloudUrl == address;
 assert linked.config.mediaPath == "/storage/Photos";

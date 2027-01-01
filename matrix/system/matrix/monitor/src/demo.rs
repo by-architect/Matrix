@@ -718,7 +718,7 @@ pub fn linux_actions(server: bool) -> Value {
     let has: &[&str] = if server {
         &["logind:CanReboot", "logind:CanPowerOff", "logind:CanSuspend", "bluetooth", "audio", "player", "curl"]
     } else {
-        &["logind:CanReboot", "logind:CanPowerOff", "logind:CanSuspend", "logind:CanHibernate", "wifi", "bluetooth", "dms", "screencatcher", "niri", "audio", "mic", "player", "backlight", "profiles", "vpn", "curl"]
+        &["logind:CanReboot", "logind:CanPowerOff", "logind:CanSuspend", "logind:CanHibernate", "wifi", "bluetooth", "dms", "screencatcher", "niri", "audio", "mic", "player", "backlight", "profiles", "vpn", "proton", "curl"]
     };
     let now: HashMap<String, String> = [
         ("wifi", "on"), ("hotspot", "off"), ("airplane", "off"), ("bluetooth", "off"), ("dark", "on"), ("nightlight", "off"), ("caffeine", "off"), ("dnd", "off"),

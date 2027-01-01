@@ -58,6 +58,7 @@ let
               (lib.hasSuffix "-prepare-project-image" spec.prepareImage
                 && lib.hasSuffix "/bin/matrix-project-packages" spec.packageBuilder
                 && spec.skillSettings.android == android
+                && spec.projectSkills == { Matrix = [ "android" ]; }
                 && lib.intersectLists androidOnly spec.defaultPackages == [ ]
                 && lib.all (tool: lib.elem tool spec.defaultPackages) [ "openjdk" "gradle" "kotlin" "flutter" ]
                 && !lib.any (lib.hasPrefix "ANDROID_") spec.agentEnv);
@@ -164,7 +165,7 @@ let
         };
       };
       config.services.t3code = {
-        inherit (laptop.services.t3code) skillPool skillSettings;
+        inherit (laptop.services.t3code) skillPool skillSettings projectSkills;
         sshClipboardClients = desktops;
         projectHosts = [ "local" ];
         address = "127.0.0.1";
@@ -212,17 +213,22 @@ let
   in waitsFor unit "matrix-openshell-image-${name}.service"
     && waitsFor image "matrix-server-openshell-setup.service"
     && lib.hasInfix "/bin/matrix-load-image localhost/matrix-shell-${name}:" image.serviceConfig.ExecStart;
-  # Force the real laptop entry without evaluating any of its vault settings.
-  hostArgs = {
-    inherit pkgs lib;
-    hostName = "nebuchadnezzar";
-    system = pkgs.stdenv.hostPlatform.system;
-    pkgs-unstable = pkgs;
-    config = { };
-    inputs = { };
+  # A client forwards the two sockets. The server shares local ones.
+  laptop.services = {
+    t3code = {
+      skillPool = ../matrix/skills;
+      skillSettings.android = android;
+      projectSkills.Matrix = [ "android" ];
+    };
+    openshell.shells = [
+      (import ../matrix/helpers/project-manager-shell.nix {
+        inherit pkgs;
+        projects = "~/Projects";
+        mailSocketDir = "/var/lib/matrix-synapse-mail";
+        tasksSocketDir = "/var/lib/matrix-nextcloud-tasks";
+      })
+    ];
   };
-  laptop = import ../hosts/nebuchadnezzar hostArgs;
-  projectServer = import ../hosts/mjolnir (hostArgs // { hostName = "mjolnir"; });
   withTools = configure (laptop.services.openshell.shells ++ [
     { name = "editors"; packages = [ pkgs.vim pkgs.neovim ]; environment.EDITOR = "vim"; }
     { name = "draft"; packages = [ pkgs.codex pkgs.neovim ]; }
@@ -304,15 +310,22 @@ let
     in lib.any (lib.hasSuffix "/bin/pre-start") (lib.init steps)
       && lib.hasSuffix "/bin/check-docker-network ${network} ${name}" (lib.last steps);
   postmoogle = both.systemd.services.docker-matrix-server-synapse-postmoogle;
-  # Use mjolnir's project manager with the local mail and task sockets.
-  mjolnir = sockets: import ../hosts/mjolnir {
-    inherit pkgs lib;
-    hostName = "mjolnir";
-    system = pkgs.stdenv.hostPlatform.system;
-    pkgs-unstable = pkgs;
-    config.systemd.sockets = sockets;
-    inputs = { };
-  };
+  mjolnir = sockets:
+    let
+      names = lib.filter (name: builtins.hasAttr name sockets) [ "matrix-synapse-mail" "matrix-nextcloud-tasks" ];
+      directory = name: if lib.elem name names then builtins.dirOf (lib.head sockets.${name}.listenStreams) else null;
+      units = map (name: "${name}.socket") names;
+    in {
+      services.openshell.shells = [
+        (import ../matrix/helpers/project-manager-shell.nix {
+          inherit pkgs;
+          projects = "~/Storage/Projects";
+          mailSocketDir = directory "matrix-synapse-mail";
+          tasksSocketDir = directory "matrix-nextcloud-tasks";
+        })
+      ];
+      systemd.services.matrix-openshell-shell-project-manager = { after = units; requires = units; };
+    };
   host = mjolnir both.systemd.sockets;
   managed = taskServer.extendModules {
     modules = [
@@ -433,8 +446,6 @@ assert lib.hasSuffix "-matrix-shell" withTools.services.openshell.package.outPat
 assert builtins.attrNames withTools.services.openshell.projectCredentials == [ "matrix-github" "matrix-gitlab" ];
 assert tools.empty.providers == [ ] && tools.empty.environment == baseEnv;
 assert tools.empty.skills == [ ] && manager.skills == [ ../matrix/shell-skills/manage-inbox ];
-assert !(lib.elem ../modules/server/planner host.imports);
-assert !(host.services ? planner);
 assert errors managed.config == [ ];
 assert builtins.attrNames serverShells == [ "project-manager" ];
 assert !(managed.config.systemd.services ? matrix-openshell-shell-planner);
@@ -545,8 +556,6 @@ assert manager.paths == [
   { source = "/var/lib/matrix-synapse-mail"; target = "/sandbox/.synapse"; readOnly = true; }
   { source = "/var/lib/matrix-nextcloud-tasks"; target = "/sandbox/.nextcloud"; readOnly = true; }
 ];
-assert lib.hasInfix "-L /var/lib/matrix-synapse-mail/mail.sock:/run/matrix-synapse-mail.sock mjolnir"
-  laptop.systemd.services.matrix-synapse-mail.serviceConfig.ExecStart;
 assert socket.listenStreams == [ "${(builtins.elemAt serverManager.paths 1).source}/mail.sock" ];
 assert socket.socketConfig.Symlinks == "/run/matrix-synapse-mail.sock";
 assert lib.hasInfix "Symlinks=/run/matrix-synapse-mail.sock" planning.systemd.units."matrix-synapse-mail.socket".text;
@@ -556,8 +565,6 @@ assert lib.elem "matrix-synapse-mail.socket" both.systemd.services.matrix-server
 assert both.services.agentTools.groups.chat.config.shellMail == {
   bot = "@postmoogle:local.test"; mailboxes = [ "inbox@example.invalid" ];
 };
-assert lib.hasInfix "-L /var/lib/matrix-nextcloud-tasks/tasks.sock:/run/matrix-nextcloud-tasks.sock mjolnir"
-  laptop.systemd.services.matrix-nextcloud-tasks.serviceConfig.ExecStart;
 assert tasks.listenStreams == [ "${(builtins.elemAt serverManager.paths 2).source}/tasks.sock" ];
 assert tasks.socketConfig.Symlinks == "/run/matrix-nextcloud-tasks.sock";
 assert lib.hasInfix "Symlinks=/run/matrix-nextcloud-tasks.sock" planning.systemd.units."matrix-nextcloud-tasks.socket".text;
@@ -570,8 +577,6 @@ assert noTasks (taskServer.extendModules { modules = [ { services.agentTools.too
 assert noTasks (taskServer.extendModules { modules = [ { services.nextcloud.agentTools.tools.tasks = false; } ]; }).config;
 assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
 assert laptop.services.t3code.skillPool == ../matrix/skills && !(lib.hasInfix "skill)" hostPm);
-assert projectServer.services.t3code.skillSettings.android == android;
-assert projectServer.services.t3code.skillPool == laptop.services.t3code.skillPool;
 assert lib.all (name: lib.elem name android.packages && lib.isDerivation pkgs.${name}) androidOnly;
 assert !lib.any (name: lib.hasInfix "-${name}-" sandboxPmc) androidOnly;
 assert lib.hasInfix ''PM_CONFIG_SHELL="/local/bin/matrix-shell"'' hostPm;

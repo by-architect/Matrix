@@ -14,7 +14,7 @@ How it works:
       2. Keeps each option's first sentence as its short explanation.
       3. Hides anything private the vault's copy holds (passwords, ids, IPs,
          the tailnet name, user and host names), because the templates are public.
-      4. Writes hosts/TEMPLATE.nix (every module as an import to uncomment,
+      4. Writes templates/TEMPLATE.nix (every module as an import to uncomment,
          then its settings) and the option list at the end of each module
          TEMPLATE.nix.
 
@@ -428,6 +428,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
   # Run matrix config <name> main/host to edit the root Nix module.
+  # In matrix/system/security-manager, set "protonProfile" to "key-wireguard-proton-demo"
+  # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
   # The next matrix build adds new options and comments out removed ones.
@@ -470,6 +472,9 @@ EVERY_MACHINE_SETTINGS = r'''
   # For an allowed phone, use system-helper --host PHONE sm list-volumes all
   # or system-helper --host PHONE adb nixup log mpd over an existing ADB connection.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.
+  # To allow screenshots and launcher checks for one reachable phone on this computer,
+  # matrix.systemHelper.androidUi = [ "logos" ];
+  # In the config shell, system-helper --host logos adb screenshot prints a private PNG path.
 
   # Import ../../matrix/system/matrix-test for on-demand NixOS test guests.
   # services.test-vm.user = user;
@@ -596,21 +601,22 @@ EVERY_MACHINE_SETTINGS = r'''
 
 
 # --------------------------------------------------------------------------
-# hosts/TEMPLATE.nix
+# templates/TEMPLATE.nix
 # --------------------------------------------------------------------------
 
 def host_template():
     o = [
-        "# hosts/TEMPLATE.nix — every module this repo has, and its settings.",
+        "# templates/TEMPLATE.nix — every module this repo has, and its settings.",
         "#",
         "# How to use it:",
         "#   1. Copy this file to hosts/<name>/default.nix, and make its vault note",
         "#      host-<name> (setup-vault-hosts.sh, or in Bitwarden with the fields",
-        "#      of the others). The flake finds the new folder by itself.",
+        "#      of the others). Replace <name> throughout this copy.",
         "#   2. Uncomment the imports this machine uses: an imported module is on,",
         "#      and brings what it needs with it.",
         "#   3. Uncomment a setting only to change it, and only for an imported",
         "#      module. Every line shows the default.",
+        "#   4. Run scripts/migrate-hosts.py <name> and verify the vault settings before removing the folder.",
         "#",
         "# Made by scripts/gen-template.sh from the modules themselves — run it",
         "# again after changing a module, instead of editing this file by hand.",
@@ -691,7 +697,7 @@ def category_list(title, prefixes, kind, what):
          "#",
          "# Every %s and its settings, with their defaults and what they do." % what,
          "# A module is on once a host imports it (the path in its header); a setting",
-         "# is written in that host only to change it. hosts/TEMPLATE.nix shows them",
+         "# is written in that host only to change it. templates/TEMPLATE.nix shows them",
          "# all in place.",
          "#"]
     for m in mods:
@@ -715,7 +721,7 @@ def splice(path, text):
     open(full, "w").write(old.rstrip("\n") + "\n\n" + text)
 
 
-open(os.path.join(REPO, "hosts/TEMPLATE.nix"), "w").write(host_template())
+open(os.path.join(REPO, "templates/TEMPLATE.nix"), "w").write(host_template())
 splice("modules/server/TEMPLATE.nix",
        category_list("Server apps", ["modules/server/"], "nixos", "server app (modules/server)"))
 splice("modules/system/services/TEMPLATE.nix",
@@ -725,5 +731,5 @@ splice("modules/home-manager/apps/TEMPLATE.nix",
        category_list("Apps", ["modules/home-manager/apps/"], "hm", "user app (modules/home-manager/apps)"))
 missing = sorted({o["path"] for k in ("nixos", "hm") for o in DUMP[k]
                   if visible(o) and not owner_of(o, k)})
-print("wrote hosts/TEMPLATE.nix and the lists in 3 module templates"
+print("wrote templates/TEMPLATE.nix and the lists in 3 module templates"
       + ("" if not missing else "; no module found for: " + ", ".join(missing[:10])))

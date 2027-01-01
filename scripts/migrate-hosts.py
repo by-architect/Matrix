@@ -236,7 +236,7 @@ SERVICE_LISTS = {
 }
 
 
-def service_placeholders(doc):
+def service_placeholders(doc, module):
     source = doc.data["hostNix"]
     if "private.services" not in source:
         return
@@ -274,7 +274,7 @@ def service_placeholders(doc):
 
     fields = doc.members(doc.modules())
     for path, (group, short, mapping) in SERVICE_LISTS.items():
-        if path not in fields:
+        if path not in fields or (module and path != module):
             continue
         options = members_at(fields[path][1], group)
         block = group_lines(group, short)
@@ -297,11 +297,11 @@ def service_placeholders(doc):
             elif not ((key == selector and key in inherited) or binding in block
                       or any(line.strip() == f"{group}.{binding}" for line in lines)):
                 continue
-            yield first, last, group, key, selector
+            yield first, last, path, group, key, selector
 
 
-def service_lists(vault, doc, opened):
-    placeholders = list(service_placeholders(doc))
+def service_lists(vault, repo, host, doc, opened, module):
+    placeholders = list(service_placeholders(doc, module))
     if not placeholders:
         return doc, []
     _, found = vault.named_items(opened, "config-services")
@@ -313,12 +313,23 @@ def service_lists(vault, doc, opened):
     copied = []
     text = doc.text
     # Work backwards so only the null tokens change, preserving comments.
-    for first, last, group, key, selector in sorted(placeholders, reverse=True):
+    for first, last, path, group, key, selector in sorted(placeholders, reverse=True):
         value = settings.get(selector)
         if not isinstance(value, dict if selector == "feedGroups" else list):
             raise MigrationError(f"Check config-services.settings.{selector}. The host note has not changed.")
         if key == "issueCommentOwners" and not value:
             continue  # Keep the live fallback to the GitHub login.
+        # Validate exactly this change against the checkout. A migrated host
+        # may still have old, unrelated options waiting for a build to update.
+        options = {key: value}
+        for name in reversed(group.split(".")):
+            options = {name: options}
+        spec = {path: {"enabled": True, "options": options}}
+        try:
+            vault.config_options(repo, host, check=spec, machine={"system": doc.data["machine"]["system"]})
+            vault.check_references({"host": {}, "user": {}, "modules": spec}, opened, {})
+        except vault.Failure as error:
+            raise MigrationError(f"config-services.settings.{selector} → {path} ({group}.{key}): {error}") from None
         pad = "  " * (len(group.split(".")) + 4)
         replacement = json.dumps(value, ensure_ascii=False, indent=2).replace("\n", "\n" + pad)
         text = text[:first] + replacement + text[last:]
@@ -501,7 +512,7 @@ def local_hardware(vault, repo, host, doc, directory):
     return vault.ConfigText(doc.text[:start] + json.dumps(updated, ensure_ascii=False) + doc.text[end:])
 
 
-def migrate_host(vault, repo, host, session, disable, hardware_dir):
+def migrate_host(vault, repo, host, session, disable, hardware_dir, module):
     server, entry, device, opened, token, user_key = session
     _, found = vault.named_items(opened, "host-" + host)
     if not found:
@@ -516,6 +527,8 @@ def migrate_host(vault, repo, host, session, disable, hardware_dir):
         vault.say(f"Local hardware ready on {host}.")
         return
     migrated = doc.data.get("version") == 2
+    if module and (not migrated or module not in doc.data["modules"]):
+        raise MigrationError(f"--module requires an existing {module} config on a migrated host.")
     original = doc
     pending = {}
     if not migrated:
@@ -523,7 +536,17 @@ def migrate_host(vault, repo, host, session, disable, hardware_dir):
             raise MigrationError("The first migration needs the checkout's host file.")
         doc = migrate_source(vault, repo, host, doc, opened)
         doc, pending = login_keys(vault, host, doc, item, opened)
-    doc, copied_lists = service_lists(vault, doc, opened)
+    doc, copied_lists = service_lists(vault, repo, host, doc, opened, module)
+    if module:
+        # Leave the rest of the host note alone, including any pending
+        # login, ADB or module schema migration.
+        if not copied_lists:
+            vault.say(f"{host}: no matching inherited null settings in {module}. Nothing changed.")
+            return
+        vault.check_host(doc.data)
+        vault.save_config(server, entry, device, token, user_key, item_id, item, doc)
+        vault.say(f"Copied from config-services into {host} module settings: " + ", ".join(sorted(copied_lists)))
+        return
     address = doc.data["host"]
     doc = adb_key(vault, host, doc, item, opened, pending)
     moved_flat_adb = (item.get("adbKey") and "adbKey-vault" not in address
@@ -537,7 +560,7 @@ def migrate_host(vault, repo, host, session, disable, hardware_dir):
         vault.say(f"Skipping {host}, already migrated.")
         return
     vault.check_host(doc.data)
-    if not migrated or copied_lists:
+    if not migrated:
         vault.config_options(repo, host, check=doc.data["modules"], machine=doc.data["machine"])
     planned = [(None, {"name": name, field: value}) for name, (field, value) in pending.items()]
     vault.check_references(doc.data, opened + planned, {})
@@ -577,6 +600,21 @@ def migrate_host(vault, repo, host, session, disable, hardware_dir):
     vault.say(f"Migrated {host} with {len(doc.data['modules'])} modules ({state}). The old host files are no longer used.")
 
 
+def resolve_nixpkgs(repo):
+    # NixOS commonly sets NIX_PATH to nixpkgs=flake:nixpkgs. Resolve it
+    # once with the normal store. The isolated evaluator cannot fetch a
+    # flake into dummy://, even when --find-file succeeded here.
+    lookup = subprocess.run(["nix-instantiate", "--find-file", "nixpkgs/lib"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if lookup.returncode == 0:
+        return Path(lookup.stdout.strip()).parent
+    pinned = subprocess.check_output([
+        "nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw", "--impure",
+        "--expr", "(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath",
+    ], cwd=repo, text=True)
+    return Path(pinned.strip())
+
+
 def load_vault(repo):
     # Use the same client and revision checks as this checkout's build worker.
     # Evaluate only the reusable vault client. It never loads this script.
@@ -590,7 +628,9 @@ def load_vault(repo):
     return vault
 
 
-def migrate(vault, repo, hosts, disabled, hardware_dir=None):
+def migrate(vault, repo, hosts, disabled, hardware_dir=None, module=None):
+    if module is not None:
+        module = vault.module_path(module, SERVICE_LISTS)
     for host in hosts:
         if not re.fullmatch(r"[\w][\w.-]*", host):
             raise MigrationError(f"Expected a host name, got {host!r}.")
@@ -601,7 +641,7 @@ def migrate(vault, repo, hosts, disabled, hardware_dir=None):
     session = vault.primary("config")
     for host in dict.fromkeys(hosts):
         try:
-            migrate_host(vault, repo, host, session, host in disabled, hardware_dir)
+            migrate_host(vault, repo, host, session, host in disabled, hardware_dir, module)
         except (vault.Failure, MigrationError) as error:
             raise MigrationError(f"{host}: {error}") from None
 
@@ -614,7 +654,10 @@ def main(argv=None, *, vault=None):
                         help="Include this host and mark it disabled, even if already migrated")
     parser.add_argument("--local-hardware", action="store_true",
                         help="Move this NixOS machine's old hardware imports to /etc/nixos")
+    parser.add_argument("--module", help="Only fill inherited service lists for one module, e.g. synapse/github")
     args = parser.parse_args(argv)
+    if args.module is not None and (not args.hosts or args.all or args.disable or args.local_hardware):
+        parser.error("Use --module with named migrated hosts only.")
     if args.local_hardware and (args.all or args.hosts or args.disable):
         parser.error("--local-hardware only operates on the current machine. Use it alone.")
     if (args.all and args.hosts) or not (args.all or args.hosts or args.disable or args.local_hardware):
@@ -628,20 +671,15 @@ def main(argv=None, *, vault=None):
                 if os.getenv("NX_VAULT_TOOL") == script:
                     raise MigrationError("The nx-vault Python environment needs cryptography.")
                 os.execvpe("nx-vault", ["nx-vault", *sys.argv[1:]], dict(os.environ, NX_VAULT_TOOL=script))
-            if not args.local_hardware and subprocess.run(["nix-instantiate", "--find-file", "nixpkgs/lib"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-                pinned = subprocess.check_output([
-                    "nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw", "--impure",
-                    "--expr", "(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath",
-                ], cwd=repo, text=True)
-                os.environ["NIX_PATH"] = "nixpkgs=" + pinned.strip()
+            if not args.local_hardware:
+                os.environ["NIX_PATH"] = "nixpkgs=" + str(resolve_nixpkgs(repo))
             vault = load_vault(repo)
         hosts = sorted(p.parent.name for p in (repo / "hosts").glob("*/default.nix")) if args.all else args.hosts
         try:
             if args.local_hardware:
                 migrate(vault, repo, [socket.gethostname()], [], Path("/etc/nixos"))
             else:
-                migrate(vault, repo, hosts + args.disable, args.disable)
+                migrate(vault, repo, hosts + args.disable, args.disable, module=args.module)
         except vault.Failure as error:
             raise MigrationError(str(error)) from None
     except (MigrationError, OSError, subprocess.CalledProcessError) as error:

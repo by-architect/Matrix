@@ -17,6 +17,13 @@ SYSTEM_IMAGE = re.compile(
 PROJECT_IMAGE = re.compile(r"localhost/matrix-project-tools:[0-9a-f]{24}")
 
 
+def storage_id(host, path):
+    # Keep the original volume, port, T3 forward and ownership label.
+    key = f"{host}/{path}"
+    slug = re.sub("[^a-z0-9]+", "", path.split("/")[0].lower())[:6] or "work"
+    return "pm-" + slug + "-" + hashlib.sha256(key.encode()).hexdigest()[:9]
+
+
 def skill_packages(config, skills):
     settings = config.get("skillSettings", {})
     return {package for name in skills for package in settings.get(name, {}).get("packages", [])}
@@ -48,12 +55,15 @@ def configured_images(images):
         state = Path.home() / ".local/state/matrix/project-shell"
         # A skill alone can select a custom image without a .packages record.
         projects = {path.stem for path in state.glob("*.packages")} | {path.stem for path in state.glob("*.skills")}
-        for project in projects:
+        configured = {storage_id(config["gateway"], name): names
+                      for name, names in config.get("projectSkills", {}).items()}
+        for project in projects | configured.keys():
             packages = state / (project + ".packages")
             skills = state / (project + ".skills")
-            selection = project_packages(config,
-                packages.read_text().splitlines() if packages.exists() else [],
-                skills.read_text().splitlines() if skills.exists() else [])
+            selected = set(configured.get(project, []))
+            if skills.exists():
+                selected.update(skills.read_text().splitlines())
+            selection = project_packages(config, packages.read_text().splitlines() if packages.exists() else [], selected)
             keep.add(project_image(config, selection))
     return keep
 

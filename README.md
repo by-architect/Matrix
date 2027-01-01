@@ -57,7 +57,7 @@ files copy nebuchadnezzar:Documents/notes.txt logos:Download/notes-copy.txt
 
 Apply the updated configurations with `matrix build logos` and `matrix build mjolnir` once the changes are on main. Logos installs the [Dicio voice client](#dicio) and supplies the shared storage links, music player and SMS bridge. Mjolnir runs the shell and connects the existing room and voice services. The assistant stays available when nebuchadnezzar is off. Files on that computer need it online.
 
-The room, voice, terminal and photos share `services.agent.model` in `hosts/mjolnir/default.nix`. It is set to `gpt-6.3-astra(high)`. CLIProxyAPI lists the model as `gpt-6.3-astra` and reads `(high)` as the reasoning level. Use `codex debug models` on mjolnir to check the available models and levels.
+The room, voice, terminal and photos share `services.agent.model` in `matrix config mjolnir modules/server/agent`. It is set to `gpt-6.3-astra(high)`. CLIProxyAPI lists the model as `gpt-6.3-astra` and reads `(high)` as the reasoning level. Use `codex debug models` on mjolnir to check the available models and levels.
 
 The first usage limit stops the request without retrying or changing models. Check any earlier actions before repeating a request. Use `systemctl status matrix-openshell-shell-assistant matrix-server-agent-tools matrix-server-assistant matrix-server-voice` on mjolnir to check startup.
 
@@ -249,7 +249,7 @@ For Android, `matrix build logos` and `matrix build samsung` run Nixup in the ba
 
 Restarting Tailscale can interrupt SSH while the phone continues applying changes. If the build exits with 255 after sending the configuration, run `matrix health check-android` when the phone reconnects. Check the generation time, last apply and services before retrying. If Logos needs another build once the switch has stopped, connect it by USB and run `matrix build logos adb`.
 
-Logos restarts every day at **03:00 local time**, even when asleep. In [the phone settings](hosts/logos/default.nix), change `services.daily-reboot.time` to another 24-hour time or set `services.daily-reboot.enable` to `false`, then run `matrix build logos`. A missed restart waits until the next day. After a restart, unlock the phone once so apps such as Element can receive messages.
+Logos restarts every day at **03:00 local time**, even when asleep. In `matrix config logos daily-reboot`, change `services.daily-reboot.time` to another 24-hour time or set `services.daily-reboot.enable` to `false`, then run `matrix build logos`. A missed restart waits until the next day. After a restart, unlock the phone once so apps such as Element can receive messages.
 
 #### Automatic cleanup
 
@@ -267,7 +267,7 @@ The monitor waits up to six seconds for the agents. Increase this with `--wait 1
 
 #### Automatic security updates
 
-All three NixOS hosts (mjolnir, nebuchadnezzar and osiris) enable automatic security updates. The Matrix module also enables them by default on new NixOS hosts. The main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. Each host needs working vault access and permission to push to `main` without a prompt.
+The active NixOS hosts enable automatic security updates. The Matrix module also enables them by default on new NixOS hosts. The main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. Each host needs working vault access and permission to push to `main` without a prompt.
 
 | To check | Run on the host |
 | --- | --- |
@@ -477,7 +477,7 @@ matrix-test list
 
 Snapshots and restores shut down the selected guest or pair, then restart it. Save open work first. **Restoring replaces later disk changes.** Snapshots cover writable disks. The read-only system image follows the current host configuration, so an upgrade can change which system boots with a saved disk. For a specific saved disk use `matrix-test start HOST/NAME` from the list. Use `--env NAME` after `run`, `logs` or `build` for a custom name. **`matrix-test destroy HOST/NAME` deletes a stopped disk and all its snapshots.**
 
-**Add another host.** In `hosts/<name>/default.nix`, set the same local user as OpenShell. The following resource limits are defaults per guest. The network profile counts twice.
+**Add another host.** In `matrix config <name> matrix-test`, set the same local user as OpenShell. The following resource limits are defaults per guest. The network profile counts twice.
 
 ```nix
 imports = [ ../../matrix/system/matrix-test ];
@@ -500,7 +500,7 @@ Every Matrix NixOS host has the `config` shell, even without a development check
 
 ```sh
 system-helper hosts
-ls /sandbox/Matrix/hosts
+ls /sandbox/Matrix/matrix/helpers
 system-helper report
 system-helper systemctl --failed
 system-helper journalctl -b -p err -n 80
@@ -554,13 +554,26 @@ Insert `adb` after the phone name to use the builder's existing ADB server on lo
 
 The same fixed checks work over either connection. Nixup logs return the last 350 lines for selected services. The phone must already permit `su` for the selected login to read protected information. See the [command guide](matrix/shell-skills/system-helper/SKILL.md#read-only-android-diagnostics) for allowed checks, manual SSH and ADB equivalents and Linux kernel diagnostics. Keep private logs out of shared reports.
 
-The local host's `~/Matrix` must exist when the shell starts. Keep secrets outside the mounted folders because the shell can read files Git ignores. Open `/sandbox/Matrix/hosts/<name>/default.nix` to compare settings with the logs. The files stay local even with `--host` and may differ from the running system.
+**Android screenshots and launcher checks** are off by default. On the computer hosting the config shell, run `matrix config nebuchadnezzar system-helper` and add `"logos"` to `options.matrix.systemHelper.androidUi`. Keep the module enabled. The usual access rules still apply. Rebuild the computer and reopen the config shell after changing this list.
+
+```sh
+system-helper --host logos launcher
+system-helper --host logos adb omalauncher files
+system-helper --host logos adb omalauncher log
+system-helper --host logos adb screenshot
+```
+
+`launcher` reports the resolved Home activity for Android user 0, Omalauncher and Kvaesitso versions, and the screen size and density. The Omalauncher checks list configuration paths and show recent warnings and errors for the app's UID. They leave app data alone.
+
+`screenshot` captures the visible display once and prints the path to a private PNG in the shell's `/tmp`. It writes nothing to the phone. Bring the desired page to the foreground first. Notifications and other visible apps can appear in the image. Keep it out of Git and shared logs and delete the temporary file after inspection. Android can hide protected content.
+
+The local host's `~/Matrix` must exist when the shell starts. Keep secrets outside the mounted folders because the shell can read files Git ignores. The shell can read the local checkout’s module definitions. Check the machine’s saved settings with `matrix config <name>` in a signed-in host terminal.
 
 The diagnostic skill and its private socket are mounted read-only. Host SSH keys, the rest of the home folder and the general network proxy stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
 
 #### Independent sandboxes at startup
 
-Set `services.openshell.shells` in `hosts/<machine>/default.nix` to add other shells. NixOS starts each entry after that machine's OpenShell gateway is ready. The list works independently of project shells and T3. A name alone gives you **Bash**, the basic commands in GNU coreutils and `tar` for OpenShell uploads. Scripts can still use `/bin/sh`.
+Set `services.openshell.shells` in `matrix config <machine> main/host` to add other shells. NixOS starts each entry after that machine's OpenShell gateway is ready. The list works independently of project shells and T3. A name alone gives you **Bash**, the basic commands in GNU coreutils and `tar` for OpenShell uploads. Scripts can still use `/bin/sh`.
 
 ```nix
 services.openshell.shells = [
@@ -697,7 +710,7 @@ When Codex is installed, opening the shell or running a command through `matrix 
 
 #### Optional Matrix planner
 
-**The automatic planner is disabled on [mjolnir](hosts/mjolnir/default.nix).** Existing Nextcloud events and tasks stay in place. The personal assistant and `project-manager` still handle requests, and the separate `social` service still tracks conversations awaiting a reply.
+**The automatic planner is disabled on mjolnir.** Existing Nextcloud events and tasks stay in place. The personal assistant and `project-manager` still handle requests, and the separate `social` service still tracks conversations awaiting a reply.
 
 When enabled, the `planner` shell starts at boot. It watches new mail from configured Postmoogle mailboxes, incoming SMS and the Matrix rooms listed in `services.planner.linkRooms`. It reads the message, links and embedded previews visible to the Matrix account. It never visits linked sites or opens attachments.
 
@@ -880,7 +893,15 @@ The [Android settings](matrix/skills/android/shell.nix) add `aapt`, `android-too
 
 Explicit project settings take priority. For example, `pm shell config adb off` keeps device access off with Android selected. Run `pm shell config adb reset` to follow the skill again. Removing a skill drops its defaults. Choices you saved separately and defaults from other selected skills stay in effect. If a previous SDK removal blocks the broader share, review it before using `pm shell path reset ~/Opt/Android/Sdk`.
 
-For Matrix development, [`matrix shell config`](#edit-matrix-and-check-a-host) already includes the [Matrix skill](matrix/skills/matrix/SKILL.md). To use it in a project shell too, run `pm shell skill` there and choose `matrix`. If the project is running, finish work and run `pm shell stop` in its host folder. Reopen with `pm shell`. All branches use the same selection. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
+To include Android automatically in `pm shell` and T3, set `services.t3code.projectSkills` in `matrix config <host> t3code` on each development host. The host setting uses the exact project folder name and applies to every branch.
+
+```nix
+services.t3code.projectSkills.Matrix = [ "android" ];
+```
+
+Run `pm shell skill list` to see which skills come from Nix. The picker and `pm shell skill reset` only change manual selections. After changing the Nix setting, rebuild the host, run `pm shell stop` in the project and reopen with `pm shell`.
+
+The separate [`matrix shell config`](#edit-matrix-and-check-a-host) includes the [Matrix skill](matrix/skills/matrix/SKILL.md) and uses read-only phone checks. To use the Matrix skill in the project shell too, run `pm shell skill` there and choose `matrix`. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
 
 Both hosts offer the public skills in `services.t3code.skillPool`. To add your own without a rebuild, create `Common/skills/review/SKILL.md` under the host's projects folder. Give the folder and skill the same lowercase name.
 
@@ -935,7 +956,7 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell package reset firefox` | Restore the default package |
 | `pm shell skill` | Choose shared skills and their packages, environment and access |
 | `pm shell skill list` | Show saved and available skills on this machine |
-| `pm shell skill reset` | Detach all skills after a stop and reopen, keeping their shared edits |
+| `pm shell skill reset` | Clear manual selections and keep skills configured in Nix |
 | `pm shell path list` | Show default and custom shares, their shell locations and permissions |
 | `pm shell path a-w ~/Projects/Kaizen` | Make Kaizen read-only in its own shell |
 | `pm shell path reset ~/Projects/Kaizen` | Restore the default read and write access |
@@ -1178,7 +1199,25 @@ The Network tab of `matrix monitor` shows a machine in red while it is on a Wi-F
 | `matrix security network untrust` | Take that back |
 | `matrix security network wifi` | List every Wi-Fi seen so far and whether you trust it |
 
-Your choices are kept in `~/.local/share/matrix/security-manager`, which Syncthing shares between the hosts. A machine's own hotspot is always trusted because it carries the machine's name.
+Syncthing shares the trust list in `~/.local/share/matrix/security-manager`. The newest decision for each name wins. Ethernet and cellular data need no trust entry. A password-protected hotspot named after a Matrix machine, with or without `-hotspot`, is trusted. Automatic protection treats open Wi-Fi as untrusted even when its name matches a trusted network.
+
+#### Proton VPN on NixOS
+
+On NetworkManager machines with Security Manager, Matrix looks for `key-wireguard-proton-<hostname>` in the vault. Machines importing `matrix/system/openvpn` also have the fallback `key-wireguard-proton-main_free`. Use a separate Proton WireGuard profile for each machine connecting at the same time. To select another item, set `services.security-manager.protonProfile` in `matrix config <host> matrix/system/security-manager` to its name.
+
+Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
+
+The firewall starts before NetworkManager. Wi-Fi association and DHCP must work for the tunnel to start. On untrusted Wi-Fi the pre-up hook starts WireGuard and direct Wi-Fi traffic stays blocked, including forwarded traffic, DNS and IPv6. The tunnel carries IPv4 and uses the profile's DNS. A missing profile, a failed connection or a captive portal can leave the machine offline. Use trusted Wi-Fi or Ethernet to fix the profile and run `matrix vault pull`. Automatic connections stop when the machine leaves untrusted Wi-Fi.
+
+In **matrix monitor → Commands → Network**, choose **VPN connect** or **VPN disconnect**. A remote switch can interrupt SSH. The same commands are available in the terminal.
+
+| Command | Result |
+| --- | --- |
+| `matrix security shield vpn connect` | Keep Proton connected even on trusted networks until disconnect or reboot. |
+| `matrix security shield vpn disconnect` | Disconnect. Direct access on untrusted Wi-Fi stays blocked until you reconnect or change networks. |
+| `matrix security shield vpn status --json` | Check `ready` for a usable profile. The state changes to `on` after a recent handshake and an IPv4 route check. |
+
+The existing `vpn up <file.ovpn>` command is for OpenVPN. Use one VPN at a time. With Tor, use `matrix security shield tor last` so Tor can use WireGuard. Tor cannot carry WireGuard's UDP transport.
 
 </details>
 
@@ -1226,7 +1265,7 @@ The manual check rereads Inbox and Sent headers back to the date Social was inst
 
 **Mail.** A task title looks like `reader@example.invalid · Meeting time`. The description contains the latest incoming email's text. The task's URL points to that exact message in its Matrix room, including replies inside a thread. The link appears when Postmoogle delivers the matching email. Social updates existing tasks in place and keeps fields you edited. Without a Matrix session, the URL opens Gmail or your mail program.
 
-Choose mailboxes with `services.social.mailboxes` in [mjolnir's settings](hosts/mjolnir/default.nix), each by account alias, address or the part before `@`. An alias takes priority. If several addresses share the same name before `@`, use an alias or full address to choose just one. Social leaves messages unread and skips newsletters, mailing lists, receipts and no-reply senders unless `skipAutomaticMail` is `false`. For a task it reads up to the first 256 KiB of the email, converts HTML to text when needed and leaves attachments out. The first check after upgrading also fills in older tasks from messages still in the Inbox.
+Choose mailboxes with `services.social.mailboxes` in `matrix config mjolnir modules/server/social`, each by account alias, address or the part before `@`. An alias takes priority. If several addresses share the same name before `@`, use an alias or full address to choose just one. Social leaves messages unread and skips newsletters, mailing lists, receipts and no-reply senders unless `skipAutomaticMail` is `false`. For a task it reads up to the first 256 KiB of the email, converts HTML to text when needed and leaves attachments out. The first check after upgrading also fills in older tasks from messages still in the Inbox.
 
 **GitHub.** The notifications need a classic token with the `notifications` or `repo` scope. An empty `githubOwners` list selects the account's own repositories for failed builds. Closing an issue or publishing a release adds nothing.
 
@@ -1368,7 +1407,7 @@ Prices assume three input tokens for each output token. Free models count toward
 
 Logos follows Android’s Data Saver switch. When it is on, file sync pauses even on Wi-Fi. Nebuchadnezzar follows the same switch while connected to the **Logos** hotspot. The Wi-Fi name must match `matrix.machine.sync.hotspotHost` ignoring case.
 
-No other network setting holds sync back. Mobile data and metered Wi-Fi alone do not, so **turn Data Saver on** when a large sync should not use your data plan. A host file can still set stricter rules. `matrix.machine.sync.maxMobileSyncBytes` sets the largest sync allowed on mobile data, in bytes. `matrix.machine.sync.continueOnMobileData = false` stops sync there. Rebuild Logos, Nebuchadnezzar and Mjolnir after changing these settings.
+No other network setting holds sync back. Mobile data and metered Wi-Fi alone do not, so **turn Data Saver on** when a large sync should not use your data plan. Use `matrix config <host> main/matrix` to set stricter rules. `matrix.machine.sync.maxMobileSyncBytes` sets the largest sync allowed on mobile data, in bytes. `matrix.machine.sync.continueOnMobileData = false` stops sync there. Rebuild Logos, Nebuchadnezzar and Mjolnir after changing these settings.
 
 - A running copy checks again every five seconds. If Data Saver turns on or the connection gains a stricter limit, the copy stops and the next scheduled run checks again.
 - With a size limit set, scheduled copies skip individual files over it and leave them at the source. If the remaining changes together exceed the limit, the whole run waits. Unchanged files do not count.
@@ -2015,6 +2054,10 @@ Run `matrix vault pull` before using a server script or a manual build. The rebu
 
 #### Migrate existing hosts
 
+The fleet is stored in Vaultwarden. A normal checkout has no `hosts/` directory. Edit a machine with [matrix config](#edit-a-host-or-one-module) on a signed-in computer. The [NixOS template](templates/TEMPLATE.nix) and [Android example](templates/ANDROID-TEMPLATE.nix) are references.
+
+The following instructions are for older checkouts that still have `hosts/<name>/default.nix`. The `--all` option scans those directories. For a migrated machine, use its name for the individual repairs below.
+
 Run the [one-time migration script](scripts/migrate-hosts.py) from a trusted checkout on a machine with access to the primary Vaultwarden. The script uses the vault client from that checkout, so you can run it before rebuilding. Builds, updates and vault pulls never start the migration. Each host needs an existing `host-<host>` note in the Matrix folder.
 
 ```sh
@@ -2028,13 +2071,15 @@ Migration preserves saved overrides and comments. It copies an existing password
 If Synapse shows `null` for watched repositories after an earlier migration, run these commands from the updated checkout on a machine with primary vault access.
 
 ```sh
-./scripts/migrate-hosts.py mjolnir
+./scripts/migrate-hosts.py mjolnir --module synapse/github
 matrix config mjolnir synapse/github
 ```
 
 Under `options.services.synapse.bridges.github`, `repos` lists repositories and their notification switches. A string such as `"example/app"` uses `defaults`. An object such as `{"repo": "example/library", "issues": true, "commits": "main"}` overrides those switches for one repository. Use `follow` for individual issue and pull request links.
 
-The script fills recognized `null` settings from `config-services.settings` for Synapse GitHub, Karakeep RSS, assistant rooms and reminder calendars. It keeps explicit values, including empty lists. An empty shared GitHub owner list leaves `issueCommentOwners` at `null` so Nix can use the GitHub login. The shared note stays intact. Once copied, the module values take precedence. Edit them through `matrix config` and rebuild the host to apply changes.
+On a migrated host, `--module` limits the repair to one existing module. The script checks each inherited setting before saving and reports the field names without their values. It leaves other modules, keys and host settings alone. Rerun the same command after an interruption. If it finds no matching `null` settings, check the saved module and its bindings in `main/host`. An empty list is an explicit override.
+
+Run `./scripts/migrate-hosts.py mjolnir` to include all supported lists from `config-services.settings` for Synapse GitHub, Karakeep RSS, assistant rooms and reminder calendars. An empty shared GitHub owner list leaves `issueCommentOwners` at `null` so Nix can use the GitHub login. The shared note stays intact. Once copied, the module values take precedence. Edit them through `matrix config` and rebuild the host to apply changes.
 
 The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to turn the pulled settings into a Nix module. Migrated hosts are discovered from the vault even without a host directory. Unmigrated machines continue to use their checkout files. Keep the original files until you have verified the migrated builds. Editing an old host file after migration has no effect.
 
@@ -2187,7 +2232,7 @@ Press Enter for a local preview. Answer **yes** to import the three notes into t
 | `config-services` | Repository addresses, watched projects, feeds, calendars, room identifiers and storage locations |
 | `config-desktop` | Private desktop preferences, coordinates, connection profiles and device identifiers |
 
-The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. The Matrix repository address comes from the host files. The installer defaults to [Matrix on GitHub](https://github.com/by-architect/Matrix) and accepts `MATRIX_REPO_URL` as an override. Older vault notes can keep their unused `gitUrl` field.
+The notes refer to existing logins. Keep the original login items. Other machines need a fresh `matrix vault pull` before using these settings. The Matrix repository address comes from each host’s saved Git sync settings. The installer defaults to [Matrix on GitHub](https://github.com/by-architect/Matrix) and accepts `MATRIX_REPO_URL` as an override. Older vault notes can keep their unused `gitUrl` field.
 
 Desktop activation combines [public defaults](modules/home-manager/desktop/dank-material-shell/defaults) with the local vault copy when a settings file is missing. Existing files in `~/.config/dms/` keep local edits. On older installations Matrix uses `~/.config/DankMaterialShell/` until the desktop moves the folder and leaves a compatibility link. Keep that link in place. To restore a file from the vault, move the local file aside and activate the desktop again. Android Studio workspaces and Deemix queues stay local.
 
@@ -2233,6 +2278,46 @@ Keep local credentials and recovery copies in `~/Projects/MatrixProject/secrets/
 
 <details>
 <summary><h3>obtainium</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>omalauncher</h3></summary>
+
+Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.com/SimonSchubert/omalauncher) as Android's Home app.
+Nixup installs stable GitHub releases and checks the developer's signing certificate.
+Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
+
+Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) installs both apps, assigns Home to Omalauncher and stages the [Nextcloud task widget](#nextcloud-tasks-on-logos) and its layout. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
+
+Use `programs.omalauncher.files` to prepare an OWL face or TOML settings.
+Each key is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
+
+```nix
+programs.omalauncher.files = {
+  "widgets/clock.owl" = builtins.readFile ./clock.owl;
+  "home/layout.toml" = builtins.readFile ./layout.toml;
+  "style/style.toml" = builtins.readFile ./style.toml;
+};
+```
+
+The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets out of the profile.
+
+### Nextcloud tasks on Logos
+
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset installs a single task widget after the first unlock and launch of Omalauncher. The drawer, controls, wallpapers and fallback launcher stay available. The widget uses Android's HTTP and input controls. You can skip the Arch download.
+
+- Tap the list heading to switch lists. Type a title and press **Add** or Return.
+- Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
+- Tap the checkbox to complete or reopen a task. **Show completed** switches between open and completed tasks.
+- The widget checks Nextcloud every 15 seconds while active. Pull down or tap **Refresh** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
+- Offline, the widget keeps the last result in memory. It does not queue writes. If the server did not confirm a change, refresh before retrying. If a task changed elsewhere, cancel the edit and reopen it.
+
+Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs the private widget copy with the local HTTPS certificate and a token. **Do not share the installed OWL file.** Share the template from this checkout instead.
+
+In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
+
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves `home/.layout.before-matrix` in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 
@@ -2345,7 +2430,7 @@ Every command starts with `:ws-` (`:ws-new`, `:ws-folder-new`, `:ws-container-ne
 
 **VPN, Tor and custom DNS** (`modules/home-manager/apps/qutebrowser/routes`): one tab, or all of qutebrowser, through a VPN, Tor or custom DNS entries, from the runner (Alt+Enter) or a tab's right-click menu ("VPN, Tor and DNS").
 
-- **The VPNs** are OpenVPN `.ovpn` files in `~/.local/share/qutebrowser/ovpn/` (qutebrowser's data folder, next to the workspaces' tabs), each named in the picker as its file is: copied in by hand, or linked there by the host file (`routes.ovpnFiles`). One that asks for a user name and password gets them from the vault, set in the host file (`routes.logins.NAME = { user; password; }`, written as `NAME.auth`); without that it is asked once, and keeps them in `NAME.auth` beside it (the user on the first line, the password on the second; 0600).
+- **The VPNs** are OpenVPN `.ovpn` files in `~/.local/share/qutebrowser/ovpn/` (qutebrowser's data folder, next to the workspaces' tabs), each named in the picker as its file is: copied in by hand, or linked there by the host configuration (`routes.ovpnFiles`). One that asks for a user name and password gets them from the vault, set in the host file (`routes.logins.NAME = { user; password; }`, written as `NAME.auth`); without that it is asked once, and keeps them in `NAME.auth` beside it (the user on the first line, the password on the second; 0600).
 - **Custom DNS**: entries in `/etc/hosts`' form, `203.0.113.7 example.com` (more names after it; `*.example.com` for every name under it), kept in `~/.local/share/qutebrowser/matrix-hosts` (`routes.hostsFile`; editable by hand too). The runner adds one ("Custom DNS: add an entry": an address alone is for the site of the tab shown), removes one ("…: remove an entry", picked from the list) and lists them ("…: the entries"). Only tabs sent through custom DNS use them: a name with an entry goes to its address, every other name as usual; a change counts from the next page load. The site's certificate is still checked for its name.
 - **For this tab**: "VPN for this tab" (pick the VPN), "Tor for this tab", "Custom DNS for this tab", "VPN, Tor and custom DNS off for this tab". The tab opens again in a temporary container of its own that goes that way, and the tabs it opens (links, middle clicks) go the same way; a new tab of your own (`:open -t`) is direct. It keeps its way after a restart.
 - **For qutebrowser**: "VPN for qutebrowser: on / off", "Tor for qutebrowser: on / off", "Custom DNS for qutebrowser: on / off". Every tab without a way of its own goes that way; the choice is kept after a restart. "VPN, Tor and DNS: where everything goes" says it all in one line.
@@ -2600,8 +2685,9 @@ to use qutebrowser instead.
 
 After activating the configuration, quit Zen and qutebrowser. On the desktop,
 run `python3 scripts/zen-cloud-start.py` from this checkout before the next login.
-It moves `~/.zen`, the Zen cache and qutebrowser's `zen-sync` directory to
-siblings ending in `.before-cloud`. Keep those backups private. This disconnects
+It moves `$XDG_CONFIG_HOME/zen` (normally `~/.config/zen`), the older `~/.zen`
+directory, the Zen cache and qutebrowser's `zen-sync` directory to siblings
+ending in `.before-cloud`. Keep those backups private. This disconnects
 qutebrowser locally so its existing tabs cannot sync back. Its workspace file stays in place.
 
 1. Skip browser imports. In Zen's Sync settings, sign in to the intended Mozilla account.
@@ -2611,19 +2697,29 @@ qutebrowser locally so its existing tabs cannot sync back. Its workspace file st
    If interrupted, run the same command again. It records completed moves in
    `$XDG_STATE_HOME/zen-cloud-start` (normally `~/.local/state/zen-cloud-start`).
 
+If a previous run missed the XDG profile, quit Zen and run
+`python3 scripts/zen-cloud-start.py --shortcuts-only` to keep the profile and
+apply the checkout's shortcuts without reopening Zen. To set aside that profile
+and start fresh, close both browsers and run
+`python3 scripts/zen-cloud-start.py --fresh-xdg`. Starting fresh locally
+cannot undo changes already sent to Mozilla Sync.
+
 **Shortcuts only**
 
 Quit Zen and run `zen-qute-shortcuts`, optionally passing a profile directory
-from `about:profiles`. If Zen hasn't written its shortcuts yet, save a change
-in Settings → Keyboard Shortcuts, quit and retry. The command saves the original
-as `zen-keyboard-shortcuts.json.before-qute` and lists assigned and unavailable keys.
-An assigned key takes precedence over another action using that key.
+from `about:profiles`. On Zen 1.28b the command creates or updates
+`customKeys.json`. Existing settings are backed up with the suffix
+`.before-qute`. Older profiles with only `zen-keyboard-shortcuts.json` still
+use that file. Restart Zen and check the bindings in `about:keyboard`.
 
 The command matches Zen actions to the [qutebrowser](#qutebrowser) bindings,
 including Alt+T/W for new and close tab, Alt+Shift+T to reopen, Alt+H/L for back
-and forward, Alt+J/K for tab navigation and Ctrl+Alt+H/L for spaces where available.
-Zen controls which tabs it visits. qutebrowser's command line, runner, user scripts
-and normal-mode typing shortcuts stay in qutebrowser.
+and forward and Ctrl+Alt+H/L for spaces. These take priority over conflicting
+bindings, including Zen's Little Window (Alt+L) and horizontal split (Ctrl+Alt+H).
+Ctrl+L still focuses the address bar. The command lists assigned and unavailable
+keys. Zen 1.28b has no customizable next or previous tab action for Alt+J/K.
+qutebrowser's command line, runner, user scripts and normal-mode typing shortcuts
+stay in qutebrowser.
 
 </details>
 

@@ -15,36 +15,34 @@ cat > "$MATRIX_VAULT_FILE" <<'JSON'
  "host-mjolnir":{"user":"test","ip":"192.0.2.3","sshPort":2222}
 }}
 JSON
-# Two sets of scripts: this repo's own hosts, and made-up ones with the optional limits on mobile data.
-mkdir -p "$work"/{own,sample/tests,sample/hosts/{logos,nebuchadnezzar,mjolnir}}
-cp -r matrix "$work/sample/"
-cp tests/sync-network-test.nix "$work/sample/tests/"
-cat > "$work/sample/hosts/logos/default.nix" <<'NIX'
-{ ... }: { matrix.machine = {
-  system = "android"; access = "all"; consumableNetwork = true;
-  sync = { pauseOnDataSaver = true; maxMobileSyncBytes = 1073741824; };
-}; }
-NIX
-cat > "$work/sample/hosts/nebuchadnezzar/default.nix" <<'NIX'
-{ ... }: { matrix.machine = {
-  access = "all"; consumableNetwork = true;
-  sync = { hotspotHost = "logos"; continueOnMobileData = false; };
-}; }
-NIX
-echo '{ ... }: { matrix.machine.access = "all"; }' > "$work/sample/hosts/mjolnir/default.nix"
+# Render two vault inventories, with and without optional mobile limits.
+mkdir -p "$work"/{own,sample}
+jq '
+  def note($machine): . + {kind:"note", folder:"Matrix",
+    settings: ({version:2, machine:({access:"all"} + $machine)} | tojson)};
+  .items["host-logos"] |= note({system:"android", consumableNetwork:true, sync:{pauseOnDataSaver:true}}) |
+  .items["host-nebuchadnezzar"] |= note({consumableNetwork:true, sync:{hotspotHost:"logos"}}) |
+  .items["host-mjolnir"] |= note({})
+' "$MATRIX_VAULT_FILE" > "$work/own/vault.json"
+jq '
+  .items["host-logos"].settings |= (fromjson | .machine.sync.maxMobileSyncBytes = 1073741824 | tojson) |
+  .items["host-nebuchadnezzar"].settings |= (fromjson | .machine.sync.continueOnMobileData = false | tojson)
+' "$work/own/vault.json" > "$work/sample/vault.json"
 render() {
-  nix-instantiate --store dummy:// --eval --json --strict "$1/tests/sync-network-test.nix" --argstr work "$work" --arg sample "$2" > "$3/scripts"
+  local dir="$work/$1"
+  MATRIX_VAULT_FILE="$dir/vault.json" nix-instantiate --store dummy:// --eval --json --strict \
+    tests/sync-network-test.nix --argstr work "$work" --arg sample "$2" > "$dir/scripts"
   local script
   for script in phone laptop copy pull logs timers tree server; do
-    jq -er --arg name "$script" '.[$name]' "$3/scripts" > "$3/$script.sh"
+    jq -er --arg name "$script" '.[$name]' "$dir/scripts" > "$dir/$script.sh"
     if command -v shellcheck >/dev/null; then
-      shellcheck -s bash -e SC2034,SC2329,SC2119,SC2120,SC2016 "$3/$script.sh"
+      shellcheck -s bash -e SC2034,SC2329,SC2119,SC2120,SC2016 "$dir/$script.sh"
     fi
-    bash -n "$3/$script.sh"
+    bash -n "$dir/$script.sh"
   done
 }
-render "$PWD" false "$work/own"
-render "$work/sample" true "$work/sample"
+render own false
+render sample true
 cd "$work"
 mkdir -p bin source target state/syncthing .local/state/matrix
 for tool in grep find; do ln -s "$(command -v "$tool")" "bin/$tool"; done

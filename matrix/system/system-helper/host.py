@@ -91,6 +91,51 @@ ANDROID_ROOT = {
 }
 ANDROID.update({words: "su -c " + shlex.quote(command) for words, command in ANDROID_ROOT.items()})
 
+# Separate opt-in on the computer running this service. These fixed reads
+# take no package, filename, display, PID or shell arguments from the caller.
+SCREENSHOT = ("screenshot",)
+SCREENSHOT_LIMIT = 16 * 1024 * 1024
+ANDROID_UI = {
+    SCREENSHOT: "/system/bin/screencap -p",
+    ("launcher",): """
+/system/bin/cmd package resolve-activity --brief --user 0 -a android.intent.action.MAIN -c android.intent.category.HOME
+for app in dev.omalauncher de.mm20.launcher2.release; do
+  echo "$app"
+  /system/bin/dumpsys package "$app" | /system/bin/grep -E '^[[:space:]]*(versionName=|versionCode=|User 0:)' ||
+    echo 'No package details'
+done
+/system/bin/wm size
+/system/bin/wm density
+""".strip(),
+    ("omalauncher", "files"): r"""
+for root in /data/user/0/dev.omalauncher /storage/emulated/0/Android/data/dev.omalauncher; do
+  [ -d "$root" ] || continue
+  /system/bin/find "$root" -maxdepth 10 \( -type d -name omalauncher -o \
+    -type f \( -name '*.owl' -o -name layout.toml -o -name style.toml \) \) -print
+done
+""".strip(),
+    ("omalauncher", "log"): r"""
+uid=$(/system/bin/cmd package list packages -U --user 0 dev.omalauncher |
+  /system/bin/sed -n 's/^package:dev[.]omalauncher uid:\([0-9][0-9]*\)$/\1/p')
+case "$uid" in ''|*[!0-9]*) echo 'Cannot identify Omalauncher for user 0.'; exit 1 ;; esac
+exec /system/bin/logcat -d -t 200 --uid="$uid" '*:W'
+""".strip(),
+}
+
+
+def android_command(peer, words, *, adb=False):
+    if words in ANDROID_UI:
+        if peer.get("androidUi") is not True:
+            raise ValueError("Android UI diagnostics are disabled for this phone on this computer.")
+        command = ANDROID_UI[words]
+        if adb and words == SCREENSHOT:
+            return command  # Android's ADB shell can capture the display directly.
+        return "su -c " + shlex.quote(command)
+    if words not in ANDROID:
+        raise ValueError(DENIED)
+    return ANDROID[words]
+
+
 UNIT = r"[a-zA-Z0-9][a-zA-Z0-9._@:-]{0,254}"
 TIME = r"today|yesterday|[0-9]{4}-[0-9]{2}-[0-9]{2}( [0-9]{2}:[0-9]{2}(:[0-9]{2})?)?"
 JOURNAL_VALUES = {
@@ -170,7 +215,15 @@ def disk_usage(program, path):
             "--no-cross", "--max-cores", "2", "--ignore-dirs", ",".join(sorted(skip)), "--", path]
 
 
-def run(cmd, data=b"", *, worker=None, cwd=None):
+def screen_result(code, data):
+    if code:
+        return code, "Screen capture failed. Check the phone connection and capture permissions.\n"
+    if not data.startswith(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") or not data.endswith(b"\0\0\0\0IEND\xaeB\x60\x82"):
+        raise ValueError("Invalid or incomplete PNG screenshot.")
+    return 0, bytes(data)
+
+
+def run(cmd, data=b"", *, worker=None, cwd=None, screenshot=False):
     # Keep the end of long logs, including the worker's exit status. Pass
     # neither the socket itself nor a caller-controlled environment to tools.
     env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "SYSTEMD_COLORS": "0", "NO_COLOR": "1"}
@@ -184,9 +237,14 @@ def run(cmd, data=b"", *, worker=None, cwd=None):
         env.update(HOME="/tmp", NIX_REMOTE="daemon")
     chunks = deque(maxlen=OUTPUT_LIMIT // CHUNK_SIZE)
     with subprocess.Popen(["timeout", "-k", "2", "65", *cmd], env=env, cwd=cwd, stdin=subprocess.PIPE,
-                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if screenshot else subprocess.STDOUT) as proc:
         with proc.stdin:
             proc.stdin.write(data)
+        if screenshot:
+            image = proc.stdout.read(SCREENSHOT_LIMIT + 1)
+            if len(image) > SCREENSHOT_LIMIT:
+                raise ValueError("Screenshot exceeds 16 MiB.")
+            return screen_result(proc.wait(), image)
         total = 0
         while chunk := proc.stdout.read(CHUNK_SIZE):
             chunks.append(chunk)
@@ -267,13 +325,14 @@ def query_storage(kind, words):
     return code, output
 
 
-def remote(peer, command, data=b""):
+def remote(peer, command, data=b"", *, screenshot=False):
     # Ignore login configuration, shared masters, agents and forwarding.
     # The only target values come from the host's Nix configuration.
     return run(["ssh", "-F", "/dev/null", "-T", "-oBatchMode=yes", "-oConnectTimeout=5",
                 "-oStrictHostKeyChecking=yes", "-oUpdateHostKeys=no", "-oClearAllForwardings=yes",
                 "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-i", os.environ["HOME"] + "/.ssh/id_rsa",
-                "-p", str(peer["sshPort"]), "--", peer["user"] + "@" + peer["ip"], command], data)
+                "-p", str(peer["sshPort"]), "--", peer["user"] + "@" + peer["ip"], command],
+               data, screenshot=screenshot)
 
 
 def adb_read(stream, size):
@@ -301,8 +360,8 @@ def adb_server():
 
 
 def adb_check(peer, words):
-    if words not in ANDROID and words not in (("devices",), ("get-state",)):
-        raise ValueError(DENIED)
+    if words not in (("devices",), ("get-state",)):
+        command = android_command(peer, words, adb=True)
     with adb_server() as conn, conn.makefile("rwb") as stream:
         adb_request(stream, "host:devices")
         size = adb_read(stream, 4)
@@ -339,7 +398,7 @@ def adb_check(peer, words):
 
     with adb_server() as conn, conn.makefile("rwb") as stream:
         adb_request(stream, "host:transport:" + serial)
-        adb_request(stream, "shell,v2,raw:" + ANDROID[words])
+        adb_request(stream, "shell,v2,raw:" + command)
         # ADB shell v2 frames contain a stream ID and a little-endian size.
         output = bytearray()
         omitted = False
@@ -348,7 +407,19 @@ def adb_check(peer, words):
             channel, size = header[0], int.from_bytes(header[1:], "little")
             if channel == 3 and size == 1:
                 code = adb_read(stream, 1)[0]
+                if words == SCREENSHOT:
+                    return screen_result(code, output)
                 return code, ("[Earlier output omitted]\n" if omitted else "") + output.decode(errors="replace")
+            if words == SCREENSHOT:
+                if channel == 1:
+                    if size > SCREENSHOT_LIMIT - len(output):
+                        raise ValueError("Screenshot exceeds 16 MiB.")
+                    output.extend(adb_read(stream, size))
+                    continue
+                if channel == 2 and size <= OUTPUT_LIMIT:
+                    adb_read(stream, size)  # Keep stderr out of the PNG.
+                    continue
+                raise ValueError("Invalid ADB shell response.")
             if channel not in (1, 2) or size > OUTPUT_LIMIT:
                 raise ValueError("Invalid ADB shell response.")
             output.extend(adb_read(stream, size))
@@ -399,9 +470,7 @@ def dispatch(config, request):
                 return run(["matrix", "build", host, "--log"])
             if words[0] == "adb":
                 return adb_check(peer, tuple(words[1:]))
-            if tuple(words) not in ANDROID:
-                raise ValueError(DENIED)
-            return remote(peer, ANDROID[tuple(words)])
+            return remote(peer, android_command(peer, tuple(words)), screenshot=tuple(words) == SCREENSHOT)
     # Reject unsupported requests before opening SSH. The destination runs
     # these checks again with its own tools and filesystem.
     storage = storage_request(words, "/home/" + peer["user"] if peer else os.environ["HOME"])
@@ -436,5 +505,10 @@ if __name__ == "__main__":
         code, text = serve(None, sys.stdin.buffer, worker=sys.argv[2])
     else:
         code, text = serve(json.loads(Path(sys.argv[1]).read_text()), sys.stdin.buffer)
-    # Log lines and file names must not issue terminal control sequences.
-    print(json.dumps([code, re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)]))
+    if isinstance(text, bytes):
+        # A size header followed by the exact PNG bytes. Never mix images with log text.
+        print(json.dumps([code, len(text)]), flush=True)
+        sys.stdout.buffer.write(text)
+    else:
+        # Log lines and file names must not issue terminal control sequences.
+        print(json.dumps([code, re.sub(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", "", text)]))
