@@ -14,6 +14,7 @@ let
   cfg = evaluate [
     {
       imports = builtins.filter (path: path == app || path == fallback) host.imports;
+      programs.omalauncher = host.programs.omalauncher;
       android = {
         inherit (host.android) apps strict;
         backup = {
@@ -26,8 +27,27 @@ let
   ];
   phone = cfg.system.build.profile.android;
   release = lib.head phone.packages.obtainium;
+  launcherFiles = settings: builtins.filter
+    (file: lib.hasPrefix "omalauncher/" file.target)
+    (settings.system.build.profile.android.etc or []);
+  standalone = evaluate [ app ];
+  files = launcherFiles cfg;
+  withFiles = entries: evaluate [ app { programs.omalauncher.files = entries; } ];
+  example = {
+    "widgets/sample.owl" = "sample";
+    "home/layout.toml" = "layout";
+    "style/style.toml" = "style";
+  };
+  rejected = name: !(builtins.tryEval (builtins.deepSeq
+    (withFiles { ${name} = "unsupported"; }).programs.omalauncher.files true)).success;
 in
-assert (evaluate [ app ]).system.build.profile.android.apps.${id}.defaultFor == [ "home" ];
+assert standalone.system.build.profile.android.apps.${id}.defaultFor == [ "home" ];
+assert launcherFiles standalone == [];
+assert lib.all (name: (withFiles example).environment.etc."omalauncher/${name}".text == example.${name})
+  (builtins.attrNames example);
+assert lib.all rejected [ "../a" "widgets/../test.owl" "/widgets/file.owl" "home/other.toml" ];
+assert map (file: file.target) files == [ "omalauncher/widgets/logos.owl" ];
+assert (lib.head files).text == host.programs.omalauncher.files."widgets/logos.owl";
 assert phone.apps.${id}.defaultFor == [ "home" ];
 assert (phone.apps.${old}.defaultFor or []) == [];
 assert phone.packages.fdroid == [ old ];

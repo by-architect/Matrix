@@ -249,7 +249,8 @@ in
   # build after installs it and brings its data back from the backup.
 
   # ==== 2. App settings ========================================================================
-  # In each app's module above; modules/android/apps/zorinconnect has every setting an app can have.
+  # Stage the launcher sources in Nixup without selecting a layout.
+  programs.omalauncher.files = import ./omalauncher.nix;
 
   # ==== 3. System settings =====================================================================
   # Android's own settings; a phone without what one needs is told while building, and skipped.

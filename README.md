@@ -2247,6 +2247,21 @@ Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.co
 Nixup installs stable GitHub releases and checks the developer's signing certificate.
 Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
 
+Edit [Logos's launcher files](hosts/logos/omalauncher.nix) to prepare an OWL face or TOML settings.
+Each key under `programs.omalauncher.files` is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
+
+```nix
+programs.omalauncher.files = {
+  "widgets/clock.owl" = builtins.readFile ./clock.owl;
+  "home/layout.toml" = builtins.readFile ./layout.toml;
+  "style/style.toml" = builtins.readFile ./style.toml;
+};
+```
+
+Nixup places these sources in its `/etc/omalauncher` on the phone. Logos stages only a clock example.
+The launcher uses its own Android app storage. Until we confirm its configuration directory and connect it to these files,
+the example stays inactive and the launcher keeps its own layout. Keep secrets out of the Nix profile.
+
 </details>
 
 <details>

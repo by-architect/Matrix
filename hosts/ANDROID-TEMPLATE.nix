@@ -69,6 +69,8 @@
   # If keeping Kvaesitso as a fallback, clear its Home role as well.
   # imports = [ ../modules/android/apps/omalauncher ];
   # android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
+  # Stage a face in Nixup's /etc/omalauncher without changing the app's layout.
+  # programs.omalauncher.files."widgets/clock.owl" = builtins.readFile ./clock.owl;
 
   # Apps from their developers' own releases (GitHub, GitLab, Codeberg, Forgejo), as Obtainium does.
   android.packages.obtainium = [

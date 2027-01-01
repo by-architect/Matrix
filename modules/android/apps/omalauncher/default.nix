@@ -1,11 +1,32 @@
 # Omalauncher provides a programmable Android home screen.
 #
 # Use it: imports = [ ../../modules/android/apps/omalauncher ];
-{ ... }:
+{ config, lib, ... }:
+let
+  validName = name:
+    builtins.elem name [ "home/layout.toml" "style/style.toml" ]
+    || builtins.match "widgets/[A-Za-z0-9_-][A-Za-z0-9_.-]*[.]owl" name != null;
+in
 {
   imports = [ ../../repos/obtainium.nix ];
 
-  android.packages.obtainium = [
+  options.programs.omalauncher.files = lib.mkOption {
+    type = lib.types.addCheck (lib.types.attrsOf lib.types.str)
+      (files: lib.all validName (builtins.attrNames files));
+    default = { };
+    description = ''
+      Stage Omalauncher files under /etc/omalauncher in Nixup.
+      Use widgets/<name>.owl, home/layout.toml or style/style.toml.
+      Android keeps the launcher's own files in a separate app directory.
+    '';
+  };
+
+  # Keep the source files in the profile, separate from the app's mutable data.
+  config.environment.etc = lib.mapAttrs'
+    (name: text: lib.nameValuePair "omalauncher/${name}" { inherit text; })
+    config.programs.omalauncher.files;
+
+  config.android.packages.obtainium = [
     {
       id = "dev.omalauncher";
       url = "https://github.com/SimonSchubert/omalauncher";
@@ -16,5 +37,5 @@
     }
   ];
 
-  android.apps."dev.omalauncher".defaultFor = [ "home" ];
+  config.android.apps."dev.omalauncher".defaultFor = [ "home" ];
 }
