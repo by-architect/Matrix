@@ -1,13 +1,14 @@
-# hosts/TEMPLATE.nix — every module this repo has, and its settings.
+# templates/TEMPLATE.nix — every module this repo has, and its settings.
 #
 # How to use it:
 #   1. Copy this file to hosts/<name>/default.nix, and make its vault note
 #      host-<name> (setup-vault-hosts.sh, or in Bitwarden with the fields
-#      of the others). The flake finds the new folder by itself.
+#      of the others). Replace <name> throughout this copy.
 #   2. Uncomment the imports this machine uses: an imported module is on,
 #      and brings what it needs with it.
 #   3. Uncomment a setting only to change it, and only for an imported
 #      module. Every line shows the default.
+#   4. Run scripts/migrate-hosts.py <name> and verify the vault settings before removing the folder.
 #
 # Made by scripts/gen-template.sh from the modules themselves — run it
 # again after changing a module, instead of editing this file by hand.

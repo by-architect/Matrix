@@ -1849,7 +1849,7 @@ in
       (pair: map
         (host: {
           assertion = host == currentHost || net.canReach currentHost host;
-          message = "sync-backup-manager: pair ${pair.name} (matrix.machine.sync.pairs in hosts/${currentHost}/default.nix) reaches ${host}, which ${currentHost} may not reach (matrix.machine.access in its host file). Give the pair to a machine that may: in its host file's matrix.machine.sync.pairs.";
+          message = "sync-backup-manager: pair ${pair.name} (matrix config ${currentHost} main/matrix, machine.sync.pairs) reaches ${host}, which ${currentHost} may not reach. Check machine.access and assign the pair to a machine that can reach the target.";
         })
         (lib.unique (lib.concatMap (side: lib.optional (side ? host) side.host) [ pair.source pair.target ])))
       myPairs;
@@ -2045,8 +2045,8 @@ in
           { name = "pairs"; path = pairsFile; desc = "This host's declared pairs, generated from its options"; }
           { name = "backups"; path = backupsFile; desc = "This host's declared backups"; }
           { name = "every host"; path = registryFile; desc = "Every host's pairs and backups, and how to reach each host"; }
-          { name = "pairs from"; path = "hosts/<machine>/default.nix (matrix.machine.sync.pairs)"; desc = "services.sync-backup-manager.pairs"; }
-          { name = "backups from"; path = "hosts/<machine>/default.nix (matrix.machine.sync.backups)"; desc = "services.sync-backup-manager.backups"; }
+          { name = "pairs from"; path = "matrix config <machine> main/matrix (machine.sync.pairs)"; desc = "services.sync-backup-manager.pairs"; }
+          { name = "backups from"; path = "matrix config <machine> main/matrix (machine.sync.backups)"; desc = "services.sync-backup-manager.backups"; }
           { name = "log"; path = cfg.logPath; desc = "Every run's records, one JSON object per line"; }
           { name = "paused"; path = "~/${pause.file}"; desc = "On a paused machine: when, and from which machine"; }
         ];

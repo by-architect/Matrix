@@ -9,7 +9,7 @@
 #   3. Loads one host from the copy with every module imported, and lists
 #      every option this repo declares, with its default and the first
 #      sentence of its description (scripts/template/dump-options.nix).
-#   4. Writes hosts/TEMPLATE.nix (every module as an import, then its
+#   4. Writes templates/TEMPLATE.nix (every module as an import, then its
 #      settings), and the option list at the end of modules/server,
 #      modules/system/services and modules/home-manager/apps TEMPLATE.nix
 #      (scripts/template/render.py). Secret values are hidden.

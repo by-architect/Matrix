@@ -6,14 +6,6 @@ let
   # Limit the fixture to the services and settings under test.
   withoutImports = module: { config, lib, pkgs, ... }@args:
     (import module args) // { imports = [ ]; };
-  server = import ../hosts/mjolnir {
-    inherit pkgs lib;
-    config = cfg;
-    pkgs-unstable = pkgs;
-    hostName = "mjolnir";
-    system = pkgs.stdenv.hostPlatform.system;
-    inputs = { };
-  };
   system = import (nixpkgs + "/nixos/lib/eval-config.nix") {
     system = pkgs.stdenv.hostPlatform.system;
     specialArgs.pkgs-unstable = pkgs;
@@ -41,11 +33,15 @@ let
             serverApps.user = "owner";
             openshell = { user = "owner"; address = "127.0.0.1"; dnsName = "local.test"; selfCheck = false; };
             cliproxyapi = { settings.server.port = 8017; apiKey = "unused"; };
-            agent = { inherit (server.services.agent) model promptSkill; phoneAddress = "192.0.2.1"; };
+            agent = {
+              model = "gpt-6.3-astra(high)";
+              promptSkill = ../matrix/shell-skills/personal-assistant;
+              phoneAddress = "192.0.2.1";
+            };
             agentTools = {
               address = "127.0.0.1";
-              weatherLocation = server.services.agentTools.weatherLocation;
-              vision.model = server.services.agentTools.vision.model;
+              weatherLocation = "Istanbul";
+              vision.model = cfg.services.agent.model;
             };
             assistant = { user = "owner"; password = "unused"; };
             voice = { address = "127.0.0.1"; allowedHosts = [ ]; };
@@ -99,7 +95,6 @@ assert cfg.services.agentTools.assistant.model == agent.model;
 assert cfg.services.agentTools.vision.model == agent.model;
 assert agent.promptSkill == ../matrix/shell-skills/personal-assistant;
 assert shell.skills == [ agent.promptSkill ];
-assert server.services.voice.allowedHosts == [ "mjolnir" "logos" ];
 assert cfg.services.agentTools.weatherLocation == "Istanbul";
 assert cfg.services.agentTools.groups.chat.config.smsPrefix == "sms_";
 assert lib.elem "music" cfg.services.agentTools.groups.chat.tools;

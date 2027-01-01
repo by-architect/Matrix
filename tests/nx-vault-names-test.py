@@ -16,7 +16,25 @@ import unittest
 from unittest.mock import patch
 
 
-ROOT = Path(__file__).resolve().parents[1]
+CHECKOUT = Path(__file__).resolve().parents[1]
+
+
+def legacy_checkout(root):
+    # Exercise the old importer in an isolated tree. Never put test machines
+    # in the flake's inventory or depend on Git history for the source files.
+    shutil.copyfile(CHECKOUT / "flake.lock", root / "flake.lock")
+    for folder in ("matrix", "modules", "profiles", "scripts"):
+        shutil.copytree(CHECKOUT / folder, root / folder, symlinks=True)
+    for name, sample in {"logos": "phone", "samsung": "guest", "nebuchadnezzar": "laptop",
+                         "mjolnir": "server", "osiris": "public"}.items():
+        directory = root / "hosts" / name
+        directory.mkdir(parents=True)
+        shutil.copyfile(CHECKOUT / f"tests/legacy/{sample}.nix", directory / "default.nix")
+    return root
+
+
+_work = tempfile.TemporaryDirectory()
+ROOT = legacy_checkout(Path(_work.name))
 SERVER = "https://vault.example.invalid"
 TOOL = "./matrix/system/nx-vault/vault-script.nix"
 
@@ -1706,7 +1724,7 @@ class VaultNames(unittest.TestCase):
         self.migrate("samsung")
         self.assertEqual(self.writes, [key, host])
 
-    def test_main_matrix_combines_legacy_settings_with_real_host_lists_and_preserves_modules(self):
+    def test_main_matrix_combines_legacy_settings_with_sample_lists_and_preserves_modules(self):
         source = """{
           "host": {"ip": "192.0.2.6"},
           "user": {"name": "riley"},
@@ -2331,13 +2349,13 @@ raise SystemExit(status)
         env = {**os.environ, "NX_VAULT": str(client), "KEY_MAKERS_JSON": str(makers)}
         env.pop("NX_VAULT_NEW_VALUE", None)
         command = ["bash", "-euc", dispatcher, "matrix-vault", "create-key"]
-        listing = subprocess.check_output(command + ["list"], cwd=ROOT, env=env, text=True)
+        listing = subprocess.check_output(command + ["list"], cwd=CHECKOUT, env=env, text=True)
         self.assertIn("Demo maker", listing)
         self.assertIn("key-demo-site", listing)
         master, slave = os.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        with subprocess.Popen(command + ["demo-site"], cwd=ROOT, env=env, stdin=slave, stdout=slave, stderr=slave,
+        with subprocess.Popen(command + ["demo-site"], cwd=CHECKOUT, env=env, stdin=slave, stdout=slave, stderr=slave,
                               start_new_session=True) as proc:
             output = b""
             try:

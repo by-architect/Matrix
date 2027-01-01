@@ -10,15 +10,17 @@ let
     inherit lib modules;
     specialArgs.pkgs.fdroid.de.mm20.launcher2.release = { _repo = "fdroid"; _id = old; };
   }).config;
-  host = import ../hosts/logos { inherit lib; config = cfg; pkgs = {}; inputs = {}; hostName = "logos"; };
+  sources = import ../templates/omalauncher.nix;
   cfg = evaluate [
     {
-      imports = builtins.filter (path: path == app || path == fallback) host.imports;
-      programs.omalauncher = host.programs.omalauncher;
+      imports = [ app fallback ];
+      programs.omalauncher.files = sources;
       android = {
-        inherit (host.android) apps strict;
+        apps.${old}.defaultFor = lib.mkForce [ ];
+        strict = { enable = true; keep = []; };
         backup = {
-          inherit (host.android.backup) apps;
+          apps = lib.concatMap (map (a: if builtins.isString a then a else a._id or a.id))
+            (lib.attrValues cfg.android.packages);
           repository = "/storage/emulated/0/Backup";
           passwordFile = "/data/adb/nixup/secrets/test-password";
         };
@@ -47,7 +49,7 @@ assert lib.all (name: (withFiles example).environment.etc."omalauncher/${name}".
   (builtins.attrNames example);
 assert lib.all rejected [ "../a" "widgets/../test.owl" "/widgets/file.owl" "home/other.toml" ];
 assert map (file: file.target) files == [ "omalauncher/widgets/logos.owl" ];
-assert (lib.head files).text == host.programs.omalauncher.files."widgets/logos.owl";
+assert (lib.head files).text == sources."widgets/logos.owl";
 assert phone.apps.${id}.defaultFor == [ "home" ];
 assert (phone.apps.${old}.defaultFor or []) == [];
 assert phone.packages.fdroid == [ old ];

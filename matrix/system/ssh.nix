@@ -65,7 +65,7 @@ let
   # file gives as privateKey and publicKey. None when the vault has none (it reaches no machine).
   self =
     if !(net.self ? access) || (net.self.public or false)
-    then throw "matrix/system/ssh.nix: ${config.networking.hostName} is \"public\": true, so no machine trusts it: it sets up its own SSH (see hosts/osiris)."
+    then throw "matrix/system/ssh.nix: ${config.networking.hostName} is \"public\": true, so no machine trusts it: it sets up its own SSH (see matrix config osiris main/host)."
     else net.self;
   hasKeyPair = self.keyPair != null;
   idRsa = pkgs.writeText "id_rsa" (configConverter.asText cfg.privateKey);

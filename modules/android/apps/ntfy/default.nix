@@ -2,9 +2,9 @@
 #
 # Installs it from fdroid (modules/android/repos/fdroid.nix, imported here) and keeps it up to date; and sets it up as below.
 # A phone with Nixup needs no ntfy app: Nixup's own services.ntfy listens to topics and is a UnifiedPush distributor
-# too (unifiedPush.enable), as logos has it (hosts/logos, section 5). Don't use both as distributors at once.
+# too (unifiedPush.enable). Don't use both as distributors at once.
 #
-# Use it: import it in a phone's hosts/<name>/default.nix.
+# Use it: matrix config <phone> modules/android/apps/ntfy.
 { pkgs, ... }:
 {
   imports = [ ../../repos/fdroid.nix ];

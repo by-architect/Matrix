@@ -7,6 +7,7 @@ import importlib.util
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import shlex
 import socket
@@ -19,6 +20,7 @@ import zlib
 
 
 ROOT = Path(__file__).resolve().parents[1]
+write_sample_vault = runpy.run_path(str(ROOT / "tests/sample_vault.py"))["write_sample_vault"]
 SRC = ROOT / "matrix/system/system-helper"
 
 
@@ -586,7 +588,7 @@ sys.stdout.buffer.write(pathlib.Path(__file__).with_name('image').read_bytes())
     def test_nixos_modules(self):
         with tempfile.TemporaryDirectory() as tmp:
             fixture = Path(tmp) / "hosts.json"
-            fixture.write_text(json.dumps({"version": 3, "items": {
+            write_sample_vault(fixture, {
                 "config-accounts": {"settings": "{}"},
                 "config-services": {"settings": '{"card":"ABCD-1234"}'},
                 "host-logos": {"user": "phone", "ip": "192.0.2.1", "sshPort": 2222,
@@ -594,7 +596,7 @@ sys.stdout.buffer.write(pathlib.Path(__file__).with_name('image').read_bytes())
                 "host-nebuchadnezzar": {"user": "owner", "ip": "192.0.2.2", "sshPort": 2222},
                 "host-mjolnir": {"user": "server", "ip": "192.0.2.3", "sshPort": 2222},
                 "host-osiris": {"user": "owner", "ip": "192.0.2.4", "public": True},
-            }}))
+            })
             result = subprocess.check_output([
                 "nix-instantiate", "--eval", "--strict", "--store", "dummy://",
                 "--arg", "nixpkgs", "<nixpkgs>", "tests/system-helper-test.nix",

@@ -45,7 +45,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
 
-    # Nixup (once called Seraph): the phone (hosts/logos, matrix.machine.system
+    # Nixup (once called Seraph): the phone (matrix.machine.system
     # = "android") configured like NixOS. Its Nix packages come from
     # this flake's nixpkgs (nixos-26.11), so the phone and the machines share
     # one pinned release.
@@ -80,7 +80,7 @@
       pkgsUnstable = lib.genAttrs (lib.unique (map systemOf (builtins.attrNames machines)))
         (system: import nixpkgs-unstable { inherit system; config.allowUnfree = true; });
 
-      # Every module gets hostName, the machine's folder name, as home-manager's
+      # Every module gets hostName, the machine name from the vault, as home-manager's
       # modules do: a module shared by the phone and the NixOS machines reads
       # its vault note host-<name> and its matrix.machine with it, without a
       # loop through config.networking.hostName.

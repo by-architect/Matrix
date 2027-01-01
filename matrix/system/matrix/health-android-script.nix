@@ -1,5 +1,5 @@
 # health-android-script — `matrix health check-android`: every Android phone in
-# hosts/ (matrix.machine.system = "android"), checked from this machine (./default.nix
+# the inventory (matrix.machine.system = "android"), checked from this machine (./default.nix
 # puts it after health-script.nix, whose table and rows it fills).
 #
 # How it works:
@@ -485,7 +485,7 @@
     done < <(asec peers)
 
     if [ "$count" -eq 0 ] && [ "$ANDROID_REACHES" = "[]" ]; then
-      arow skip network "the PCs" "it may reach none of them: access $ANDROID_GROUP (matrix.machine.access in hosts/$ANDROID_HOST/default.nix)"
+      arow skip network "the PCs" "it may reach none of them: access $ANDROID_GROUP (machine.access in matrix config $ANDROID_HOST main/matrix)"
     elif [ "$count" -eq 0 ]; then
       arow skip network "the PCs" "none is online on the tailnet"
     fi

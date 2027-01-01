@@ -76,7 +76,7 @@
 #   matrix shell config
 #   matrix shell config --path Matrix/branches/main codex
 # Inside, edit the project branch and compare it with the read-only ~/Matrix.
-#   ls /sandbox/Matrix/hosts
+#   ls /sandbox/Matrix/matrix/helpers
 #   system-helper --host mjolnir journalctl -b -p err
 #   matrix update mjolnir --log
 # Only the host helper service joins the group for read-only storage checks.
@@ -240,7 +240,7 @@ in
 #
 # Every server app (modules/server) and its settings, with their defaults and what they do.
 # A module is on once a host imports it (the path in its header); a setting
-# is written in that host only to change it. hosts/TEMPLATE.nix shows them
+# is written in that host only to change it. templates/TEMPLATE.nix shows them
 # all in place.
 #
 # ---- modules/server/agent ----------------------------------------------

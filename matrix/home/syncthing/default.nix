@@ -113,7 +113,7 @@ let
   sharersOf = folder: map
     (peer:
       if cfg.deviceIds ? ${peer} then peer
-      else throw "syncthing: ${peer} lists the folder ${folder.name} too (matrix.machine.syncthing in hosts/${peer}/default.nix), but ${currentHost} has no device id for it: add ${peer} to services.syncthing.deviceIds in hosts/${currentHost}/default.nix (from the vault: syncthing-${peer}).")
+      else throw "syncthing: ${peer} lists the folder ${folder.name} too (matrix config ${peer} main/matrix, machine.syncthing), but ${currentHost} has no device id for it: add ${peer} to services.syncthing.deviceIds in matrix config ${currentHost} matrix/home/syncthing (from the vault: syncthing-${peer}).")
     (builtins.filter (peer: (machines.${peer}.syncthing or { }) ? ${folder.name}) (builtins.attrNames net.peers));
   folderPaths = lib.escapeShellArgs (map (folder: folder.path) myFolders);
 
