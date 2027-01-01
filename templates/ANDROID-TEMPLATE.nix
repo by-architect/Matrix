@@ -71,8 +71,15 @@
   # android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
   # Stage a face in Nixup's /etc/omalauncher without changing the app's layout.
   # programs.omalauncher.files."widgets/clock.owl" = builtins.readFile ./clock.owl;
-  # Home shows only Apps. Swipe right for Tasks or left for full-screen Search.
+  # Home scrolls through Apps, media and extra OWL cards. Swipe right for
+  # Calendar and Tasks, right again for Matrix or left from Home for Search.
+  # programs.omalauncher.homeCards = [ ''Text { text: fmtTime(tick, "EEE d MMM"); style: title }'' ];
   # Enable services.caldav and configure accounts.nextcloud below.
+  # The media card can request notification access for artwork and seeking.
+  # Matrix and ssh/tmux use the phone's trusted SSH peers. Confirm host actions
+  # on the Matrix page. In an existing Nixup terminal, run logos-connect within 30s.
+  # Search accepts gg, dd and yy for web searches. The app prefix sends the
+  # query to Play and F-Droid while typing and opens Aurora Store or F-Droid.
   # The preset imports linkstow and rufin, grants Contacts and Phone and
   # denies microphone and call logs. Type "call " to show contacts, then a
   # name or digits. Enter calls the closest match. Test only checks without dialing.

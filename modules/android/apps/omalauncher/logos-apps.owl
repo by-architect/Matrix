@@ -1,7 +1,55 @@
 face "Apps" {
-  meta { owl: 24 }
+  meta { owl: 34 }
   page: -1
   padding: 0
+  fps: 2
+
+  source activeMedia = android.media
+  source tick = clock every 1s
+  state seen = 0
+  every frame { seen = tick }
+  let visibleNow = seen > 0 && tick - seen < 3
+  let headers = {Authorization: "Bearer @HUB_TOKEN@"}
+  source sessions = http(visibleNow ? "https://127.0.0.1:18763/players" : null, headers, pin: "@HUB_PIN@") every 5s json status
+  state selected = ""
+  state pending = false
+  state reply = 0
+  state notice = ""
+  let players = sessions.out.items ?? []
+  let chosen = players.find(p => p.id == selected)
+  let player = chosen ?? players.find(p => p.package == activeMedia.package) ?? players.find(p => p.playing) ?? players[0]
+  let useNative = activeMedia.package != null && (player == null || (player.package == activeMedia.package && players.count(p => p.package == player.package) == 1))
+  let playing = useNative ? activeMedia.playing : player.playing
+  let duration = num(activeMedia.duration, 0)
+  let position = clamp(num(activeMedia.position, 0), 0, duration)
+  let label = useNative ? activeMedia.app : last(split(player.package ?? "", "."))
+  on reply {
+    if value != 0 {
+      pending = false
+      notice = value.ok ? (value.out.error ?? "") : "Could not reach the player"
+    }
+  }
+
+  component Key(verb, main = false) {
+    Box {
+      size: main ? 52 : 44
+      align: center
+      radius: 26
+      background: main ? accent : alpha(foreground, 0.06)
+      onTap: {
+        if !pending {
+          if useNative {
+            media(verb)
+          } else if player != null {
+            pending = true
+            reply = 0
+            reply = post("https://127.0.0.1:18763/media", {id: player.id, action: verb, at: str(tick)}, headers, pin: "@HUB_PIN@")
+          }
+        }
+      }
+      Image { src: "pixel:${verb}"; size: 23; tint: main ? background : foreground; label: verb }
+    }
+  }
 
   // Separate grids keep each row aligned to the same six columns.
   let groups = [
@@ -29,16 +77,17 @@ face "Apps" {
   // Match the old six-by-four widget at the top, leaving the wallpaper exposed.
   Column {
     fill: true
-    padding: gapsOut
+    padding: max(10, gapsOut)
+    gap: max(12, gapsIn)
     scroll: true
     Column {
       fill: width
       height: max(280, ((tileWidth ?? 432) - 2 * gapsOut + gapsIn) * 4 / 6 - gapsIn)
       padding: 8
-      radius: 12 * corners
+      radius: 18 * corners
       border: borderWidth
-      borderColor: border
-      background: alpha(background, tileOpacity)
+      borderColor: alpha(foreground, 0.12)
+      background: alpha(background, max(0.72, tileOpacity))
       frost: tileFrost
       justify: spaceAround
       for group in groups {
@@ -58,5 +107,88 @@ face "Apps" {
         }
       }
     }
+    Column {
+      fill: width
+      padding: 16
+      gap: 12
+      radius: 18 * corners
+      border: borderWidth
+      borderColor: alpha(accent, 0.24)
+      background: alpha(background, max(0.82, tileOpacity))
+      frost: tileFrost
+      Row {
+        align: center
+        gap: 14
+        Box {
+          size: 76
+          align: center
+          clip: true
+          radius: 14
+          background: alpha(accent, 0.15)
+          onTap: { if useNative { media("open") } else if player != null { androidApp(player.package) } }
+          if useNative && activeMedia.art != null {
+            Image { src: activeMedia.art; fit: cover; fill: true }
+          } else if player != null {
+            Image { src: "app:${player.package}"; size: 48 }
+          } else {
+            Image { src: "pixel:note"; size: 32; tint: accent }
+          }
+        }
+        Column {
+          weight: 1
+          gap: 4
+          Text { text: label ? upper(label) : "MEDIA"; color: accent; fontSize: 12; letterSpacing: 1; maxLines: 1 }
+          Text { text: useNative ? (activeMedia.title || "Now playing") : player != null ? (player.description || player.package) : "Nothing playing"; fontSize: 18; bold: true; maxLines: 2 }
+          Text { text: useNative ? [activeMedia.artist, activeMedia.album].filter(s => s != null && s != "").join(" · ") : player != null ? (playing ? "Playing" : "Paused") : "Start audio or video in an app"; style: muted; maxLines: 1 }
+        }
+      }
+      if len(players) > 1 {
+        Row {
+          wrap: true
+          gap: 6
+          for p in players key p.id {
+            Row {
+              padding: [10, 8]
+              align: center
+              gap: 6
+              background: alpha(accent, player.id == p.id ? 0.23 : 0.06)
+              radius: 16
+              onTap: { selected = p.id; notice = "" }
+              Image { src: "app:${p.package}"; size: 20 }
+              Text { text: p.label; fontSize: 13; maxLines: 1; color: player.id == p.id ? accent : foreground }
+            }
+          }
+        }
+      }
+      if useNative && duration > 0 {
+        if activeMedia.canSeek {
+          Slider { value: position; max: duration; color: accent; track: alpha(foreground, 0.12); onChange: media("seek", value) }
+        } else {
+          Progress { value: position; max: duration; color: accent; track: alpha(foreground, 0.12) }
+        }
+      }
+      if useNative || player != null {
+        Row {
+          align: center
+          justify: center
+          fill: width
+          gap: 14
+          if useNative && duration > 0 { Text { text: fmtDuration(position); style: muted; weight: 1 } }
+          Key { verb: "previous" }
+          Key { verb: playing ? "pause" : "play"; main: true }
+          Key { verb: "next" }
+          if useNative && duration > 0 { Text { text: fmtDuration(duration); style: muted; align: end; weight: 1 } }
+        }
+      }
+      if notice != "" { Text { text: notice; color: yellow } }
+      if activeMedia.available == false {
+        Text { text: "Enable notification access for artwork and seeking"; color: accent; style: small; padding: 6; onTap: media("open") }
+      }
+      if sessions != null && (!sessions.ok || sessions.out.error != null) {
+        Text { text: "Player switching unavailable · retry"; style: muted; onTap: refresh() }
+      }
+    }
+    // @HOME_CARDS@
+    Spacer { height: screenInset }
   }
 }

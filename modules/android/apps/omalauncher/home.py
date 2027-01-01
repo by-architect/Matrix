@@ -1,6 +1,7 @@
 """Install the managed Home files after Android user 0 has unlocked."""
 
 from contextlib import contextmanager
+import hmac
 import json
 import os
 from pathlib import Path
@@ -23,6 +24,8 @@ SEARCH_BACKUP = ".style.before-drawer"
 FACE_BACKUP = ".style.before-search"
 RECENTS_BACKUP = ".style.before-recents"
 TASKS = "logos.owl"
+MATRIX = "logos-matrix.owl"
+MATRIX_MARKER = ".matrix-dashboard"
 PAGE_KEYS = ("home-page", "empty-page-left", "empty-page-right", "recent-apps")
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 
@@ -130,7 +133,7 @@ def page_style(current, source, gestures=None):
     return result
 
 
-def install(tasks, apps, search, layout, page_settings, root=APP):
+def install(tasks, apps, search, matrix, layout, page_settings, root=APP):
     with directory(root) as app, directory("files", app) as files, \
             directory("home", files) as home, directory("widgets", files) as widgets, \
             directory("style", files) as style:
@@ -141,6 +144,8 @@ def install(tasks, apps, search, layout, page_settings, root=APP):
         if max(len(original), len(current)) > 1024 * 1024:
             raise ValueError("Unexpected Home configuration size")
         updated = page_style(current, page_settings, page_settings)
+        if read(home, MATRIX_MARKER) is None and read(widgets, MATRIX) is not None:
+            raise FileExistsError("Refusing to overwrite an unmanaged Matrix page")
         first_search = read(style, SEARCH_BACKUP) is None
         if first_search and read(widgets, SEARCH) is not None:
             raise FileExistsError("Refusing to overwrite an unmanaged search page")
@@ -164,6 +169,8 @@ def install(tasks, apps, search, layout, page_settings, root=APP):
         publish(widgets, SEARCH, search)
         publish(widgets, APPS, apps)
         publish(widgets, TASKS, tasks)
+        publish(home, MATRIX_MARKER, b"1")
+        publish(widgets, MATRIX, matrix)
         with archive(widgets) as saved:
             move(widgets, saved, STOCK)
             if previous is not None:
@@ -206,6 +213,10 @@ def restore(root=APP):
                 os.unlink(STYLE_BACKUP, dir_fd=style)
             with archive(widgets) as saved:
                 move(saved, widgets, STOCK)
+            if read(home, MATRIX_MARKER) is not None:
+                if read(widgets, MATRIX) is not None:
+                    os.unlink(MATRIX, dir_fd=widgets)
+                os.unlink(MATRIX_MARKER, dir_fd=home)
             if read(widgets, TASKS) is not None:
                 os.unlink(TASKS, dir_fd=widgets)
             time.sleep(1)
@@ -220,6 +231,14 @@ def render(template, pair):
     return template.replace(b"@PIN@", pin).replace(b"@TOKEN@", token)
 
 
+def client(template, pair, role):
+    if not re.fullmatch(rb"[0-9a-f]{64} [0-9a-f]{64}", pair or b""):
+        raise ValueError("Invalid Home pairing")
+    pin, token = pair.split()
+    key = hmac.digest(token, role.encode(), "sha256").hex().encode()
+    return template.replace(b"@HUB_PIN@", pin).replace(b"@HUB_TOKEN@", key)
+
+
 if __name__ == "__main__":
     if sys.argv[1:] == ["restore"]:
         restore()
@@ -228,6 +247,7 @@ if __name__ == "__main__":
         template = (sources / "widgets" / TASKS).read_bytes()
         apps = (sources / "widgets" / APPS).read_bytes()
         search = (sources / "widgets" / SEARCH).read_bytes()
+        matrix = (sources / "widgets" / MATRIX).read_bytes()
         layout = (sources / "home/layout.toml").read_bytes()
         page_settings = (sources / "style" / STYLE).read_bytes()
         while True:
@@ -236,8 +256,12 @@ if __name__ == "__main__":
                     pair = read(state, "pair")
                 with directory("/var/lib/logos-calls") as state:
                     calls = read(state, "pair")
-                if pair and calls:
-                    install(render(template, pair), apps, render(search, calls), layout, page_settings)
+                with directory("/var/lib/logos-hub") as state:
+                    hub = read(state, "pair")
+                if pair and calls and hub:
+                    install(render(template, pair), client(apps, hub, "apps"),
+                            client(render(search, calls), hub, "search"), client(matrix, hub, "matrix"),
+                            layout, page_settings)
                     break
             except FileNotFoundError:
                 pass  # Service startup, first unlock or first launch.

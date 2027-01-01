@@ -1,6 +1,7 @@
 """Offline Home widget checks with Nextcloud's real iCalendar code."""
 
 import asyncio
+import json
 from hashlib import sha256
 from pathlib import Path
 import re
@@ -11,6 +12,7 @@ from types import SimpleNamespace
 import tomllib
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -18,12 +20,19 @@ modules = Path(__file__).resolve().parents[1] / "modules"
 sys.path[:0] = [str(modules / "android/apps/omalauncher"), str(modules / "server/nextcloud")]
 import home
 import dial
+import control
+import fleet
+import launch
+import local
 previous_http = sys.modules.setdefault("aiohttp", Mock())
 try:
     import nextcloud_api as dav
     from tasks import Tasks, Changed, key
     import bridge
     import calls
+    import agenda
+    import catalog
+    import hub
     import shell
 finally:
     if isinstance(previous_http, Mock):
@@ -52,6 +61,7 @@ class HomeTest(unittest.TestCase):
 
     def install(self, tasks=b"tasks"):
         home.install(tasks, (app / home.APPS).read_bytes(), (app / home.SEARCH).read_bytes(),
+                     (app / home.MATRIX).read_bytes(),
                      (app / home.LAYOUT).read_bytes(),
                      (app / home.STYLE).read_bytes(), self.root)
 
@@ -71,12 +81,13 @@ class HomeTest(unittest.TestCase):
         self.assertEqual(inode, self.layout.stat().st_ino)
         self.assertEqual(widget.read_bytes(), b"second")
         self.assertEqual(sorted(p.name for p in self.widgets.glob("*.owl")),
-                         ["drawer.owl", "logos-apps.owl", "logos-search.owl", "logos.owl"])
+                         ["drawer.owl", "logos-apps.owl", "logos-matrix.owl", "logos-search.owl", "logos.owl"])
         home.restore(self.root)
         self.assertEqual(self.layout.read_bytes(), b"original")
         self.assertEqual(stock.read_bytes(), b"drawer")
         self.assertFalse(widget.exists())
         self.assertFalse((self.widgets / home.APPS).exists())
+        self.assertFalse((self.widgets / home.MATRIX).exists())
         self.assertFalse((self.widgets / home.SEARCH).exists())
         for name in home.STOCK:
             self.assertEqual((self.widgets / name).read_text(), name)
@@ -179,7 +190,7 @@ class HomeTest(unittest.TestCase):
 
     def test_tasks_face_left_of_apps(self):
         layout = tomllib.loads((app / "layout.toml").read_text())
-        self.assertEqual(layout["page"], [{"face": f} for f in (home.TASKS, home.APPS, home.SEARCH)])
+        self.assertEqual(layout["page"], [{"face": f} for f in (home.MATRIX, home.TASKS, home.APPS, home.SEARCH)])
         style = tomllib.loads((app / home.STYLE).read_text())
         self.assertEqual(style["home"]["home-page"], -1)
         self.assertFalse(style["home"]["recent-apps"])
@@ -189,10 +200,14 @@ class HomeTest(unittest.TestCase):
         self.assertIn("page: -1", tile)
         self.assertIn("tileOpacity", tile)
         self.assertIn("4 / 6", tile)
-        for action in ("Input", "android.calls", "post(", "@TOKEN@"):
+        for action in ("Input", "android.calls", "18762", "@TOKEN@"):
             self.assertNotIn(action, tile)
+        for part in ("android.media", "scroll: true", "18763/players", "18763/media", "selected = p.id"):
+            self.assertIn(part, tile)
         widget = (app / "logos.owl").read_bytes()
-        self.assertTrue(widget.startswith(b'face "Nextcloud Tasks"'))
+        self.assertTrue(widget.startswith(b'face "Nextcloud"'))
+        self.assertIn(b"18761/agenda", widget)
+        self.assertIn(b"columns: 7", widget)
         self.assertIn(b"page: -2", widget)
         self.assertIn(b"screenInset", widget)
         self.assertNotIn(b"minSize:", widget)
@@ -210,7 +225,7 @@ class HomeTest(unittest.TestCase):
         self.assertNotIn("post(", frame)
         self.assertNotIn("focus:", panel.split("  screen {")[0])
         self.assertIn("focus: true", panel.split("  screen {")[1])
-        for action in ('ask(', 'speech(', 'launcher(', 'run(', 'calls(', 'url(', ' persist', 'take(50)', 'chosen'):
+        for action in ('ask(', 'speech(', 'launcher(', 'run(', 'calls(', ' persist', 'take(50)', 'chosen'):
             self.assertNotIn(action, panel)
         self.assertIn('startsWith(lower(queryText), "call ")', panel)
         self.assertIn("android.calls", panel)
@@ -270,7 +285,7 @@ class PairingTest(unittest.IsolatedAsyncioTestCase):
             fingerprint = sha256(b.getpeercert(binary_form=True)).hexdigest()
         widget = home.render((app / "logos.owl").read_bytes(), (state / "pair").read_bytes()).decode()
         self.assertNotIn("@PIN@", widget)
-        self.assertEqual(widget.count(fingerprint), widget.count("https://127.0.0.1:18761/tasks"))
+        self.assertEqual(widget.count(fingerprint), widget.count("https://127.0.0.1:18761/"))
         self.assertIn("Bearer " + token, widget)
 
     async def test_call_pair_is_separate_from_tasks(self):
@@ -451,6 +466,435 @@ class CallEndpointTest(unittest.IsolatedAsyncioTestCase):
             await endpoint(request)
             submit.assert_called_once_with(request.read.return_value)
             web.json_response.assert_called_once_with({"result": "ready"}, headers={"Cache-Control": "no-store"})
+
+
+class DashboardTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.config = dict(ssh="/example/ssh", key="/home/test/.ssh/id_rsa", user="test", peers={
+            "desk": dict(trusted=True, system="nixos", description="Test PC", ip="192.0.2.1",
+                         user="example", sshPort=22)})
+        self.group = fleet.Fleet(self.config)
+        self.device = self.group.devices["desk"]
+
+    def test_ssh_only_uses_known_hosts_and_tmux_ids(self):
+        argv = fleet.terminal(self.config, "desk", "$12")
+        self.assertIn("HostKeyAlias=desk", argv)
+        self.assertIn("StrictHostKeyChecking=yes", argv)
+        self.assertIn("IdentitiesOnly=yes", argv)
+        self.assertEqual(argv[-1], "exec tmux attach-session -t '$12'")
+        self.assertEqual(fleet.terminal(self.config, "desk", "")[-1], "192.0.2.1")
+        for host, session in [("unknown", ""), ("-oProxyCommand=echo", ""), ("desk", "0;reboot"),
+                              ("desk", "$3\n"), ("desk", "workspace")]:
+            with self.assertRaises((ValueError, KeyError)):
+                fleet.terminal(self.config, host, session)
+        self.config["peers"]["desk"]["trusted"] = False
+        with self.assertRaises(ValueError):
+            fleet.ssh(self.config, "desk")
+
+    async def test_tmux_names_are_labels_only(self):
+        self.device.read = AsyncMock(return_value="$3 work space\n$9 name;echo\njunk\n")
+        result = await self.group.handle(dict(op="sessions", host="desk"))
+        self.assertEqual(result, dict(host="desk", items=[dict(id="$3", name="work space"),
+                                                        dict(id="$9", name="name;echo")]))
+        self.device.read.assert_awaited_once_with(fleet.SESSIONS)
+        self.device.read.side_effect = OSError
+        self.assertIn("error", await self.group.handle(dict(op="sessions", host="desk")))
+
+    def test_terminal_fallback_and_one_time_selection(self):
+        report = ("  KeyguardShowing=false AodShowing=false at display=0\n"
+                  "  topResumedActivity=ActivityRecord{abc u0 dev.nixup.manager/.MainActivity t12}\n")
+        with patch.object(launch, "_pending", None), patch.object(launch, "android") as android:
+            with self.assertRaises(ValueError):
+                launch.launch(self.config, "desk", "echo bad")
+            android.assert_not_called()
+            android.side_effect = [OSError(), "Starting: Intent"]
+            self.assertTrue(launch.launch(self.config, "desk", "$2")["opened"])
+            self.assertIn("android.intent.action.MAIN", android.call_args.args)
+            android.side_effect = None
+            for denied in (report.replace("Showing=false", "Showing=true"),
+                           report.replace("dev.nixup.manager", "other"), report * 2):
+                android.return_value = denied
+                self.assertEqual(launch.claim({}), {})
+            android.return_value = report
+            self.assertEqual(launch.claim({}), dict(host="desk", session="$2"))
+            self.assertEqual(launch.claim({}), {})
+
+    def test_terminal_abandoned_or_failed_launch_cannot_be_consumed(self):
+        with patch.object(launch, "_pending", None), patch.object(launch, "android") as android:
+            android.return_value = "Starting: Intent"
+            with patch.object(launch, "time") as clock:
+                clock.monotonic.return_value = 1
+                launch.launch(self.config, "desk", "")
+                clock.monotonic.return_value = 32
+                self.assertEqual(launch.claim({}), {})
+                self.assertIsNone(launch._pending)
+            android.side_effect = OSError
+            with self.assertRaises(OSError):
+                launch.launch(self.config, "desk", "")
+            self.assertIsNone(launch._pending)
+
+    def test_connect_rejects_remote_shells_and_drops_root_before_ssh(self):
+        user = SimpleNamespace(pw_uid=10111, pw_gid=10111, pw_dir="/home/test", pw_name="test")
+        with patch.object(launch, "account", return_value=user), patch.object(launch, "os") as os, \
+                patch.object(launch, "CONFIG") as config, patch.object(launch, "ask") as ask:
+            config.read_text.return_value = json.dumps(self.config)
+            os.getuid.return_value = 0
+            os.environ = {}
+            os.isatty.return_value = False
+            launch.connect()
+            os.isatty.return_value = True
+            for name in ("SSH_CONNECTION", "SSH_TTY", "SSH_CLIENT"):
+                os.environ = {name: "remote"}
+                self.assertIn("local terminal", launch.connect())
+            ask.assert_not_called()
+            os.execv.assert_not_called()
+            os.environ = {}
+            ask.return_value = dict(host="desk", session="$42")
+            launch.connect()
+            os.initgroups.assert_called_once_with(user.pw_name, user.pw_gid)
+            os.setgid.assert_called_once_with(user.pw_gid)
+            os.setuid.assert_called_once_with(user.pw_uid)
+            ask.assert_called_once_with(launch.ADDRESS, 0, {})
+            os.execv.assert_called_once_with("/example/ssh", fleet.terminal(self.config, "desk", "$42"))
+            os.getuid.return_value = user.pw_uid
+            ask.return_value = {}
+            self.assertIn("30 seconds", launch.connect())
+            os.execv.assert_called_once()
+
+    async def test_bounded_ssh_replies(self):
+        proc = Mock(returncode=0)
+        proc.wait = AsyncMock(return_value=0)
+        proc.communicate = AsyncMock()
+        self.device.connect = AsyncMock(return_value=proc)
+        proc.stdout.read = AsyncMock(side_effect=[b"first ", b"second", b""])
+        self.assertEqual(await self.device.read(fleet.SESSIONS), "first second")
+        proc.stdout.read = AsyncMock(return_value=b"x" * 8192)
+        with self.assertRaises(OSError):
+            await self.device.read(fleet.SESSIONS)
+        self.assertEqual(proc.stdout.read.await_count, 9)
+        self.assertEqual(proc.communicate.await_count, 2)
+
+    async def test_short_lived_monitor_returns_only_summary_fields(self):
+        self.sample()
+        self.device.accept(dict(t="tailscale", state="Running", peers=[dict(ip="192.0.2.8")]))
+        self.device.accept(dict(t="docker", ok=True, containers=[dict(state="running"), dict(state="exited")]))
+        self.device.accept(dict(t="syncthing", ok=True, folders=[
+            dict(need_files=2, errors=0, path="/private"), dict(need_files=1, errors=1)]))
+        self.device.accept(dict(t="reply", id=8, cmd="actions", ok=False))
+        item = self.device.show()
+        self.assertEqual(item["tailnet"], "Running")
+        self.assertEqual(item["containers"], "1 / 2 running")
+        self.assertEqual(item["sync"], dict(folders=2, pending=3, errors=1))
+        self.assertEqual({a["id"] for a in item["actions"]}, set(fleet.JOBS))
+        self.assertNotIn("/private", json.dumps(item))
+        self.assertNotIn("192.0.2.8", json.dumps(item))
+
+    def sample(self):
+        self.device.watch = Mock()
+        self.device.watch.done.return_value = False
+        self.device.accept(dict(t="hello", host="desk", kind="full", os="NixOS", generation="123", kernel="6.1"))
+        self.device.accept(dict(t="sys", cpu=55.0, temp=50, uptime=108, mem_total=1000, mem_used=750,
+                                disks=[dict(mount="/", used=850, total=1000)], battery=dict(pct=81.0),
+                                privacy=dict(vpn="Work", tor="on", tor_order="first"),
+                                nets=[dict(kind="wifi", rx_bps=1024, tx_bps=512),
+                                      dict(kind="vpn", rx_bps=1024, tx_bps=512)]))
+        self.device.accept(dict(t="units", failed=[dict(unit="test.service")]))
+        self.device.accept(dict(t="reply", id=1, cmd="actions", ok=True, data=dict(actions=[
+            dict(id="lock"), dict(id="hibernate"), dict(id="tor-off", now="on", sets="off"),
+            dict(id="tor-on", now="on", sets="on"), dict(id="vpn-up"), dict(id="arbitrary")])))
+
+    async def test_sample_privacy_commands_and_stale_hosts(self):
+        self.sample()
+        item, = (await self.group.handle(dict(op="status")))["hosts"]
+        self.assertEqual((item["ram"], item["disk"], item["free"], item["down"]), (75, 85, 150, 1024))
+        self.assertEqual((item["tor"], item["order"], item["vpn"]), ("on", "first", "Work"))
+        self.assertEqual(item["failed"], ["test.service"])
+        self.assertEqual({a["id"] for a in item["actions"]},
+                         {*fleet.JOBS, "lock", "hibernate", "tor-off", "vpn-up"})
+        self.device.seen -= 15
+        stale = self.device.show()
+        self.assertFalse(stale["online"])
+        self.assertEqual(stale["actions"], [])
+        self.assertEqual(stale["state"], "Stale")
+        with self.assertRaises(ValueError):
+            self.device.accept(dict(t="hello", host="other", kind="full"))
+
+    async def test_confirm_is_single_use_and_bound_to_host_and_action(self):
+        self.sample()
+        self.device.run = AsyncMock()
+        req = dict(op="prepare", host="desk", action="sleep")
+        self.assertIn("error", await self.group.handle(req))
+        req["action"] = "build"
+        answer = await self.group.handle(req)
+        self.device.run.assert_not_called()
+        self.assertIn("ticket", answer)
+        confirm = dict(op="confirm", host="other", action="clean", ticket=answer["ticket"])
+        self.assertIn("message", await self.group.handle(confirm))
+        self.assertIn("error", await self.group.handle(confirm))
+        await self.device.job
+        self.device.run.assert_awaited_once_with("build", "Build")
+        answer = await self.group.handle(req)
+        self.group.ticket = (answer["ticket"], 0, "desk", "build")
+        self.assertIn("error", await self.group.handle(dict(op="confirm", ticket=answer["ticket"])))
+        self.device.run.assert_awaited_once()
+
+    async def test_monitor_wire_and_worker(self):
+        self.sample()
+        self.device.agent = Mock(returncode=None)
+        self.device.agent.stdin.drain = AsyncMock()
+        pending = asyncio.create_task(self.device.send("act lock", wait=True))
+        await asyncio.sleep(0)
+        packet = json.loads(self.device.agent.stdin.write.call_args.args[0])
+        self.assertEqual(packet, {"id": 1, "cmd": "act lock"})
+        self.device.accept(dict(t="reply", id=1, cmd="act lock", ok=True))
+        self.assertTrue(await pending)
+        self.assertIn("running", fleet.worker("security-update desk running"))
+        self.assertIn("failed", fleet.worker("build desk 1"))
+        self.assertEqual(fleet.worker("build desk 0\nextra"), "")
+        phone = fleet.basic("125.1 0\nMemTotal: 2000 kB\nMemAvailable: 1000 kB\n/dev/d 200 70 130 35% /data\n65\n"
+                            "kernel=6.1\nandroid=16\ntemp=302\nstatus=Charging\ntailnet=up\n")
+        self.assertEqual((phone["ram"], phone["disk"], phone["battery"]), (50, 35, 65))
+        self.assertEqual((phone["os"], phone["kernel"], phone["batteryTemp"]), ("Android 16", "6.1", 30.2))
+        self.assertEqual((phone["charging"], phone["tailnet"]), (True, "up"))
+
+    async def test_local_standin_monitor_starts_acts_and_disconnects(self):
+        # Exercise both directions over real pipes. No SSH or Matrix programs run.
+        stub = """
+import json, sys
+def write(**msg):
+    print(json.dumps(msg), flush=True)
+write(t="hello", host="desk", kind="full", os="NixOS", generation="1", kernel="6")
+write(t="sys", cpu=12, mem_total=100, mem_used=47, uptime=10)
+for line in sys.stdin:
+    request = json.loads(line)
+    assert request["cmd"] in ("actions", "act lock")
+    write(t="reply", ok=True, data={"actions": [{"id":"lock"}]}, **request)
+"""
+        async def connect(command):
+            self.assertEqual(command, "exec matrix monitor --agent")
+            return await asyncio.create_subprocess_exec(
+                sys.executable, "-I", "-B", "-c", stub,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE)
+
+        self.device.connect = connect
+        self.device.read = AsyncMock(return_value="build desk 0")
+        self.device.show()
+        async with asyncio.timeout(4):
+            while not self.device.controls and not self.device.watch.done():
+                await asyncio.sleep(0.01)
+            self.assertTrue(self.device.show()["online"])
+            self.assertIn("lock", self.device.controls)
+            self.assertEqual(self.device.data["ram"], 47)
+            await self.device.run("lock", "Lock")
+            self.assertEqual(self.device.report, "Lock · finished")
+            self.device.until = 0
+            await self.device.send("actions")
+            await self.device.watch
+        self.assertIsNone(self.device.agent)
+        self.assertEqual(self.device.state, "Checking")
+        self.assertEqual(self.device.controls, {})
+
+    async def test_job_uses_host_worker_and_marks_disconnect_unconfirmed(self):
+        proc = Mock(returncode=255)
+        proc.wait = AsyncMock(return_value=255)
+        proc.communicate = AsyncMock()
+        self.device.connect = AsyncMock(return_value=proc)
+        proc.stdout.readline = AsyncMock(side_effect=[b"Following log", b""])
+        await self.device.run("security-update", "Security update")
+        self.device.connect.assert_awaited_once_with("matrix --on-host desk security-update")
+        self.assertIn("unknown", self.device.report)
+
+    async def test_distinct_clients_do_not_authorize_each_other(self):
+        secret = "a" * 64
+        pair = (("b" * 64) + " " + secret).encode()
+        with patch.object(hub, "CONFIG") as config:
+            config.read_text.return_value = json.dumps(self.config)
+            handle = hub.endpoint(secret)
+        with patch.object(hub, "web") as web, patch.object(hub, "ask", return_value={}) as ask:
+            web.HTTPForbidden = PermissionError
+            web.HTTPBadRequest = ValueError
+            for role, file in (("search", home.SEARCH), ("matrix", home.MATRIX), ("apps", home.APPS)):
+                widget = home.client((app / file).read_bytes(), pair, role).decode()
+                self.assertNotIn("@HUB_", widget)
+                self.assertNotIn(secret, widget)
+                self.assertEqual(widget.count("b" * 64), widget.count("127.0.0.1:18763"))
+                token = home.client(b"@HUB_TOKEN@", pair, role).decode()
+                request = SimpleNamespace(method="GET", query={}, headers={"Authorization": "Bearer " + token},
+                                          match_info={"op": "status"})
+                if role != "matrix":
+                    with self.assertRaises(PermissionError):
+                        await handle(request)
+                else:
+                    await handle(request)
+                request.match_info["op"] = "confirm"
+                with self.assertRaises((PermissionError, ValueError)):
+                    await handle(request)
+            ask.assert_called_once_with(local.CONTROL, 0, {"op": "status"})
+
+    def test_slow_sessions_do_not_block_another_local_request(self):
+        clients = [socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET) for _ in range(2)]
+        for a, b in clients:
+            self.enterContext(a)
+            self.enterContext(b)
+            b.settimeout(2)
+        started, release = threading.Event(), threading.Event()
+
+        def dispatch(data):
+            if data["op"] == "sessions":
+                started.set()
+                release.wait(3)
+            return data
+
+        clients[0][1].sendall(b'{"op":"sessions"}')
+        clients[1][1].sendall(b'{"op":"status"}')
+
+        def accept():
+            yield clients[0][0], None
+            self.assertTrue(started.wait(1))
+            yield clients[1][0], None
+        try:
+            with patch.object(local.socket, "socket") as server:
+                server.return_value.__enter__.return_value.accept.side_effect = accept()
+                uid = dial.peer_uid(clients[0][0])
+                with self.assertRaises(StopIteration):
+                    local.serve(b"test", lambda: uid, dispatch)
+                self.assertEqual(json.loads(clients[1][1].recv(128)), {"op": "status"})
+        finally:
+            release.set()
+        self.assertEqual(json.loads(clients[0][1].recv(128)), {"op": "sessions"})
+
+    def test_store_and_actions_require_fresh_foreground_taps(self):
+        worker = control.Control()
+        packet = dict(op="store", at="1700000000", id="org.example.store", store="play")
+        with patch.object(local.time, "time", return_value=1700000001), \
+                patch.object(control, "foreground", return_value=b"locked") as focus, \
+                patch.object(control, "android", return_value="Starting: Intent") as start:
+            self.assertIn("error", worker.handle(packet))
+            focus.return_value = b"ready"
+            self.assertIn("error", worker.handle(packet))
+            self.assertIn("error", worker.handle(dict(packet, at="1")))
+            start.assert_not_called()
+            self.assertTrue(worker.handle(dict(packet, at="1700000001"))["opened"])
+            self.assertEqual(start.call_args.args[-3:], ("com.aurora.store", "-d", "market://details?id=org.example.store"))
+            self.assertTrue(worker.handle(dict(packet, store="fdroid"))["opened"])
+            self.assertEqual(start.call_args.args[-3:], ("org.fdroid.fdroid", "-d", "https://f-droid.org/packages/org.example.store"))
+            with self.assertRaises(ValueError):
+                worker.handle(dict(packet, id="org.test?extra"))
+            self.assertEqual(start.call_count, 2)
+
+    def test_switch_between_players_by_current_unique_tag(self):
+        listing = "Sessions:\n  tag=Player A package=org.music\n  tag=Player B, package=org.podcast\n"
+        info = "package=org.music\nstate=PlaybackState {state=3, position=2}\nmetadata: size=4, description=Sample"
+        a, b = control.players(listing, info)
+        self.assertTrue(a["playing"])
+        self.assertEqual(a["description"], "Sample")
+        self.assertEqual([b], control.players(listing + " tag=Player A package=org.test\n", info))
+        same = control.players(listing.replace("org.podcast", "org.music"), info + "\ntag=Player A\n")
+        self.assertEqual([p["label"] for p in same], ["music 1", "music 2"])
+        self.assertEqual([p["playing"] for p in same], [True, False])
+        with patch.object(control, "android", side_effect=[listing, info] * 3), \
+                patch.object(control.subprocess, "run") as cmd:
+            cmd.return_value = SimpleNamespace(stderr="", stdout="")
+            self.assertNotIn("tag", control.media(dict(op="players"))["items"][0])
+            self.assertIn("error", control.media(dict(op="media", id="gone", action="pause")))
+            cmd.assert_not_called()
+            control.media(dict(op="media", id=b["id"], action="play"))
+            self.assertEqual(cmd.call_args.args[0][-1], "Player B")
+            self.assertEqual(cmd.call_args.kwargs["input"], "play\nq\n")
+
+
+class CatalogTest(unittest.IsolatedAsyncioTestCase):
+    def test_catalog_separates_empty_results_from_blocked_pages(self):
+        with self.assertRaises(OSError):
+            catalog.parse("play", "<html>Consent required</html>")
+        self.assertEqual(catalog.parse("fdroid", "<p>No results</p>"), [])
+        card, = catalog.parse("fdroid", '<a href="/packages/org.example.notes/"><span>Free</span>'
+                              '<img data-src="https://wrong.invalid/" src="https://f-droid.org/repo/icon.png">'
+                              '<h4>My <b>Notes</b></h4></a>')
+        self.assertEqual(card["name"], "My Notes")
+        self.assertEqual(card["icon"], "https://f-droid.org/repo/icon.png")
+
+    def test_store_results_keep_only_app_links_and_trusted_icons(self):
+        play = catalog.Cards("play")
+        play.feed('<a href="/store/apps/details?id=org.example.music&amp;hl=en">'
+                  '<img src="https://play-lh.googleusercontent.com/icon=w64"><span>Music &amp; more</span></a>'
+                  '<a href="https://example.invalid/store/apps/details?id=unsafe.app">Invalid</a>')
+        item, = play.items.values()
+        self.assertEqual(item["name"], "Music & more")
+        self.assertEqual(item["icon"], "https://play-lh.googleusercontent.com/icon=w128-h128")
+        fdroid = catalog.Cards("fdroid")
+        fdroid.feed('<a href="https://f-droid.org/en/packages/org.example.music/">'
+                    '<img src="https://f-droid.org/repo/icons-640/music.png"><h4>Music</h4></a>')
+        item, = fdroid.items.values()
+        self.assertEqual((item["name"], item["store"]), ("Music", "fdroid"))
+        self.assertEqual(catalog.icon_url("play", "https://127.0.0.1/icon"), "")
+        self.assertFalse(catalog.package_id("play", "/store/apps/details?id=org.foo%26x=1"))
+
+    async def test_independent_catalog_failure_and_query_identity(self):
+        async def fetch(session, store, query):
+            if store == "play":
+                raise OSError
+            return [dict(id="org.example.podcast", name="Podcast Player"), dict(id="org.example.app", name="Podcast")]
+        with patch.object(catalog, "aiohttp") as http, patch.object(catalog, "fetch", fetch):
+            http.ClientSession.return_value.__aenter__ = AsyncMock()
+            http.ClientSession.return_value.__aexit__ = AsyncMock(return_value=False)
+            search = catalog.Catalog()
+            result = await search.search("Podcast")
+            self.assertEqual(result["unavailable"], ["play"])
+            self.assertEqual(result["apps"][0]["name"], "Podcast")
+            self.assertEqual(result["query"], "Podcast")
+            with self.assertRaises(ValueError):
+                await search.search("x")
+        widget = (app / home.SEARCH).read_text()
+        self.assertIn("catalog.out.query == needle", widget)
+        self.assertIn("let results = current ? catalog.out.apps : []", widget)
+        self.assertIn('mode == "app" && len(found) > 0', widget)
+        self.assertIn("sessions.out.host == target.name", widget)
+        self.assertIn("https://www.youtube.com/results?search_query=${enc(needle)}", widget)
+
+
+class AgendaTest(unittest.IsolatedAsyncioTestCase):
+    async def test_month_expansion_exclusive_end_and_ctag(self):
+        cloud = dav.Nextcloud(None, "https://example.invalid", "example", "")
+        cloud.calendars = AsyncMock(return_value=[
+            dict(href=FIRST, components=["VEVENT"], name="Test", ctag="1"),
+            dict(href="https://example.invalid/", components=["VEVENT"], name="Bad", ctag="1")])
+        content = ("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;VALUE=DATE:20270203\nDTEND;VALUE=DATE:20270205\n"
+                   "SUMMARY:Trip\nEND:VEVENT\nBEGIN:VEVENT\nDTSTART:20270211T223000Z\nDTEND:20270212T000000Z\n"
+                   "SUMMARY:Series\nRECURRENCE-ID:20270211T223000Z\nEND:VEVENT\nBEGIN:VEVENT\n"
+                   "STATUS:CANCELLED\nDTSTART:20270212T193000Z\nSUMMARY:Cancelled\nEND:VEVENT\nEND:VCALENDAR")
+        cloud.calendar_query = AsyncMock(return_value=[{"ics": content}])
+        calendar = agenda.Agenda(cloud)
+        info = await calendar.month("2027-01-31", 1, "UTC")
+        self.assertEqual((info["offset"], len(info["days"])), (0, 28))
+        trip, event = info["events"]
+        self.assertEqual(trip["last"], "2027-02-04")
+        self.assertEqual(info["busy"], ["2027-02-03", "2027-02-04", "2027-02-11"])
+        self.assertEqual((event["clock"], event["last"]), ("22:30", "2027-02-11"))
+        self.assertTrue(cloud.calendar_query.call_args.kwargs["expand"])
+        await calendar.month("2027-01-31", 1, "UTC")
+        cloud.calendar_query.assert_awaited_once()
+        cloud.calendars.return_value[0]["ctag"] = "2"
+        await calendar.month("2027-01-31", 1, "UTC")
+        self.assertEqual(cloud.calendar_query.await_count, 2)
+        with self.assertRaises(ValueError):
+            await calendar.month("2027-01-31", 200, "UTC")
+
+    async def test_partial_month_in_local_time(self):
+        cloud = dav.Nextcloud(None, "https://example.invalid", "example", "")
+        cloud.calendars = AsyncMock(return_value=[
+            dict(href=href, components=["VEVENT"], name="Test") for href in (FIRST, SECOND)])
+        content = ("BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART:20270131T223000Z\nDURATION:PT1H\n"
+                   "SUMMARY:Night shift\nEND:VEVENT\nEND:VCALENDAR")
+        calendar = agenda.Agenda(cloud)
+        for zone in ("Europe/Istanbul", "GMT+03:00"):
+            cloud.calendar_query = AsyncMock(side_effect=[[{"ics": content}], OSError()])
+            result = await calendar.month("2027-02-01", 0, zone)
+            self.assertTrue(result["partial"])
+            event, = result["events"]
+            self.assertEqual((event["start"], event["clock"], event["until"]), ("2027-02-01", "01:30", "02:30"))
+        with self.assertRaises(ValueError):
+            await calendar.month("2027-01-31", 1, "../etc/passwd")
 
 
 class WidgetTest(unittest.IsolatedAsyncioTestCase):
