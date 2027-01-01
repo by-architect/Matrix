@@ -47,6 +47,7 @@ let
   nav = cfg.services.navidrome;
   service = name: cfg.systemd.units."${name}.service".text;
   gateway = service "music-gateway";
+  playlists = service "music-gateway-playlists";
   worker = service "music-gateway-fetch@";
   serve = service "music-gateway-tailscale";
   shortcut = programs: (import ../modules/home-manager/desktop/main/commands.nix {
@@ -82,6 +83,11 @@ assert nav.enable && !nav.openFirewall && nav.settings.MusicFolder == library;
 assert nav.settings.Port == 4533 && nav.settings.Address == "127.0.0.1";
 assert cfg.systemd.tmpfiles.settings.navidromeDirs.${library} == { };
 assert lib.hasInfix "BindReadOnlyPaths=${library}" (service "navidrome");
+assert lib.hasInfix "BindReadOnlyPaths=/var/lib/music-gateway-playlists:${library}/playlists" (service "navidrome");
+assert lib.elem "music-gateway-playlists.service" cfg.systemd.services.navidrome.requires;
+assert lib.elem "music-gateway-playlists.service" cfg.systemd.services.navidrome.after;
+assert lib.hasInfix "User=navidrome" playlists && lib.hasInfix "ProtectSystem=strict" playlists;
+assert lib.hasInfix "PathChanged=${library}/playlists" cfg.systemd.units."music-gateway-playlists.path".text;
 assert !lib.any (p: lib.elem p [ 4533 4534 ]) cfg.networking.firewall.allowedTCPPorts;
 assert lib.all (unit: lib.hasInfix "BindsTo=mnt-local\\x2dstorage\\x2dssd.mount" unit
   && lib.hasInfix "ConditionPathIsDirectory=${library}/Artists" unit)
