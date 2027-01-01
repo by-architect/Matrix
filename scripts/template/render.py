@@ -522,6 +522,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
+  # List local Wi-Fi, Bluetooth, audio devices and Tailscale state.
+  # matrix connections --json
   # Stream local panel readings as JSON lines every two seconds.
   # matrix monitor --bar --json
   # Preview a paused security schedule alongside a running job.
