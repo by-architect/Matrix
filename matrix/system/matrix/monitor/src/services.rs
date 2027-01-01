@@ -15,11 +15,16 @@
 use crate::state::unit_words;
 
 /// The unit without matrix- and .service, its name here, and what it does.
-const KNOWN: [(&str, &str, &str); 46] = [
+const KNOWN: [(&str, &str, &str); 51] = [
     ("auto-clean", "system-auto-clean", "Frees space when the system disk is almost full"),
     ("log-reporter", "system-log-reporter", "Sends chosen log lines to Matrix rooms"),
     ("logger", "system-logger", "Copies chosen system logs into files"),
     ("security-update", "system-security-update", "Installs security fixes as they come out"),
+    ("proton-guard", "network-proton-guard", "Blocks direct traffic before Wi-Fi connects"),
+    ("proton-refresh", "network-proton-profile", "Loads the Proton WireGuard profile from the vault"),
+    ("proton-check", "network-proton-check", "Checks Wi-Fi trust and the Proton handshake"),
+    ("proton-connect", "network-proton-connect", "Connects Proton VPN"),
+    ("proton-disconnect", "network-proton-disconnect", "Disconnects Proton VPN"),
     ("tor-check", "system-tor-check", "Repairs Tor's rules while Tor is on"),
     ("tor-route", "system-tor", "Sends all traffic through Tor while it is on"),
     ("dpi-proxy", "network-dpi-proxy", "Gets blocked sites like Discord past the provider's filter"),

@@ -277,10 +277,16 @@ pub static LINUX: &[Def] = &[
     c("tor-last", "Tor after the VPN", NETWORK, "tor", r#""$MATRIX" security shield tor last"#)
         .words("onion order chain vpn")
         .info("This machine → VPN → Tor → internet: Tor connects through the VPN (matrix security shield tor last)."),
+    c("vpn-up", "VPN connect", NETWORK, "proton", r#""$MATRIX" security shield vpn connect"#)
+        .sets("vpn", "on")
+        .words("proton wireguard tunnel")
+        .risk(Risk::Cut)
+        .info("Connect Proton VPN on this machine, including on trusted networks, until disconnect or reboot."),
     c("vpn-down", "VPN disconnect", NETWORK, "vpn", r#""$MATRIX" security shield vpn down"#)
-        .words("openvpn tunnel")
-        .risk(Risk::Ask)
-        .info("Disconnects the OpenVPN connection that is up (matrix security shield vpn down)."),
+        .sets("vpn", "off")
+        .words("proton wireguard openvpn tunnel")
+        .risk(Risk::Cut)
+        .info("Disconnect the VPN. With automatic Proton protection, untrusted Wi-Fi stays blocked until reconnect or a network change."),
     // Location
     c("location", "Get location", LOCATION, "curl", "curl -fsS --max-time 10 -H 'Accept: application/json' https://ipinfo.io/json")
         .words("where position gps map ip city")

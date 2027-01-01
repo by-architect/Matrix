@@ -1193,7 +1193,25 @@ The Network tab of `matrix monitor` shows a machine in red while it is on a Wi-F
 | `matrix security network untrust` | Take that back |
 | `matrix security network wifi` | List every Wi-Fi seen so far and whether you trust it |
 
-Your choices are kept in `~/.local/share/matrix/security-manager`, which Syncthing shares between the hosts. A machine's own hotspot is always trusted because it carries the machine's name.
+Syncthing shares the trust list in `~/.local/share/matrix/security-manager`. The newest decision for each name wins. Ethernet and cellular data need no trust entry. A password-protected hotspot named after a Matrix machine, with or without `-hotspot`, is trusted. Automatic protection treats open Wi-Fi as untrusted even when its name matches a trusted network.
+
+#### Proton VPN on NixOS
+
+On NetworkManager machines with Security Manager, Matrix looks for `key-wireguard-proton-<hostname>` in the vault. Machines importing `matrix/system/openvpn` also have the fallback `key-wireguard-proton-main_free`. Use a separate Proton WireGuard profile for each machine connecting at the same time. To select another item, set `services.security-manager.protonProfile` in `matrix config <host> matrix/system/security-manager` to its name.
+
+Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
+
+The firewall starts before NetworkManager. Wi-Fi association and DHCP must work for the tunnel to start. On untrusted Wi-Fi the pre-up hook starts WireGuard and direct Wi-Fi traffic stays blocked, including forwarded traffic, DNS and IPv6. The tunnel carries IPv4 and uses the profile's DNS. A missing profile, a failed connection or a captive portal can leave the machine offline. Use trusted Wi-Fi or Ethernet to fix the profile and run `matrix vault pull`. Automatic connections stop when the machine leaves untrusted Wi-Fi.
+
+In **matrix monitor → Commands → Network**, choose **VPN connect** or **VPN disconnect**. A remote switch can interrupt SSH. The same commands are available in the terminal.
+
+| Command | Result |
+| --- | --- |
+| `matrix security shield vpn connect` | Keep Proton connected even on trusted networks until disconnect or reboot. |
+| `matrix security shield vpn disconnect` | Disconnect. Direct access on untrusted Wi-Fi stays blocked until you reconnect or change networks. |
+| `matrix security shield vpn status --json` | Check `ready` for a usable profile. The state changes to `on` after a recent handshake and an IPv4 route check. |
+
+The existing `vpn up <file.ovpn>` command is for OpenVPN. Use one VPN at a time. With Tor, use `matrix security shield tor last` so Tor can use WireGuard. Tor cannot carry WireGuard's UDP transport.
 
 </details>
 

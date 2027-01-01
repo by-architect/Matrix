@@ -428,6 +428,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
   # Run matrix config <name> main/host to edit the root Nix module.
+  # In matrix/system/security-manager, set "protonProfile" to "key-wireguard-proton-demo"
+  # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
   # The next matrix build adds new options and comments out removed ones.
