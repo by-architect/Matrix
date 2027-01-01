@@ -99,6 +99,7 @@ in
     # ../../modules/server/kdeconnect                     # A KDE Connect link to the phones, on a server with no screen
     # ../../modules/server/mailserver                     # Your own mail server, for addresses on your domains
     # ../../modules/server/metabase                       # A web app for charts and dashboards over your databases
+    # ../../modules/server/music-gateway                  # Navidrome and MusicBrainz search over Tailscale
     # ../../modules/server/n8n                            # A web app for building automations ("workflows")
     # ../../modules/server/netdata                        # Live charts of this machine: CPU, memory, disks, containers
     # ../../modules/server/nextcloud                      # Your own cloud: files, calendars, contacts and tasks
@@ -159,6 +160,9 @@ in
   # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
   # The optional ext4 preparation step erases the selected NTFS partition after confirmation.
   # From the development checkout, run bash scripts/prepare-music-ssd.sh --on-mjolnir /mnt/empty-ssd.
+  # With the SSD mounted, import modules/server/music-gateway for tailnet OpenSubsonic clients.
+  # services.music-gateway = { user = "riley"; requestUsers = [ "listener" ]; };
+  # Use the Navidrome login "listener" for server search and on-demand tracks.
   # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
   # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
   # Store the full Proton .conf in the item's hidden config field. A key pair alone lacks the endpoint.
@@ -836,6 +840,12 @@ in
   # services.metabase.image = "metabase/metabase:latest";  # Container image
   # services.metabase.port = 8015;                        # Host port Metabase's web UI is published on
   # services.metabase.user = …;                           # The user Metabase's folders belong to, who may also use docker without…
+
+  # ---- modules/server/music-gateway ------------------------------------
+  # services.music-gateway.httpsPort = 4534;              # Tailscale Serve HTTPS port for OpenSubsonic clients
+  # services.music-gateway.library = "/mnt/local-storage-ssd/Musics";  # Music directory immediately below a dedicated mount with Artists and…
+  # services.music-gateway.requestUsers = [ ];            # Navidrome logins allowed to search MusicBrainz and request missing tracks
+  # services.music-gateway.user = …;                      # Library owner who runs the isolated Storage Manager worker
 
   # ---- modules/server/n8n ----------------------------------------------
   # services.n8n.address = …;                             # This machine's Tailscale address: n8n and its nginx proxy listen there

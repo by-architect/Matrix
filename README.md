@@ -37,7 +37,7 @@ matrix shell assistant
 assistant tools
 assistant ask "What is on my calendar tomorrow?"
 assistant call tasks '{"op":"list"}'
-mpc status
+logos media pause
 logos apps vlc
 logos search fdroid VLC
 files list nebuchadnezzar:Documents
@@ -48,7 +48,7 @@ files copy nebuchadnezzar:Documents/notes.txt logos:Download/notes-copy.txt
 **Phone and files**
 
 - `logos call NUMBER` starts a call on Logos. `logos search play QUERY` and `logos search fdroid QUERY` return package names. `logos install STORE PACKAGE` and `logos remove PACKAGE` change the phone immediately. Play or Aurora Store may need you to finish on the phone. Removal asks Android to keep app data. The next strict Logos rebuild can reverse manual app changes.
-- `mpc` controls playback on Logos, including search, queue additions, play, pause, next, previous (`prev`) and volume. The server keeps the phone's Android debugging connection and restricts it to the listed actions.
+- `logos media play|pause|next|previous|stop` sends a media key to the active Android player. The server keeps the phone's Android debugging connection. The assistant's `mpc` command is available only while Logos has MPD enabled.
 - `files` reads files and copies files or folders to unused names in existing folders. Use `mjolnir:` or `nebuchadnezzar:` for home folders, `storage:` for the server's storage disk, `logos:` for shared phone storage, `card:` for its memory card and `work:` for `/sandbox/work`. Remote devices need to be online. Host home folders stay outside the shell. Hidden paths, links, known credential names and private service directories are excluded. Keep secrets in the designated private folders.
 - Use `du`, `rsync --ignore-existing`, `fct cp`, `fct rsync`, `fct status` and `fct log` in the writable work area. Nextcloud file commands also enforce new names and block moves, deletion and sharing links.
 - `curl` goes through a public web proxy on ports 80 and 443. `gh` uses the gateway's GitHub sign-in. **Programs in this shell can use the assistant's tools and GitHub permissions.** Only run trusted commands here.
@@ -393,6 +393,56 @@ If Docker reports that the endpoint already exists, check `journalctl -u docker-
 
 <details>
 <summary><h3>mpd-mpris</h3></summary>
+
+</details>
+
+<details>
+<summary><h3>music-gateway</h3></summary>
+
+Use an existing player in **Subsonic or OpenSubsonic mode**. The gateway serves only `/rest/` over Tailscale HTTPS. Navidrome authenticates every account and handles the library, playlists, range requests and transcoding. Its web interface and private API stay on mjolnir's loopback address. There are no public firewall rules or Funnel routes.
+
+**Set up the server**
+
+Finish the [verified SSD copy](#nx-vault) first. Wait for the successful verification and save before unmounting the old location. The music disk must be declared at `/mnt/local-storage-ssd`. Storage Manager must use `Musics/Artists` and `Musics/playlists` on that disk. Keep the original library until you have checked playback.
+
+Once the changes are on main, run these commands from the updated checkout on a signed-in computer. The first command previews the server settings. The second saves them for the next build. Both phases can be repeated after an interruption.
+
+```sh
+NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault server
+NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault server --apply
+matrix build mjolnir
+```
+
+On mjolnir, confirm the mount, the services and the HTTPS URL.
+
+```sh
+findmnt -T /mnt/local-storage-ssd/Musics/Artists
+systemctl status navidrome music-gateway music-gateway-tailscale
+tailscale serve status
+sm music lists login
+```
+
+Create the administrator locally at `http://127.0.0.1:4533`. From another computer, run `ssh -N -L 14533:127.0.0.1:4533 mjolnir` and open `http://127.0.0.1:14533`. Create a separate listener with library access. The setup script puts the mjolnir account name in `requestUsers` by default. Give the listener this name, or edit `matrix config mjolnir music-gateway` and rebuild. Only listed Navidrome logins get external results and on-demand acquisition. An empty list keeps library-only playback for everyone.
+
+**Try it before retiring MPD**
+
+1. Connect to Tailscale and enter the URL from Serve, such as `https://mjolnir.example.ts.net:4534`, as the server root. Use your Navidrome credentials. Try an existing track, seek through it and check an imported playlist on both Android and desktop.
+2. Use a player that sends interactive searches to `search3`. A player that only searches its offline cache sees the synced library. A client that requires Navidrome's private API needs a Subsonic mode. Server search returns local songs first and adds MusicBrainz recordings in the remaining slots. A more specific title or the next page can reveal additional results.
+3. Search for a track you have permission to acquire. Text searches of 2–160 characters go to MusicBrainz for allowed accounts. Empty library syncs stay local. Searching alone writes no audio. Players that prefetch a stream or request an offline download can start acquisition.
+4. Play a missing result. The worker checks recording links and ISRCs against Deezer using the existing Storage Manager account. If there is no matching source it checks MusicBrainz YouTube links or a unique artist Topic upload matching title and duration. Ambiguous matches and failed downloads leave the library unchanged. The worker tags, decodes and publishes into the SSD without replacing any file. The gateway waits up to 45 seconds for the worker and briefly for indexing. If the player times out, retry after the scan. Concurrent requests share a download. Save a new song to a playlist once Navidrome has indexed it.
+
+The gateway stores tags, cached results and request status in `/var/lib/music-gateway`. A missing disk keeps the music services from starting. After reconnecting it, check the mount and run `sudo systemctl restart navidrome music-gateway music-gateway-tailscale`. Use `journalctl -b -u music-gateway -u 'music-gateway-fetch@*' -u navidrome` for diagnostics.
+
+**Retire Logos MPD after both players work**
+
+```sh
+NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault retire-mpd
+NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault retire-mpd --apply
+```
+
+The preview lists only affected hosts and modules. Review any inherited targets it could not identify in `matrix config HOST main/host`. Set `enabled` to false for any remaining Logos rmpc or mpd-mpris module. The script leaves phone files, saved settings, unrelated servers and mirror schedules in place. Rebuild the affected computers including mjolnir, then `matrix build logos`. The assistant and `matrix voice` stop making MPD connections to Logos. The phone can still receive Snapcast audio. Super+Shift+U opens the media panel on desktops without rmpc.
+
+To pause acquisition, set `requestUsers` to an empty list and rebuild mjolnir. To roll back the switch, re-enable the saved Logos MPD and client modules with `matrix config`, restore the Storage Manager MPD settings shown in the preview, then rebuild the affected hosts.
 
 </details>
 

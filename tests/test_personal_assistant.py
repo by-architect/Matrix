@@ -291,7 +291,7 @@ class DeviceTest(unittest.TestCase):
 
     def test_raw_adb_unsafe_parameters_and_deletes_are_not_commands(self):
         for args in (["adb", "shell"], ["logos", "shell", "ls"], ["logos", "install", "play", "a.b;ls"],
-                     ["logos", "call", "123#"], ["logos", "remove", "--help"], ["files", "move", "a", "b"],
+                     ["logos", "call", "123#"], ["logos", "media", "next;ls"], ["logos", "remove", "--help"], ["files", "move", "a", "b"],
                      ["files", "rm", "logos:photo"], ["mpc", "rm", "test"], ["mpc", "--host", "other"],
                      ["mpc", "add", "https://example.test/track"], ["mpc", "add", "../song"]):
             with self.subTest(args=args), self.assertRaises(ValueError):
@@ -300,13 +300,23 @@ class DeviceTest(unittest.TestCase):
 
     def test_music_and_call_use_only_logos(self):
         self.run.side_effect = ["playing", "connected", "device", "Status: ok"]
-        self.assertEqual(self.dispatch("mpc", "next"), "playing")
+        with patch.dict(os.environ, MPD_HOST="192.0.2.1"):
+            self.assertEqual(self.dispatch("mpc", "next"), "playing")
         self.assertIn("requested", self.dispatch("logos", "call", "+90 (555) 123-4567"))
         self.run.assert_has_calls([
             call("mpc", "next"), call("adb", "connect", "192.0.2.1:5555", timeout=10),
             call("adb", "-s", "192.0.2.1:5555", "get-state", timeout=45),
             call("adb", "-s", "192.0.2.1:5555", "shell", "am", "start", "-W", "-a",
                  "android.intent.action.CALL", "-d", "tel:+905551234567", timeout=45)])
+
+    def test_android_media_when_phone_mpd_retired(self):
+        with patch.dict(os.environ, MPD_HOST=""), self.assertRaises(ValueError):
+            self.dispatch("mpc", "next")
+        self.run.assert_not_called()
+        self.run.side_effect = ["connected", "device", ""]
+        self.assertIn("sent", self.dispatch("logos", "media", "next"))
+        self.run.assert_called_with("adb", "-s", "192.0.2.1:5555", "shell", "cmd",
+                                    "media_session", "dispatch", "next", timeout=45)
 
     def test_install_and_remove_verify_state_and_warn(self):
         self.run.side_effect = ["connected", "device", "", "", "APK available in /cache/test.apk",

@@ -316,6 +316,7 @@ let
     sink = if snapcast != null then snapcast.awaySink else "matrix-voice";
     localNetworks = if snapcast != null then snapcast.localNetworks else [ ];
     ignorePlayers = if snapcast != null then snapcast.ignorePlayers else [ ];
+    withoutMpd = lib.filter (name: machines.${name}.system == "android" && !voice.hasMpd name) watchedHosts;
     inherit (voice) dir unit phonePort mpdPort;
   });
 
@@ -994,7 +995,7 @@ let
           {
             section = "Notes";
             items = [
-              { action = "its sound"; desc = "A computer's: everything it plays. The phone's (logos): its MPD music"; }
+              { action = "its sound"; desc = "Everything a computer plays, or MPD music on phones that still run MPD"; }
               { action = "the phone's music"; desc = "Reaches the others only while MPD plays: they connect within a second of it starting"; }
               { action = "one at a time"; desc = "A new route undoes the one before; `back` undoes it with none after"; }
               { action = "volume"; desc = "The sending computer's volume keys still set how loud it plays over there"; }

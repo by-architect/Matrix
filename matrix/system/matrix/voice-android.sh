@@ -50,6 +50,7 @@ root_part() {
   mpd_say() { printf '%s\nclose\n' "$1" | timeout 5 toybox nc 127.0.0.1 "$mpd_port" 2> /dev/null; }
   # "<id> <1|0>" of MPD's output named $1 (1: on); nothing when it has none.
   mpd_output() {
+    [ "$mpd_port" != 0 ] || return 0
     mpd_say outputs | while IFS= read -r line; do
       case "$line" in
         "outputid: "*) id="${line#outputid: }" ;;
@@ -200,7 +201,7 @@ main() {
       ;;
   esac
   if [ -e "$SPEAKER_PAUSED" ]; then echo "speaker_paused=$(cat "$SPEAKER_PAUSED")"; fi
-  if [ -e "$PLAYERS_PAUSED" ]; then echo "players_paused=$(cat "$PLAYERS_PAUSED")"; fi
+  if [ "$VOICE_MPD_PORT" != 0 ] && [ -e "$PLAYERS_PAUSED" ]; then echo "players_paused=$(cat "$PLAYERS_PAUSED")"; fi
 }
 
 # The script itself comes in on stdin: everything runs from inside main, read whole before it starts, so no
