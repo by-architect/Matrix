@@ -258,9 +258,18 @@ STATE=state.json
               } ] ++ modules;
             }).config;
             active = host [ ./matrix/system/openvpn ];
-            disabled = host [ { services.security-manager.protonProfile = null; } ];
+            legacy = host [ { services.security-manager.protonProfile = "key-example"; } ];
+            disabled = host [ { services.security-manager.proton-key-vault = null; } ];
+            pkgs = import <nixpkgs> {};
+            raw = import ./matrix/system/security-manager/proton.nix {
+              config = active;
+              lib = pkgs.lib;
+              pkgs = pkgs // { writeShellScript = _: text: text; };
+            };
           in {
-            profile = active.services.security-manager.protonProfile;
+            profile = active.services.security-manager.proton-key-vault;
+            previous = legacy.services.security-manager.proton-key-vault;
+            worker = raw.config.content.systemd.services.matrix-proton-refresh.serviceConfig.ExecStart;
             auto = active.services.security-manager.protonAutoConnect;
             off = (host [{ services.security-manager.protonAutoConnect = false; }]).services.security-manager.protonAutoConnect;
             toggle = active.systemd.services.matrix-proton-autoconnect-off.serviceConfig.ExecStart;
@@ -274,6 +283,9 @@ STATE=state.json
           }"""], cwd=ROOT, env=dict(os.environ, MATRIX_VAULT_FILE=str(fixture)))
         data = json.loads(result)
         self.assertEqual(data["profile"], "key-wireguard-proton-sample")
+        self.assertEqual(data["previous"], "key-example")
+        self.assertIn(data["profile"], data["worker"])
+        self.assertNotIn(KEY, data["worker"])
         self.assertTrue(data["auto"])
         self.assertFalse(data["off"])
         self.assertTrue(data["toggle"].endswith(" autoconnect-off"))

@@ -1264,7 +1264,9 @@ Syncthing shares the trust list in `~/.local/share/matrix/security-manager`. The
 
 #### Proton VPN on NixOS
 
-On NetworkManager machines with Security Manager, Matrix looks for `key-wireguard-proton-<hostname>` in the vault. Machines importing `matrix/system/openvpn` also have the fallback `key-wireguard-proton-main_free`. Use a separate Proton WireGuard profile for each machine connecting at the same time. To select another item, set `services.security-manager.protonProfile` in `matrix config <host> matrix/system/security-manager` to its name.
+On NetworkManager machines with Security Manager, Matrix looks for `key-wireguard-proton-<hostname>` in the vault. Machines importing `matrix/system/openvpn` also have the fallback `key-wireguard-proton-main_free`. Use a separate Proton WireGuard profile for each machine connecting at the same time.
+
+To select the existing main key, run `matrix config <host> matrix/system/security-manager`. Under `options.services.security-manager`, set `"proton-key-vault": "key-wireguard-proton-main_free"`. Save and run `matrix build`. The service reads the key at runtime, including from the older item named `wireguard-proton-main-free`. The next build keeps any selection previously saved as `protonProfile`. Check `matrix security shield vpn status --json` for `"ready": true` before enabling auto-connect.
 
 Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
 
@@ -2185,6 +2187,55 @@ Edit the installed files for future changes. The files under `scripts/hardware/`
 
 If interrupted, rerun the same command before rebuilding. A different local file or customized hardware block needs manual review. Preserve your changes in the local file and remove the corresponding import or inline block from `main/host` once the file is in place. Leave offline machines until they return.
 
+#### Copy mjolnir’s music to the SSD
+
+Run this one-time migration on mjolnir as its Matrix user. The example assumes the 233 GiB NTFS or ext4 partition is mounted at `/mnt/empty-ssd`. Substitute its current mount point. The preview reads the active Storage Manager paths, checks the disk and validates the proposed settings.
+
+**Switching from NTFS to ext4 erases the entire target partition.** First resolve any USB disconnects and verify that the originals and any other data you need are safe elsewhere. With the SSD connected, record its NTFS UUID and partition UUID before changing it. Match the partition to the current mount entry by device, size and filesystem.
+
+```sh
+findmnt --fstab --evaluate -M /mnt/empty-ssd -o SOURCE,TARGET,FSTYPE
+lsblk -o NAME,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS
+```
+
+The script never formats disks. If you choose ext4, preserve the partition table, format only the verified unmounted partition and mount it manually at the old location. The partition UUID stays the same. Set `old_uuid` and `partuuid` to the recorded values in your shell. Append `--from-ntfs "$old_uuid" "$partuuid"` to the preview and apply commands below, including retries. Matrix checks both IDs and saves the new filesystem UUID after verification. The script leaves `lost+found` alone and creates `Musics` for the Matrix user. A fresh filesystem requires a full copy.
+
+Leave the SSD mounted for both the preview and the copy. If its current path is already in `fstab`, the script disables that mount in `main/host` for the next build and keeps the hardware file intact. It updates matching entries in the automount, ownership and recovery drive lists. A conflicting mount point or multiple entries for the partition stop the migration before copying.
+
+```sh
+cd ~/Matrix
+NX_VAULT_TOOL="$PWD/scripts/music-ssd.py" nx-vault /mnt/empty-ssd
+```
+
+Keep the library idle during the transfer. Pause the music room and list timer and let any running list sync finish. Stay in a terminal that will remain connected. The copy can take hours.
+
+```sh
+systemctl --user stop matrix-storage-manager-music-lists.timer matrix-storage-manager-music-room.service
+while systemctl --user is-active --quiet matrix-storage-manager-music-lists.service; do sleep 10; done
+NX_VAULT_TOOL="$PWD/scripts/music-ssd.py" nx-vault /mnt/empty-ssd --apply
+```
+
+The script copies the contents of `/mnt/local-storage/Storage/Voice/Music/` into `Musics/` and leaves the originals in place. It skips existing files, flushes the copy and compares both trees before saving the UUID mount and Storage Manager paths in mjolnir’s host note. Repeat the same command after an interruption. If a comparison fails, inspect the differing files before retrying. To resume the old setup before saving, start the two paused units again.
+
+If the SSD disconnects during a write, stop the transfer and unmount the stale mount. Check the USB connection and repair the NTFS volume before mounting it again at its original configured path. A disconnected mount can still show free space. Check `lsblk -f` and the kernel journal. Never force a dirty NTFS volume to mount.
+
+After filesystem repair, use the following recovery mode only when the source remains authoritative. It replaces differing destination files, including ones with matching sizes and timestamps. The progress counter can stay at zero while rsync reads existing files. The script checks the drive identity again after comparing the trees. It leaves extra files alone and stops if the trees differ.
+
+```sh
+NX_VAULT_TOOL="$PWD/scripts/music-ssd.py" nx-vault /mnt/empty-ssd --repair-copy --apply
+```
+
+After the script confirms the save, unmount the old location and run `matrix build` on mjolnir. Confirm the new mount and library before restarting the music services.
+
+```sh
+sudo umount /mnt/empty-ssd && matrix build
+ls -d /mnt/local-storage-ssd/Musics/Artists
+findmnt -T /mnt/local-storage-ssd/Musics/Artists
+sm music -h
+sm music index
+systemctl --user start matrix-storage-manager-music-lists.timer matrix-storage-manager-music-room.service
+```
+
 #### Edit a host or one module
 
 Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to search both main sections and every compatible module with fzf. Press Enter to edit or Esc to cancel. Saving writes one hidden `settings` field on the host note. The next build applies the changes.
@@ -2259,7 +2310,7 @@ For example, run `matrix vault key add demo` to store a token privately. In `mat
 - Use `:wq` to save for the next build or `:q!` to discard unsaved changes. The editor accepts line and block comments and trailing commas. You can also pipe in a complete JSONC object for the selected host or module.
 - Set `enabled` to `false` to drop the host’s import and its settings while keeping the saved options. Other modules can still require that import. Home Manager modules apply to the main user.
 - Migration moves simple module assignments and direct key references into JSONC. A `null` placeholder keeps a computed value from `main/host` or the module’s Nix default. Fill in required options that have neither. Packages, scripts and other Nix expressions stay in Nix.
-- Use key references for credentials, including nested fields such as `pass-vault` in an rclone section’s `settings`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
+- Name new vault references `<purpose>-<type>-vault`, for example `proton-key-vault`. Where the purpose is already clear, use the type alone with `-vault`, such as `token-vault` or `pass-vault`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
 - Before evaluating the selected host, `matrix build` and `matrix update` compare each saved module with the checkout. They add new options with their defaults and comment out removed options for recovery. They preserve existing values, comments and disabled modules. Only changes trigger a write to the primary Vaultwarden. With a backup or offline cache, Matrix adjusts the local copy and defers the vault update until a build can reach the primary.
 
 #### Manage items and keys
