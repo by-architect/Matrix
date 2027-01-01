@@ -38,6 +38,23 @@ fn build(dir: &Path) -> Option<Value> {
     worker_job(&std::fs::read_to_string(dir.join("current")).ok()?, &pid)
 }
 
+// Match security_schedule in build-script.nix. This reader never takes the
+// worker lock or removes expired markers. A missing file means no pause.
+fn security_updates(marker: io::Result<String>, now: u64) -> Value {
+    let deadline = match marker {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Some(0),
+        Err(_) => None,
+        Ok(text) => text.split_once('\n').and_then(|(line, _)| {
+            let value = line.trim_matches([' ', '\t']);
+            if value.len() > 14 || value.starts_with('0') || !value.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            value.parse::<u64>().ok()
+        }),
+    };
+    json!({"paused": deadline.map(|t| t > now), "until": deadline.filter(|&t| t > now)})
+}
+
 fn voice(v: &Value) -> Option<Value> {
     if !v["voice"].as_bool()? {
         return None;
@@ -85,6 +102,9 @@ struct Slow {
 pub fn stream() {
     let ctx = Ctx::detect();
     let state_dir = Path::new(&ctx.home).join(".local/state/matrix");
+    let builds = state_dir.join("builds");
+    let security_marker = builds.join("security-paused-until");
+    let automatic = std::env::var("MATRIX_SECURITY_UPDATES_ENABLED").as_deref() != Ok("false");
     let host = ctx.host.clone();
     let readings = Arc::new(Mutex::new(Slow::default()));
     let writer = readings.clone();
@@ -108,11 +128,13 @@ pub fn stream() {
         let top = processes.sample(s.uptime, false).top;
         let busy: Vec<_> = top.iter().filter(|p| p.cpu > 0.0)
             .map(|p| json!({"pid": p.pid, "name": p.name, "cpu": p.cpu})).collect();
-        let job = build(&state_dir.join("builds"));
+        let job = build(&builds);
+        let security = automatic.then(|| security_updates(std::fs::read_to_string(&security_marker), util::now() as u64));
         let slow = readings.lock().unwrap();
         let line = json!({
             "host": host, "temperatures": {"cpu": s.temp, "gpu": s.gpu_temp, "battery": s.battery_temp},
             "paused": state_dir.join("sync-paused").try_exists().ok(), "build": job,
+            "securityUpdates": security,
             "processes": busy, "vpn": vpns(&s), "wifi": slow.wifi, "voice": slow.voice, "disks": slow.disks
         });
         drop(slow);
@@ -126,6 +148,24 @@ pub fn stream() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn security_pause_expires_at_the_deadline_even_if_the_file_is_still_there() {
+        let clear = json!({"paused":false, "until":null});
+        assert_eq!(security_updates(Err(io::ErrorKind::NotFound.into()), 100), clear);
+        assert_eq!(security_updates(Ok("101\n".into()), 100), json!({"paused":true, "until":101}));
+        assert_eq!(security_updates(Ok("101\n".into()), 101), clear);
+        assert_eq!(security_updates(Ok("101\n".into()), 102), clear);
+    }
+
+    #[test]
+    fn invalid_or_unreadable_security_pause_is_unknown() {
+        let unknown = json!({"paused":null, "until":null});
+        for value in ["", "101", "0\n", "0101\n", "-1\n", "bad\n", "123456789012345\n"] {
+            assert_eq!(security_updates(Ok(value.into()), 100), unknown);
+        }
+        assert_eq!(security_updates(Err(io::ErrorKind::PermissionDenied.into()), 100), unknown);
+    }
 
     #[test]
     fn only_live_workers_report_a_job_for_the_target() {

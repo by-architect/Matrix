@@ -276,6 +276,8 @@ Run `matrix monitor --bar --json` to stream one JSON object every two seconds. T
 
 Each line includes the host, temperatures in Celsius, disks with used and total bytes, and the busiest processes with names, PIDs and CPU percentages (100% is one core). Process rates need two samples. The stream also reports the sync pause flag, sound bridge endpoints, connected Wi-Fi networks with their trust status and active VPNs. A running build, update, security update or cleanup includes its action and target. A saved log alone does not count as a running job.
 
+The `securityUpdates` field reports whether automatic security updates are paused. During a pause, `until` is the expiry time in Unix seconds. Once the pause expires or is cleared, `paused` is false and `until` is null. An unreadable deadline gives a null `paused` value. When the automatic timer is disabled in the host configuration, `securityUpdates` is null. Run `matrix monitor --bar --json --demo` for one sample showing a pause alongside a running security update.
+
 Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
 
 #### File activity across machines
