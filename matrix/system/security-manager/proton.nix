@@ -65,7 +65,7 @@ in
       else if vault.items ? ${hostKey} then hostKey
       else if config.programs ? matrix-vpn then "key-wireguard-proton-main_free"
       else null;
-    defaultText = lib.literalExpression "host Proton key or main_free on a Matrix VPN client";
+    defaultText = lib.literalExpression "host key with NetworkManager, then key-wireguard-proton-main_free on Matrix VPN clients";
     description = ''
       Vault key for automatic Proton WireGuard on untrusted Wi-Fi.
       Use the item name. Only the running service reads its private key.

@@ -50,14 +50,14 @@ def check_nix(source):
         raise Failure(f"Invalid Nix{where}. Nothing changed.")
 
 
-def config_options(repo, host, module="", check=None, schemas=None, machine=None, all_defaults=False):
+def config_options(repo, host, check=None, schemas=None, machine=None, editor=False):
     # The checkout supplies declarations, never the live vault or any of
     # the host's credentials. Keep even edited JSON out of argv and stderr.
     program = repo / "matrix/system/nx-vault/config-options.nix"
     cmd = ["nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--json",
-           str(program), "--argstr", "hostName", host, "--argstr", "module", module]
-    if all_defaults:
-        cmd += ["--arg", "allDefaults", "true"]
+           str(program), "--argstr", "hostName", host]
+    if editor:
+        cmd += ["--arg", "editor", "true"]
     if machine and "system" in machine:
         cmd += ["--argstr", "system", machine["system"]]
     env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
@@ -436,13 +436,14 @@ def configure_host(host, module, pick=False, nvim=False):
     machine = doc.data["machine"]
     info = None
     if pick or nvim:
-        info = config_options(repo, host, machine=machine, all_defaults=nvim)
+        info = config_options(repo, host, machine=machine)
     if pick:
         module = pick_config(host, info["paths"])
         if module is None:
             return 0
 
     sections = {}
+    clean_module = {}
     modules = doc.data["modules"]
     if nvim or module in (None, "main/matrix"):
         # Legacy defaults come from the checkout even if an older overlay
@@ -456,13 +457,18 @@ def configure_host(host, module, pick=False, nvim=False):
     if nvim or module not in (None, "main/matrix", "main/host"):
         info = info or config_options(repo, host, machine=machine)
         paths = info["paths"] if nvim else [module_path(module, info["paths"])]
-        offsets = doc.members(doc.modules())
+        # Reconcile a preview only. Keep the original for validation so that
+        # browsing a module or writing a different buffer cannot update it.
+        schemas = config_options(repo, host, schemas=paths, machine=machine, editor=True)
+        preview = doc.reconcile(schemas)
+        offsets = preview.members(preview.modules())
         for path in paths:
             if path in modules:
-                sections[path] = doc.module(path, offsets)
+                text = preview.module(path, offsets)
             else:
-                options = info["defaults"][path] if nvim else config_options(repo, host, module=path, machine=machine)
-                sections[path] = json.dumps({"enabled": True, "options": options}, ensure_ascii=False, indent=2)
+                options = ConfigText.defaults(schemas[path])
+                text = json.dumps({"enabled": True, "options": options}, ensure_ascii=False, indent=2)
+            sections[path], clean_module[path] = ConfigText(text).module_view(path, schemas[path], path in modules)
 
     def validate(edits):
         # Apply main/matrix first so its hidden fields cannot overwrite other
@@ -479,7 +485,7 @@ def configure_host(host, module, pick=False, nvim=False):
                 elif path == "main/host":
                     updated = apply_host_nix(updated, edited)
                 elif path not in modules or edited.strip() != original.strip():
-                    spec = ConfigText(edited)
+                    spec = ConfigText(clean_module[path](edited))
                     updated = updated.replace_module(path, spec)
                     selected[path] = spec.data
             except Failure as error:

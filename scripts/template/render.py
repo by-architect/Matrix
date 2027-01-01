@@ -433,12 +433,16 @@ EVERY_MACHINE_SETTINGS = r'''
   # After mounting a music disk by UUID, choose its artist tree in storage-manager.
   # Example for the home module: services.storage-manager.music.artistsPath = "/mnt/ssd/Musics/Artists";
   # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
+  # The optional ext4 preparation step erases the selected NTFS partition after confirmation.
+  # From the development checkout, run bash scripts/prepare-music-ssd.sh --on-mjolnir /mnt/empty-ssd.
   # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
   # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
+  # Store the full Proton .conf in the item's hidden config field. A key pair alone lacks the endpoint.
   # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
-  # The next matrix build adds new options and comments out removed ones.
+  # The editor previews new options. The next matrix build updates all saved modules.
+  # In system/security-manager, "bootBackfill": null inherits from main/host or defaults to 10.
 
   # What kind of machine this is (matrix/system/machine.nix), in plain values: the flake and the
   # other machines read it straight from this file. system: "nixos", "android" (a phone) or "nix";

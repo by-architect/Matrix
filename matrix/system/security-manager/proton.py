@@ -34,10 +34,18 @@ def write(path, text, mode=0o600):
     tmp.replace(path)
 
 
-def key(value):
-    if len(base64.b64decode(value, validate=True)) != 32:
-        raise ValueError("Invalid WireGuard key")
-    return value
+class ProfileError(ValueError):
+    """Only fixed descriptions may reach the public status file."""
+
+
+def key(value, label):
+    try:
+        value = value.strip()
+        if len(base64.b64decode(value, validate=True)) == 32:
+            return value
+    except (AttributeError, ValueError):
+        pass
+    raise ProfileError(f"Missing or invalid WireGuard {label}.")
 
 
 def profile(item):
@@ -47,7 +55,7 @@ def profile(item):
                  if "[Interface]" in (item.get(k) or "")), "")
     if text:
         ini = configparser.ConfigParser(interpolation=None, delimiters=("=",))
-        ini.read_string(text)
+        ini.read_string(text.strip().removeprefix("\ufeff"))
         local, peer = ini["Interface"], ini["Peer"]
         secret = local.get("PrivateKey", secret)
     else:
@@ -56,17 +64,30 @@ def profile(item):
     endpoint = peer.get("Endpoint") or peer.get("endpoint") or peer.get("host", "")
     address = local.get("Address") or local.get("address") or local.get("ip") or "10.2.0.2/32"
     dns = local.get("DNS") or local.get("dns") or "10.2.0.1"
-    host, _, port = endpoint.partition(":")
-    port = int(port or peer.get("port", 51820))
-    if not 1 <= port <= 65535:
-        raise ValueError("Invalid endpoint")
+    secret = key(secret, "private key (key)")
+    public = key(public, "server public key (pub)")
+    if not endpoint:
+        raise ProfileError("Missing WireGuard endpoint. Save the complete Proton .conf in the vault item's config field.")
+    host, _, port = endpoint.strip().partition(":")
+    try:
+        port = int(port or peer.get("port", 51820))
+        if not 1 <= port <= 65535:
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ProfileError("Invalid WireGuard endpoint port.") from None
     # Reconstruct only validated data. In particular, never copy wg-quick hooks,
     # DNS search suffixes, extra peers, routing rules or arbitrary file paths.
-    host = ipaddress.IPv4Address(host)
-    address = ipaddress.IPv4Interface(address.split(",")[0].strip())
-    dns = ipaddress.IPv4Address(dns.split(",")[0].strip())
-    return (f"[Interface]\nPrivateKey = {key(secret)}\nAddress = {address}\nDNS = {dns}\n"
-            f"FwMark = {MARK}\n[Peer]\nPublicKey = {key(public)}\nEndpoint = {host}:{port}\n"
+    try:
+        host = ipaddress.IPv4Address(host.strip())
+    except ValueError:
+        raise ProfileError("The WireGuard endpoint (host) needs a numeric IPv4 address.") from None
+    try:
+        address = ipaddress.IPv4Interface(address.split(",")[0].strip())
+        dns = ipaddress.IPv4Address(dns.split(",")[0].strip())
+    except ValueError:
+        raise ProfileError("Invalid WireGuard interface address or DNS server.") from None
+    return (f"[Interface]\nPrivateKey = {secret}\nAddress = {address}\nDNS = {dns}\n"
+            f"FwMark = {MARK}\n[Peer]\nPublicKey = {public}\nEndpoint = {host}:{port}\n"
             "AllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n")
 
 
@@ -76,14 +97,19 @@ def refresh(name):
     items = json.loads(VAULT.read_text())["items"]
     legacy = name.removeprefix("key-").replace("main_free", "main-free")
     item = items.get(name, items.get(legacy))
-    if not item or "_duplicates" in item:
-        PROFILE.unlink(missing_ok=True)
-        return
+    problem = RUN / "profile-error"
     try:
+        if not item or item.get("_archived"):
+            raise ProfileError("The configured Proton vault item is missing or archived.")
+        if "_duplicates" in item:
+            raise ProfileError("More than one vault item has the configured Proton name.")
         text = profile(item)
-    except (ValueError, KeyError, TypeError, AttributeError, configparser.Error):
+    except (ValueError, KeyError, TypeError, AttributeError, configparser.Error) as error:
         PROFILE.unlink(missing_ok=True)
+        # Never expose parser exceptions, even through the system journal.
+        write(problem, str(error) if isinstance(error, ProfileError) else "Invalid WireGuard configuration.")
         return
+    problem.unlink(missing_ok=True)
     if not PROFILE.exists() or PROFILE.read_text() != text:
         write(PROFILE, text)
 
@@ -183,9 +209,14 @@ def connected():
 
 
 def publish(state, mode, ready):
-    write(STATE, json.dumps(dict(kind="wireguard", proton=True, name="Proton",
-          interface=DEVICE, state=state, mode=mode, ready=ready, autoconnect=autoconnect(),
-          chain="this machine → Proton VPN → internet")), 0o644)
+    status = dict(kind="wireguard", proton=True, name="Proton", interface=DEVICE,
+                  state=state, mode=mode, ready=ready, autoconnect=autoconnect(),
+                  chain="this machine → Proton VPN → internet")
+    if not ready:
+        problem = RUN / "profile-error"
+        status["profileError"] = (problem.read_text() if problem.exists() else
+                                  "No cached WireGuard profile. Run matrix vault pull.")
+    write(STATE, json.dumps(status), 0o644)
 
 
 def reconcile(action, name, directory, suffix, hotspots):
@@ -194,7 +225,7 @@ def reconcile(action, name, directory, suffix, hotspots):
         if LINK.exists() and ACTIVE.exists():
             run("wg-quick", "down", str(ACTIVE))
         clear_guard()
-        for path in (STATE, ACTIVE, RUN / "manual", RUN / "paused", direct):
+        for path in (STATE, ACTIVE, RUN / "manual", RUN / "paused", RUN / "profile-error", direct):
             path.unlink(missing_ok=True)
         return
     manual = RUN / "manual"
@@ -220,7 +251,7 @@ def reconcile(action, name, directory, suffix, hotspots):
         return
     if action == "check" and direct.exists():
         return
-    if action in ("refresh", "connect"):
+    if action in ("refresh", "connect", "autoconnect-on", "autoconnect-default"):
         refresh(name)
     ready = PROFILE.is_file()
     if action == "connect" and ready:

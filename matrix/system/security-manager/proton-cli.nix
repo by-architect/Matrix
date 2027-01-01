@@ -39,7 +39,10 @@ printer.mkApp (help // {
       jq -r '"Proton VPN  " + .state + "  " + (.mode // "")' <<< "$state"
       auto_status "$state"
       if ! jq -e '.ready' <<< "$state" >/dev/null; then
-        warn "No usable Proton WireGuard profile. Check the vault item and run matrix vault pull."
+        warn "$(jq -r '.profileError // "No usable Proton WireGuard profile. Check the vault item and run matrix vault pull."' <<< "$state")"
+        if jq -e '.autoconnect == true' <<< "$state" >/dev/null; then
+          warn "Untrusted Wi-Fi stays blocked. To allow direct traffic, run matrix security shield vpn autoconnect off."
+        fi
       fi
       if jq -e '.state == "connecting"' <<< "$state" >/dev/null &&
           jq -e '.order == "first"' /run/matrix/tor.json >/dev/null 2>&1; then

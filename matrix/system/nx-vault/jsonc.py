@@ -147,6 +147,67 @@ class ConfigText:
         return self.text[start:end].replace("\n    ", "\n")
 
     @staticmethod
+    def defaults(node):
+        return node[0] if isinstance(node, list) else {k: ConfigText.defaults(v) for k, v in node.items()}
+
+    def module_view(self, path, schema, saved):
+        """Annotate inherited values without turning them into overrides."""
+        state = "Saved module" if saved else "New module. Write to add it"
+        header = f"// {path} — {state}.\n"
+        if schema:
+            header += "// null uses main/host or the module default. Replace it to override.\n"
+        else:
+            header += "// This module only exposes enabled. It declares no editable options.\n"
+        hints = set()
+        edits = []
+
+        def visit(start, tree, values):
+            for key, (_, pos, end) in self.members(start).items():
+                node, value = tree[key], values[key]
+                if isinstance(node, dict):
+                    visit(pos, node, value)
+                    continue
+                if value is not None and (value != {} or node[0] != {}):
+                    continue
+                default = node[0]
+                doc = " ".join(node[1].split()) if len(node) > 1 else ""
+                if default == {}:
+                    doc = doc.partition(". ")[0]
+                if value is None and key.endswith("-vault"):
+                    doc = "Use a key- item name" + (". Default " + doc if doc else "")
+                elif value is None and default is not None:
+                    rendered = json.dumps(default, ensure_ascii=False)
+                    doc = "Default " + rendered + (". " + doc if doc else "")
+                elif value is None and doc:
+                    doc = "Default " + doc
+                if doc:
+                    doc = doc.replace("*/", "* /")
+                    hint = "/* " + (doc if len(doc) <= 120 else doc[:117] + "...") + " */"
+                    if hint not in self.text:
+                        hints.add(hint)
+                        edits.append((end, " " + hint))
+
+        visit(self.members(self.skip(0))["options"][1], schema, self.data["options"])
+        text = self.text
+        for pos, hint in reversed(edits):
+            text = text[:pos] + hint + text[pos:]
+
+        def clean(edited):
+            # Match whole comment tokens only, never text inside JSON strings.
+            edited = edited.replace(header, "", 1)
+            if not hints:
+                return edited
+            chunks = []
+            start = 0
+            for match in JSONC_TOKEN.finditer(edited):
+                if match[0] in hints:
+                    chunks.append(edited[start:match.start()].removesuffix(" "))
+                    start = match.end()
+            return "".join(chunks) + edited[start:]
+
+        return header + text, clean
+
+    @staticmethod
     def insert(start, depth, fields, populated):
         pad = "  " * (depth + 1)
         entries = [json.dumps(k, ensure_ascii=False) + ": " + v for k, v in fields.items()]
@@ -172,16 +233,13 @@ class ConfigText:
         return ConfigText(self.text[:start] + replacement + self.text[end:])
 
     def reconcile(self, schemas):
-        # A one-element list marks an option leaf. Never edit the contents
+        # A list marks an option leaf. Never edit the contents
         # of a list, free-form object, or another user-defined option value.
         edits = []
 
-        def defaults(node):
-            return node[0] if isinstance(node, list) else {k: defaults(v) for k, v in node.items()}
-
         def visit(start, depth, schema):
             fields = self.members(start)
-            missing = {k: json.dumps(defaults(v), ensure_ascii=False, indent=2)
+            missing = {k: json.dumps(self.defaults(v), ensure_ascii=False, indent=2)
                        for k, v in schema.items() if k not in fields}
             if missing:
                 edits.append(self.insert(start, depth, missing, fields))
@@ -201,7 +259,8 @@ class ConfigText:
                     visit(value, depth + 1, schema[key])
 
         for path, (_, spec, _) in self.members(self.modules()).items():
-            visit(self.members(spec)["options"][1], 3, schemas[path])
+            if path in schemas:
+                visit(self.members(spec)["options"][1], 3, schemas[path])
         result = self.text
         for start, end, replacement in sorted(edits, reverse=True):
             result = result[:start] + replacement + result[end:]

@@ -11,6 +11,7 @@ If a verified fix or a user correction reveals a gap in this skill, improve the 
 
 - Put one-time migrations and other one-off tasks in standalone scripts run explicitly from the checkout. Keep them out of Nix configurations, installed commands, build and update workers, and activation hooks. Document how to run the script and how to resume after interruption.
 - A `null` module option can inherit a value from `main/host`, including lists from `config-services.settings`. Test migration with nonempty sample lists, explicit empty overrides and an already migrated note. Check both the editor and the Nix result after an edit.
+- When testing `matrix config`, cover both a sparse saved module and a new one. Read the editor preview as JSONC. Its default hints describe declarations, so verify inherited values through Nix and check that the hints stay out of saved settings.
 - To repair one inherited list on an already migrated host, use `scripts/migrate-hosts.py HOST --module MODULE`. Validate the changed options independently of stale settings in other modules. Report the failing field path and keep private Nix diagnostics out of logs.
 - For standalone validators using `--store dummy://`, resolve `nixpkgs=flake:nixpkgs` with the normal store first. Pass the resolved directory in `NIX_PATH` and test the script entry point with a local flake registry. The dummy store cannot fetch the flake.
 - Keep hibernation settings inside the target machine's `/etc/nixos/hardware-configuration.nix` and disko layouts in `/etc/nixos/disk.nix`. Back up the hardware file before regenerating it. Keep reusable hardware modules selectable in `matrix config`.
@@ -28,6 +29,7 @@ If a verified fix or a user correction reveals a gap in this skill, improve the 
 - For server containers, pin the image version, use the `matrix-server-<app>` name and keep persistent data under a configurable path. Use `lib.mkMerge` when combining overlapping service settings.
 - Store private data in Vaultwarden. Resolve it at the host boundary with `matrix/helpers/vault.nix` and the existing `nx-vault` workflow. Prefer a runtime secret file when available. Keep private values out of Git, the Nix store, logs, examples, tests and commit drafts. Use fictional values such as `example.invalid` in examples.
 - Name new vault references `<purpose>-<type>-vault`, for example `proton-key-vault`. Use `token-vault` or `password-vault` when the enclosing setting supplies the purpose. For a service that opens a vault item at runtime, declare the full suffixed option and test that only its canonical item name reaches the generated command.
+- For Proton VPN, check `ready` and `profileError` before debugging routes. A WireGuard key pair needs a server endpoint. A full Proton download can go in the note's hidden `config` field. Test with disposable keys and `bash tests/proton-network-test.sh` in a user-requested guest.
 
 ## Diagnose Android with the system-helper skill
 

@@ -1,6 +1,6 @@
 face "Nextcloud Tasks" {
   meta { owl: 24 }
-  page: 0
+  page: -2
   statusBar: false
   background: alpha(background, 0.94)
   padding: 18

@@ -65,8 +65,8 @@ let
         items = [
           { action = "host enabled"; desc = "Set top-level enabled to false to exclude a host from Matrix. Rebuild active peers."; }
           { action = "module enabled"; desc = "Set false to stop importing the module and keep its options"; }
-          { action = "options"; desc = "The next build adds new defaults and comments out removed options"; }
-          { action = "null"; desc = "Leave the value to the native Nix module or the option default"; }
+          { action = "options"; desc = "Preview missing defaults and removed options. Some modules only expose enabled."; }
+          { action = "null"; desc = "Inherit from main/host or Nix. Temporary comments show available module defaults."; }
           { action = "-vault"; desc = "Use a key- item name or its vault ID. Never type a secret here."; }
           { action = "password-vault"; desc = "Use key-<host>-password or key-<host>-hashed-password for a hash"; }
           { action = "adbKey-vault"; desc = "Use key-<host>-adb with the public key from ~/.android/adbkey.pub in pub"; }
