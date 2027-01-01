@@ -47,8 +47,6 @@ in
 {
   imports = [
     (modulesPath + "/profiles/qemu-guest.nix")   # Hetzner Cloud is a QEMU/KVM machine
-    inputs.disko.nixosModules.disko
-    ./disk.nix                                   # its partitions (instead of hardware-configuration.nix)
 
     # ── Every machine ───────────────────────────────────────────────────────
     ../../modules/system/rules/sudo-rules.nix    # optional command sets from the vault

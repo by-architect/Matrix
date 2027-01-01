@@ -808,6 +808,167 @@ class VaultNames(unittest.TestCase):
         self.assertNotIn("hidden sample", self.message)
         self.assertEqual(login.call_count, 1)
 
+    def hardware_note(self, host, name=None, edit=None):
+        imports = '    (import (matrixRoot + "/matrix/helpers/hardware-configuration.nix") /etc/nixos/hardware-configuration.nix)\n'
+        if name:
+            content = (ROOT / "scripts/hardware" / name).read_text()
+            if edit:
+                content = edit(content)
+            if name == "disk.nix":
+                imports = "    inputs.disko.nixosModules.disko\n"
+            imports += "    (\n" + content + "\n    )\n"
+        source = "{ matrixRoot, inputs, ... }: {\n  imports = [\n" + imports + "  ];\n}"
+        settings = """{
+          "version": 2, "enabled": false, "hostNix": /* keep */ %s,
+          "host": {"adbKey": "test-public"}, "user": {"name": "example"},
+          "machine": {"system": "nixos", "architecture": "x86_64"},
+          "modules": {"modules/system/hardware/common/zram.nix": {"enabled": true, "options": {}}}
+        }""" % json.dumps(source)
+        item = self.add("matrix-host-" + host, fields=self.fields(settings=settings))
+        return item, settings.replace(json.dumps(source), json.dumps(source.replace(imports, "")))
+
+    def migrate_hardware(self, host):
+        directory = self.cache.parent / "nixos"
+        run = subprocess.run
+
+        def unprivileged(argv, **kwargs):
+            if argv[0] == "sudo":
+                self.assertEqual(Path(argv[argv.index("matrix-hardware") + 1]).parent, directory)
+                argv = argv[1:]
+            return run(argv, **kwargs)
+
+        with patch.object(subprocess, "run", unprivileged), contextlib.redirect_stderr(io.StringIO()):
+            migration["migrate"](v, ROOT, [host], [], hardware_dir=directory)
+
+    def test_local_hardware_loader(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          directory = /. + builtins.dirOf (builtins.getEnv "MATRIX_VAULT_FILE") + "/nixos";
+          loader = ./matrix/helpers/local-hardware.nix;
+          system = lib.evalModules {
+            specialArgs = {
+              matrixHardwareDirectory = directory;
+              inputs.disko.nixosModules.disko.markers = [ "disko" ];
+            };
+            modules = [ loader {
+              options.markers = lib.mkOption { type = lib.types.listOf lib.types.str; default = []; };
+            } ];
+          };
+          foreign = system.extendModules { specialArgs.matrixHardwareDirectory = null; };
+        in assert foreign.config.markers == [];
+           if (builtins.tryEval system.config.markers).success
+           then builtins.toJSON (lib.sort builtins.lessThan system.config.markers)
+           else "missing" """
+        self.assertEqual(evaluate(expr, self.cache), "missing")
+        generated = directory / "hardware-configuration.nix"
+        generated.write_text('{ config.markers = [ "generated" ]; }')
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["generated"])
+        resume = directory / "hibernation.nix"
+        resume.write_text('{ markers = [ "resume" ]; }')
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["generated"])
+        generated.write_text(migration["inline_hibernation"](generated.read_text(), resume.read_text() + "\n"))
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["generated", "resume"])
+        resume.unlink()
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["generated", "resume"])
+        generated.write_text('{ config.markers = [ "generated" ]; }')
+        (directory / "disk.nix").write_text('{ markers = [ "disk" ]; }')
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["disk", "disko", "generated"])
+        generated.unlink()
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["disk", "disko"])
+
+    def test_local_hardware_moves_only_this_machines_imports_and_resumes(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        generated = directory / "hardware-configuration.nix"
+        original = """# Generated hardware
+{ config, lib, modulesPath, ... }:
+{
+  imports =
+    [ (modulesPath + "/installer/scan/not-detected.nix")
+    ];
+  swapDevices = [ { device = "/var/lib/swapfile"; size = 49152; } ];
+}
+"""
+        generated.write_text(original)
+        generated.chmod(0o640)
+        laptop, expected = self.hardware_note("nebuchadnezzar", "hibernation.nix")
+        other, other_expected = self.hardware_note("mjolnir")
+        self.reject = laptop
+        with self.assertRaises(migration["MigrationError"]):
+            self.migrate_hardware("nebuchadnezzar")
+        self.assertEqual(self.writes, [])
+        self.assertFalse((directory / "hibernation.nix").exists())
+        merged = generated.read_text()
+        self.assertEqual(merged.count("config.boot.resumeDevice"), 1)
+        self.assertIn('modulesPath + "/installer/scan/not-detected.nix"', merged)
+        self.assertIn('swapDevices = [ { device = "/var/lib/swapfile"; size = 49152; } ];', merged)
+        self.assertEqual(generated.stat().st_mode & 0o777, 0o640)
+        self.reject = None
+        self.migrate_hardware("nebuchadnezzar")
+        self.migrate_hardware("nebuchadnezzar")
+        self.assertEqual(self.writes, [laptop])
+        self.assertEqual(v.open_item(self.ciphers[laptop], self.key, {})["settings"], expected)
+        self.assertEqual(generated.read_text(), merged)
+        self.assertEqual([p.read_text() for p in directory.glob("*.before-hibernation.*")], [original])
+        self.assertFalse((directory / "disk.nix").exists())
+        self.migrate_hardware("mjolnir")
+        self.assertEqual(self.writes, [laptop, other])
+        self.assertEqual(v.open_item(self.ciphers[other], self.key, {})["settings"], other_expected)
+
+    def test_local_hardware_upgrades_a_previous_standalone_install(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        generated = directory / "hardware-configuration.nix"
+        generated.write_text("{ imports = [ ]; }")
+        previous = directory / "hibernation.nix"
+        previous.write_text("# local edits")
+        self.add("matrix-host-nebuchadnezzar", fields=self.fields(user="example"))
+        with self.assertRaisesRegex(migration["MigrationError"], "Custom"):
+            self.migrate_hardware("nebuchadnezzar")
+        self.assertEqual(generated.read_text(), "{ imports = [ ]; }")
+        self.assertEqual(previous.read_text(), "# local edits")
+        shutil.copyfile(ROOT / "scripts/hardware/hibernation.nix", previous)
+        self.migrate_hardware("nebuchadnezzar")
+        self.assertEqual(generated.read_text().count("config.boot.resumeDevice"), 1)
+        generated.write_text(generated.read_text().replace("10;", "15;"))
+        with self.assertRaisesRegex(migration["MigrationError"], "Custom"):
+            self.migrate_hardware("nebuchadnezzar")
+        self.assertIn("15;", generated.read_text())
+        self.assertEqual(self.writes, [])
+
+    def test_local_hardware_supports_disk_only_and_refuses_overwrite(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        disk = directory / "disk.nix"
+        item, expected = self.hardware_note("osiris", "disk.nix")
+        disk.write_text("# local edits")
+        with self.assertRaisesRegex(migration["MigrationError"], "differs"):
+            self.migrate_hardware("osiris")
+        self.assertEqual(self.writes, [])
+        self.assertEqual(disk.read_text(), "# local edits")
+        disk.unlink()
+        self.migrate_hardware("osiris")
+        self.assertEqual(v.open_item(self.ciphers[item], self.key, {})["settings"], expected)
+        self.assertEqual(disk.read_bytes(), (ROOT / "scripts/hardware/disk.nix").read_bytes())
+        self.assertEqual(list(directory.iterdir()), [disk])
+
+    def test_local_hardware_refuses_missing_or_custom_settings(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        self.hardware_note("nebuchadnezzar", "hibernation.nix", lambda s: s.replace("10;", "15;"))
+        with self.assertRaisesRegex(migration["MigrationError"], "Missing"):
+            self.migrate_hardware("nebuchadnezzar")
+        (directory / "hardware-configuration.nix").write_text("{ }")
+        with self.assertRaisesRegex(migration["MigrationError"], "Custom"):
+            self.migrate_hardware("nebuchadnezzar")
+        self.assertFalse((directory / "hibernation.nix").exists())
+        self.assertEqual(self.writes, [])
+        for args in (["osiris"], ["--all"], ["--disable", "logos"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                migration["main"](["--local-hardware", *args], vault=v)
+
     def test_migrate_all_hosts_then_evaluate_without_a_hosts_directory(self):
         hosts = sorted(p.parent.name for p in (ROOT / "hosts").glob("*/default.nix"))
         for host in hosts:
@@ -837,6 +998,10 @@ class VaultNames(unittest.TestCase):
             self.assertEqual(doc["version"], 2)
             self.assertNotIn("../../", doc["hostNix"])
             self.assertNotIn("  matrix.machine = {", doc["hostNix"])
+            for marker in ("hardware-configuration.nix", "config.boot.resumeDevice", "disko.devices", "inputs.disko"):
+                self.assertNotIn(marker, doc["hostNix"])
+            if name == "nebuchadnezzar":
+                self.assertTrue(doc["modules"]["modules/system/hardware/common/zram.nix"]["enabled"])
             self.assertIn("matrix/system/tailscale.nix", doc["modules"])
             if name in ("nebuchadnezzar", "mjolnir"):
                 self.assertEqual(doc["user"]["password-vault"], f"key-{name}-password")

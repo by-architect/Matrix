@@ -1,5 +1,5 @@
 # Load an existing nixos-generate-config file without editing it on the host.
-# Use it: imports = [ (import ../../matrix/helpers/hardware-configuration.nix /etc/nixos/hardware-configuration.nix) ];
+# Give the wrapper a stable module key so multiple imports of the same file merge only once.
 file:
 { config, lib, pkgs, modulesPath, ... }@args:
 let
@@ -16,7 +16,7 @@ let
       } ] settings
     else settings;
 in
-{ _file = toString file; } // (
+{ _file = toString file; key = toString file; } // (
   if hardware ? config then hardware // { config = clean hardware.config; }
   else clean hardware
 )

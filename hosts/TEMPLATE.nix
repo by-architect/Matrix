@@ -25,7 +25,7 @@ let
 in
 {
   imports = [
-    (import ../../matrix/helpers/hardware-configuration.nix /etc/nixos/hardware-configuration.nix)
+    # Keep hibernation in /etc/nixos/hardware-configuration.nix and disko layouts in /etc/nixos/disk.nix.
 
     # ── Every machine ─────────────────────────────────────────────────────
     ../../modules/system/rules/sudo-rules.nix   # passwordless sudo: no rules until services.sudo.rules names sets

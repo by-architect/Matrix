@@ -60,8 +60,6 @@ let
 in
 {
   imports = [
-    (import ../../matrix/helpers/hardware-configuration.nix /etc/nixos/hardware-configuration.nix)
-
     # ── Every machine ───────────────────────────────────────────────────────
     ../../modules/system/rules/sudo-rules.nix   # optional command sets from the vault
     ../../matrix/system/nx-vault                # the vault, fetched before every build (vault.<item> above)
