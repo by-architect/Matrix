@@ -210,6 +210,35 @@ class Proton(unittest.TestCase):
         self.assertFalse(self.vpn.PROFILE.exists())
         self.assertFalse(self.vpn.ACTIVE.exists())
 
+    def test_bad_profile_explains_the_field_without_disclosing_values(self):
+        for item, issue in [
+            ({"_duplicates": 2}, "More than one"),
+            (dict(ITEM, _archived=True), "archived"),
+            (dict(ITEM, host="private.example.invalid"), "numeric IPv4"),
+            (dict(ITEM, port="bad"), "port"),
+            (dict(ITEM, key="bad"), "private key"),
+            (dict(ITEM, pub="bad"), "server public key"),
+            (dict(ITEM, dns="bad"), "DNS"),
+            ({"notes": "[Interface]\nprivate.example.invalid\n"}, "Invalid WireGuard configuration"),
+        ]:
+            with self.subTest(issue=issue):
+                self.vpn.VAULT.write_text(json.dumps({"items": {NAME: item}}))
+                self.assertEqual(self.act("refresh"), "missing")
+                self.assertEqual(self.act(), "missing")
+                state = self.vpn.STATE.read_text()
+                self.assertIn(issue, json.loads(state)["profileError"])
+                self.assertNotIn("private.example.invalid", state)
+                self.assertNotIn(KEY, state)
+                self.assertNotIn(PUB, state)
+                self.assertFalse(self.vpn.LINK.exists())
+                self.assertIn('oifname "wl*" drop', self.rules)
+        self.assertEqual(self.act("autoconnect-off"), "off")
+        fixed = dict(ITEM, key=KEY + "\n", pub=" " + PUB, host=ITEM["host"] + " ")
+        self.vpn.VAULT.write_text(json.dumps({"items": {NAME: fixed}}))
+        self.assertEqual(self.act("autoconnect-on"), "connecting")
+        self.assertEqual(self.vpn.PROFILE.read_text(), self.vpn.profile(ITEM))
+        self.assertNotIn("profileError", json.loads(self.vpn.STATE.read_text()))
+
     def test_removing_the_policy_cleans_up(self):
         self.act("refresh")
         self.act("remove")
@@ -224,6 +253,7 @@ class Proton(unittest.TestCase):
             }"""], cwd=ROOT, text=True)
         cli = """set -eu
 help_wanted() { return 1; }
+warn() { echo "$@"; }
 systemctl() { echo "$@"; }
 OPENVPN=
 STATE=state.json
@@ -241,6 +271,12 @@ STATE=state.json
         self.assertIn("Auto-connect  off", call("status"))
         self.assertIn("start matrix-proton-connect.service", call("connect"))
         self.assertIn("start matrix-proton-disconnect.service", call("down"))
+        self.vpn.VAULT.write_text(json.dumps({"items": {NAME: dict(ITEM, host="invalid")}}))
+        self.act("refresh")
+        self.assertIn("numeric IPv4", call("status"))
+        self.assertNotIn("autoconnect off", call("status"))
+        self.act("autoconnect-on")
+        self.assertIn("autoconnect off", call("status"))
 
     def test_nixos_wiring(self):
         fixture = self.root / "fixture.json"
