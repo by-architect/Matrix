@@ -2,6 +2,10 @@ version = 1
 columns = 6
 
 [[page]]
-tiles = [
-  { widget = "logos.owl", x = 0, y = 0, w = 6, h = 9 },
-]
+face = "logos.owl"
+
+[[page]]
+face = "logos-apps.owl"
+
+[[page]]
+face = "logos-blank.owl"

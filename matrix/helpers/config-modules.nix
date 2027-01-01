@@ -102,8 +102,17 @@ let
       result = builtins.tryEval (builtins.deepSeq value value);
     in if !lib.isOption opt then lib.nameValuePair name (defaultsOf leaf opt)
        else lib.nameValuePair (field name)
-         (leaf (if secret name || lib.hasSuffix "-vault" name || !result.success then null else result.value))
+         (leaf name opt (if secret name || lib.hasSuffix "-vault" name || !result.success then null else result.value))
   ) (lib.filterAttrs (_: opt: !lib.isOption opt || editable opt) tree);
+
+  # Only the editor needs the public documentation for computed defaults.
+  # Do not force a host configuration or a secret to explain a placeholder.
+  editorLeaf = name: opt: value:
+    let
+      doc = if value == { } then opt.description or "" else opt.defaultText or "";
+      text = if builtins.isAttrs doc then doc.text or "" else doc;
+      hint = builtins.tryEval (if builtins.isString text && !(builtins.hasContext text) then text else "");
+    in [ value ] ++ lib.optional (!secret name && hint.success && hint.value != "") hint.value;
 
   # Also translate references inside lists and free-form settings, for example
   # the pass-vault field of an rclone section.
@@ -153,8 +162,9 @@ let
 in
 {
   inherit catalog;
-  defaults = path: defaultsOf lib.id (declarations path);
-  schema = path: defaultsOf lib.singleton (declarations path);
+  defaults = path: defaultsOf (_: _: lib.id) (declarations path);
+  schema = path: defaultsOf (_: _: lib.singleton) (declarations path);
+  editorSchema = path: defaultsOf editorLeaf (declarations path);
   configure = resolve: path: spec: base:
     change resolve spec.enabled (declarations path) spec.options base;
 }

@@ -440,7 +440,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
-  # The next matrix build adds new options and comments out removed ones.
+  # The editor previews new options. The next matrix build updates all saved modules.
+  # In system/security-manager, "bootBackfill": null inherits from main/host or defaults to 10.
 
   # What kind of machine this is (matrix/system/machine.nix), in plain values: the flake and the
   # other machines read it straight from this file. system: "nixos", "android" (a phone) or "nix";
@@ -521,6 +522,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # matrix monitor --bar --json
   # Preview a paused security schedule alongside a running job.
   # matrix monitor --bar --json --demo
+  # Follow Caffeine on one reachable device. Add --demo for one offline sample.
+  # matrix monitor --caffeine --host logos --json
   # Read local CPU, GPU and battery temperatures in Celsius for a panel.
   # matrix monitor --temperatures --json
   # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.

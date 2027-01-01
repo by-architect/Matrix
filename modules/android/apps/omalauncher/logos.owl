@@ -1,9 +1,9 @@
-widget "Nextcloud Tasks" {
+face "Nextcloud Tasks" {
   meta { owl: 24 }
-  page: 1
-  order: 1
-  size: 6x9
-  minSize: 4x5
+  page: -2
+  statusBar: false
+  background: alpha(background, 0.94)
+  padding: 18
 
   state chosen = "" persist
   state snapshot = null
@@ -188,5 +188,6 @@ widget "Nextcloud Tasks" {
         }
       }
     }
+    Spacer { height: screenInset }
   }
 }

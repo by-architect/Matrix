@@ -1,4 +1,4 @@
-# Omalauncher with Kvaesitso as a fallback and Nextcloud tasks in Nixup.
+# Omalauncher with apps on Home, Nextcloud tasks on the left and Kvaesitso as a fallback.
 # Use it: imports = [ ../../modules/android/apps/omalauncher/logos.nix ];
 { config, lib, pkgs, ... }:
 let
@@ -16,13 +16,23 @@ let
   '';
 in
 {
-  imports = [ ./. ../kvaesitso ];
+  imports = [ ./. ../kvaesitso ../linkstow ../rufin ];
 
   android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
+  android.apps."dev.omalauncher".permissions = lib.mkIf enabled {
+    contacts = true;
+    phone = true;
+    callLogs = false;
+    microphone = false;
+  };
 
   programs.omalauncher.files = {
     "widgets/logos.owl" = builtins.readFile ./logos.owl;
+    "widgets/logos-apps.owl" = builtins.readFile ./logos-apps.owl;
+    "widgets/logos-blank.owl" = builtins.readFile ./logos-blank.owl;
     "home/layout.toml" = builtins.readFile ./layout.toml;
+    # Merge only the page and swipe-up settings into the launcher's style.
+    "style/style.toml" = builtins.readFile ./style.toml;
   };
 
   environment = lib.mkIf enabled {
@@ -37,6 +47,9 @@ in
       };
       "logos-tasks/nextcloud_api.py".text = builtins.readFile ../../../server/nextcloud/nextcloud_api.py;
       "logos-tasks/bridge.py".text = bootstrap + builtins.readFile ./bridge.py;
+      "logos-tasks/pairing.py".text = builtins.readFile ./pairing.py;
+      "logos-tasks/calls.py".text = bootstrap + builtins.readFile ./calls.py;
+      "logos-tasks/dial.py".text = builtins.readFile ./dial.py;
       "logos-tasks/home.py".text = builtins.readFile ./home.py;
       "logos-tasks/tasks.py".text = builtins.readFile ./tasks.py;
       "logos-tasks/shell.py".text = bootstrap + builtins.readFile ./shell.py;
@@ -49,7 +62,7 @@ in
       wantedBy = [ "multi-user.target" ];
       after = [ "tailnet-routes.service" ];
       restartTriggers = map (name: pkgs.writeText name config.environment.etc."logos-tasks/${name}".text)
-        [ "bridge.py" "tasks.py" "nextcloud_api.py" "account.json" ];
+        [ "bridge.py" "pairing.py" "tasks.py" "nextcloud_api.py" "account.json" ];
       serviceConfig = {
         DynamicUser = true;
         StateDirectory = "logos-tasks";
@@ -61,11 +74,38 @@ in
       };
     };
 
-    # Only this installer needs Android app storage. The network service never runs as root.
-    logos-home = {
-      description = "Install the tasks widget after unlock";
+    logos-calls = {
+      description = "Paired Home contact selection";
       wantedBy = [ "multi-user.target" ];
-      after = [ "logos-tasks.service" ];
+      restartTriggers = map (name: pkgs.writeText name config.environment.etc."logos-tasks/${name}".text)
+        [ "calls.py" "pairing.py" "dial.py" ];
+      serviceConfig = {
+        DynamicUser = true;
+        StateDirectory = "logos-calls";
+        UMask = "0077";
+        ExecStart = command "calls";
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+    };
+
+    # Only the local socket worker needs Android's Contacts database and cmd.
+    logos-dial = {
+      description = "Verify the saved contact and request a direct Android call";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "logos-calls.service" ];
+      restartTriggers = [ (pkgs.writeText "logos-dial.py" (builtins.readFile ./dial.py)) ];
+      serviceConfig = {
+        ExecStart = command "dial";
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+    };
+
+    logos-home = {
+      description = "Install the Logos Home and Tasks pages after unlock";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "logos-tasks.service" "logos-calls.service" ];
       restartTriggers = [
         (pkgs.writeText "logos-home.py" (builtins.readFile ./home.py))
         (pkgs.writeText "logos-home.json" (builtins.toJSON config.programs.omalauncher.files))

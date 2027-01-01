@@ -170,6 +170,15 @@ fn look(ctx: &Ctx, env: &[(String, String)]) -> Found {
     read(&out, &Tools { player: have("playerctl"), grim: wayland && have("grim"), curl: have("curl") })
 }
 
+pub fn caffeine(status: &str) -> Option<bool> {
+    match status.trim().to_ascii_lowercase().strip_prefix("idle inhibit is ")? {
+        "disabled" => Some(false),
+        "enabled" => Some(true),
+        state if state.starts_with("enabled ") => Some(true),
+        _ => None,
+    }
+}
+
 /// Read the answers `look` collected.
 pub fn read(out: &HashMap<&str, String>, tools: &Tools) -> Found {
     let get = |k: &str| out.get(k).map(|s| s.trim()).unwrap_or("");
@@ -214,9 +223,8 @@ pub fn read(out: &HashMap<&str, String>, tools: &Tools) -> Found {
     if theme == "dark" || theme == "light" {
         has(&mut f, "dms");
         at(&mut f, "dark", theme == "dark");
-        let inhibit = get("inhibit").to_lowercase();
-        if inhibit.contains("disabled") || inhibit.contains("enabled") {
-            at(&mut f, "caffeine", !inhibit.contains("disabled"));
+        if let Some(on) = caffeine(get("inhibit")) {
+            at(&mut f, "caffeine", on);
         }
         match get("dnd") {
             "true" => at(&mut f, "dnd", true),

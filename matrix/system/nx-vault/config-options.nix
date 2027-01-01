@@ -1,6 +1,6 @@
 # Evaluated from the checkout by matrix config with a dummy store and no
 # private vault. Machine paths use placeholders in the editor.
-{ hostName, module ? "", system ? "", allDefaults ? false,
+{ hostName, module ? "", system ? "", allDefaults ? false, editor ? false,
   # Installed editors from before the stdin change still pass file names.
   checkFile ? "", schemaFile ? "",
   checkJSON ? (if checkFile == "" then "" else builtins.readFile checkFile),
@@ -21,7 +21,8 @@ let
 in
 if schemaJSON != "" then
   lib.genAttrs (builtins.fromJSON schemaJSON) (path:
-    if catalog ? ${path} then registry.schema path else throw "unknown module")
+    if !(catalog ? ${path}) then throw "unknown module"
+    else if editor then registry.editorSchema path else registry.schema path)
 else if checkJSON != "" then
   let
     edited = builtins.fromJSON checkJSON;

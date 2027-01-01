@@ -164,7 +164,8 @@ in
   # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
-  # The next matrix build adds new options and comments out removed ones.
+  # The editor previews new options. The next matrix build updates all saved modules.
+  # In system/security-manager, "bootBackfill": null inherits from main/host or defaults to 10.
 
   # What kind of machine this is (matrix/system/machine.nix), in plain values: the flake and the
   # other machines read it straight from this file. system: "nixos", "android" (a phone) or "nix";
@@ -245,6 +246,8 @@ in
   # matrix monitor --bar --json
   # Preview a paused security schedule alongside a running job.
   # matrix monitor --bar --json --demo
+  # Follow Caffeine on one reachable device. Add --demo for one offline sample.
+  # matrix monitor --caffeine --host logos --json
   # Read local CPU, GPU and battery temperatures in Celsius for a panel.
   # matrix monitor --temperatures --json
   # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.
@@ -476,15 +479,15 @@ in
   # ---- matrix/system/security-manager ----------------------------------
   # services.security-manager.bootBackfill = 10;          # How many past boots to record on the watcher's first run
   # services.security-manager.logPath = "~/.local/share/matrix/<host>-network_device_log.json";  # File every watcher event is appended to, one JSON record per line
-  # services.security-manager.namesPath = "~/.local/share/matrix/security-manager/<host>-network_device_names.json";  # Friendly names for MAC addresses
+  # services.security-manager.namesPath = "<stateDir>/<host>-network_device_names.json";  # Friendly names for MAC addresses
   # services.security-manager.networkScanInterval = "5min";  # How often the network-device watcher scans the local network
   # services.security-manager.notify.enable = true on a host that imports the desktop;  # Pop up every security alert, from every machine, on this desktop
-  # services.security-manager.proton-key-vault = <host Proton key or main_free on a Matrix VPN client>;  # Vault key for automatic Proton WireGuard on untrusted Wi-Fi
+  # services.security-manager.proton-key-vault = <host key with NetworkManager, then key-wireguard-proton-main_free on Matrix VPN clients>;  # Vault key for automatic Proton WireGuard on untrusted Wi-Fi
   # services.security-manager.protonAutoConnect = true;    # Connect Proton VPN on untrusted Wi-Fi by default
   # services.security-manager.retryDelay = "10s";         # How long to wait before restarting a watcher that failed
   # services.security-manager.stateDir = "~/.local/share/matrix/security-manager";  # Where the device inventory lives
-  # services.security-manager.statePath = "~/.local/share/matrix/security-manager/<host>-network_devices.json";  # This host's device inventory: first seen, last seen, join count
-  # services.security-manager.user = "<user>";            # Who owns the watchers' state files
+  # services.security-manager.statePath = "<stateDir>/<host>-network_devices.json";  # This host's device inventory: first seen, last seen, join count
+  # services.security-manager.user = <the host's main user>;  # Who owns the watchers' state files
   # services.security-manager.watchers = [ "access" "boot" "build" "network-device" "password" ];  # Which watchers to run
 
   # ---- matrix/system/ssh-link ------------------------------------------
@@ -1655,7 +1658,7 @@ in
     # services.vdirsyncer-sync.sequential = true;         # Sync one calendar at a time instead of all at once
 
     # ---- matrix/home/zsh -----------------------------------------------
-    # programs.zsh.machines = { };                        # Every machine, by name, as matrix/helpers/host-data.nix gives them from…
+    # programs.zsh.machines = { };                        # Machines used for ssh-<machine> shortcuts
 
     # ---- modules/home-manager/apps/anythingllm -------------------------
     # programs.anythingllm.package = <the AnythingLLM AppImage, wrapped to run on NixOS>;  # The AnythingLLM build; a host may set a copy that uses the DPI proxy

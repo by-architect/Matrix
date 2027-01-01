@@ -280,6 +280,8 @@ The `securityUpdates` field reports whether automatic security updates are pause
 
 Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
 
+Run `matrix monitor --caffeine --host logos --json` to follow one device. Matrix checks DMS idle inhibition on desktops and the screen timeout on Android every eight seconds. It reads the current device locally and uses one SSH connection for a permitted remote device. Each JSON line contains `host` and `caffeine` (`true`, `false` or `null` when unavailable). Clear the indicator when the stream ends. Add `--demo` for one offline sample.
+
 #### File activity across machines
 
 Run `matrix monitor --tab files --json` to follow FCT on this machine and permitted NixOS hosts over Matrix's SSH connections. Use `matrix monitor --tab files --json --demo` for an offline preview. The local `--bar` stream remains independent.
@@ -2302,7 +2304,9 @@ After migration, `main/host` contains the root Nix module, any previous extra mo
 
 Matrix checks syntax on save and imports the module at build time. Normal Nix module merging applies. Before migration this is an optional extra module that can be removed by clearing the buffer. Its source stays in the same vault document, hidden from the JSONC editors. A pull writes a private `.nix` file beside the local vault cache. Anyone who can change that host note can supply code to the build. Treat it as trusted source, keep secrets out of it, and use `main/matrix` for settings other machines need before module evaluation.
 
-The module command opens only that module. When you first open it, Matrix reads its editable options from the Nix declarations in `~/Matrix`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
+The module command opens only that module. Each time you open it, Matrix checks the editable options in `~/Matrix` and previews missing defaults alongside your saved values. The header tells you whether the module is saved or new. Some modules only expose `enabled`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
+
+A saved `null` leaves the choice to `main/host` or the Nix module. Temporary comments show the module default when available. For example, `"bootBackfill": null /* Default 10 */` in `system/security-manager` still uses a value set in `main/host`. Replace `null` with a number to override it. In `zsh`, `machines` controls SSH shortcuts. Keep `null` to inherit the host's machine map or enter `{}` to clear it. The editor never runs the host's Nix code to compute these hints. Closing without edits leaves saved modules unchanged.
 
 For example, run `matrix vault key add demo` to store a token privately. In `matrix config workstation glab`, use the key’s name or its Vaultwarden item ID in the `-vault` field.
 
@@ -2341,6 +2345,10 @@ Lists show names from the local copy without revealing values. Run `matrix vault
 | `matrix vault item list` | See Matrix items and their field names, including host and service notes. |
 | `matrix vault item add service-demo key` | Create a note with a hidden field. Use `item edit service-demo key` to change it. |
 | `matrix vault item remove service-demo` | Move the item to the trash after confirmation. |
+| `matrix vault clipboard --json` | List cached login and card IDs, names, kinds and available fields without their values. |
+| `matrix vault clipboard --copy ID password` | Copy one field by ID. Logins support `user` and `password`. Cards support `number`, `code` and `date` (MM/YY). |
+
+Both clipboard commands work offline and skip archived items. Copying sends the value directly to `wl-copy --sensitive`. Clipboard managers can ignore that hint. Replace the clipboard after pasting if needed.
 
 Removing an item asks for confirmation unless you pass `--yes`.
 
@@ -2434,7 +2442,7 @@ Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.co
 Nixup installs stable GitHub releases and checks the developer's signing certificate.
 Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
 
-Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) installs both apps, assigns Home to Omalauncher and stages the [Nextcloud task widget](#nextcloud-tasks-on-logos) and its layout. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
+Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) assigns Home to Omalauncher and adds Linkstow from ByArchitect and Rufin from F-Droid. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
 
 Use `programs.omalauncher.files` to prepare an OWL face or TOML settings.
 Each key is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
@@ -2449,9 +2457,23 @@ programs.omalauncher.files = {
 
 The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets out of the profile.
 
-### Nextcloud tasks on Logos
+### Home search on Logos
 
-With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset installs a single task widget after the first unlock and launch of Omalauncher. The drawer, controls, wallpapers and fallback launcher stay available. The widget uses Android's HTTP and input controls. You can skip the Arch download.
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right to see Nextcloud Tasks full screen on the left. The right page shows the wallpaper. All three pages use full-screen faces so the stock agent, microphone and recent strip stay off Home. The preset disables swipe-up and denies microphone and call log permissions. It keeps the stock drawer files for restoration. The pages run without Arch.
+
+The [Apps face](modules/android/apps/omalauncher/logos-apps.owl) keeps three rows in a fixed order.
+
+1. Aurora Store, F-Droid, Neo Store, Nixup, App Manager, Operator
+2. Dejavu, Linkstow, Element, Element X
+3. Documents (ONLYOFFICE), Nextcloud, Rufin
+
+Tap **All apps** to browse, or type an app name and press Enter to open the highlighted match. **Clear** returns to the shortcuts.
+
+Type `call ` followed by part of a name or phone number. Search uses Android contacts on the phone. The bar selects a single match automatically. For multiple matches, tap a number or keep typing. **Enter or the keyboard's Send key requests an immediate phone call to the displayed number.** To test without calling, tap **Check**. It checks permissions, the saved number, the unlocked foreground launcher and Android's call handler. A successful check cannot guarantee that the carrier will connect the call.
+
+Omalauncher 2.5 allows its own direct call action only on a tap or long press. For Enter, Nixup runs `logos-calls` as a separate user on `127.0.0.1:18762` with its own HTTPS pairing. Only the selected contact ID and number go to this service on Check or Enter. The root worker `logos-dial` accepts requests over a local Unix socket from that service's UID. It checks the launcher's Contacts and Phone grants and checks user 0's contacts database read-only before requesting Android's `ACTION_CALL`. It rejects stale requests, service codes and numbers outside 7–15 digits. Calls have an eight-second cooldown and never retry automatically. Android may still ask which SIM to use.
+
+### Nextcloud tasks on Logos
 
 - Tap the list heading to switch lists. Type a title and press **Add** or Return.
 - Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
@@ -2459,11 +2481,11 @@ With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configure
 - The widget checks Nextcloud every 15 seconds while active. Pull down or tap **Refresh** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
 - Offline, the widget keeps the last result in memory. It does not queue writes. If the server did not confirm a change, refresh before retrying. If a task changed elsewhere, cancel the edit and reopen it.
 
-Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs the private widget copy with the local HTTPS certificate and a token. **Do not share the installed OWL file.** Share the template from this checkout instead.
+Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs each private client with its own local HTTPS certificate and token. **Keep the installed Apps and Tasks OWL files private.** Share the templates from this checkout.
 
 In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
 
-Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves `home/.layout.before-matrix` in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout, page preferences and swipe-up gesture in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 
