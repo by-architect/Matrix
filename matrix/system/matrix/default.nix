@@ -631,7 +631,7 @@ let
         items = [
           { action = "build [host]"; desc = "Pull main in ~/Matrix and rebuild on the chosen host (default here)"; }
           { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
-          { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
+          { action = "security-update [host]"; desc = "Check for security fixes or pause scheduled checks with --pause [hours]"; }
           { action = "clean [host]"; desc = "Clean up Nix, temporary files and Docker. Use --dry-run to preview or --report to see disk usage."; }
           { action = "<any of these> --stop"; desc = "Stop the job running on the chosen host. For example, matrix build --stop also stops an update."; }
           { action = "<any of these> --stop-force"; desc = "Use the original command to interrupt even during installation. This can leave the system partly configured."; }
@@ -696,6 +696,8 @@ let
       inherit name;
       usage = if name == "clean"
         then "matrix clean [host] [[--deep | --openshell] [--dry-run] | --report | --stop | --stop-force | --log]"
+        else if name == "security-update"
+        then "matrix security-update [host] [--pause [hours] | --resume | --status | --stop | --stop-force | --log]"
         else "matrix ${name} [host] [--stop | --stop-force | --log]";
       description = {
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
@@ -731,10 +733,12 @@ let
         } ++ lib.optional (name == "clean" && cfg.cleanAbovePercent != null) {
           action = "automatic";
           desc = "Run routine cleanup once when / exceeds ${toString cfg.cleanAbovePercent}% used. If busy, check again next minute. Keep the home Trash.";
-        } ++ lib.optional (name == "security-update") {
-          action = "timer";
-          desc = "The timer defers on resource pressure or expensive local builds (exit 75). Use --log for the reason. A manual run keeps the security checks.";
-        } ++ lib.optional (name != "clean") {
+        } ++ lib.optionals (name == "security-update") [
+          { action = "--pause [hours]"; desc = "Skip scheduled checks for one hour by default, or use --pause 4 for four hours. Running jobs and manual checks continue."; }
+          { action = "--status"; desc = "Show whether scheduled checks are paused and when the pause expires on this host."; }
+          { action = "--resume"; desc = "Clear the pause early. Checks resume at the next scheduled time."; }
+          { action = "timer"; desc = "The timer defers on resource pressure or expensive local builds (exit 75). Use --log for the reason. A manual run keeps the security checks."; }
+        ] ++ lib.optional (name != "clean") {
           action = "resources";
           desc = "The Nix daemon has separate CPU, RAM and swap limits from pmc.slice. They apply to manual and scheduled builds.";
         } ++ lib.optional (name != "clean") {

@@ -165,7 +165,8 @@
       # Check the destination before touching the checkout. Never forward
       # the command again if an address points at the wrong machine.
       if [[ $# -lt 3 || $# -gt 5 || $2 != "$CURRENT_HOST" || ! $3 =~ ^(build|clean|update|security-update)$ ||
-        ( $# -ge 4 && ! $4 =~ ^--(stop|stop-force|log|deep|openshell|report|dry-run)$ ) ||
+        ( $# -ge 4 && ! $4 =~ ^--(stop|stop-force|log|deep|openshell|report|dry-run)$ &&
+          ! ( $3 == security-update && $4 =~ ^--(pause=[1-9][0-9]{0,9}|resume|status)$ ) ) ||
         ( $# == 5 && ( $5 != --dry-run || ! $4 =~ ^--(deep|openshell)$ ) ) ]]; then
         fail "Invalid Matrix request for $CURRENT_HOST."
         exit 2

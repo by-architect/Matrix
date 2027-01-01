@@ -143,6 +143,41 @@
     esac
   }
 
+  # The start lock serializes changes with timer ticks. Keep the timer
+  # armed so expiry also works after a reboot or a missed check.
+  security_schedule() {
+    local request="$1" file="$BUILD_DIR/security-paused-until" now expires=0 hours
+    now=$(date +%s)
+    case "$request" in
+      --pause=*)
+        hours="''${request#--pause=}"
+        expires=$((now + hours * 3600))
+        printf '%s\n' "$expires" > "$file.tmp"
+        mv -f -- "$file.tmp" "$file"
+        ;;
+      --resume)
+        rm -f -- "$file"
+        echo "Pause cleared on $CURRENT_HOST. The next scheduled check can run."
+        return 0
+        ;;
+      *)
+        if [[ -f $file ]]; then
+          if ! read -r expires < "$file" || [[ ! $expires =~ ^[1-9][0-9]{0,13}$ ]]; then
+            fail "Invalid security update pause on $CURRENT_HOST. Clear it with matrix security-update --resume."
+            return 1
+          fi
+          if (( expires <= now )); then rm -f -- "$file"; fi
+        fi
+        ;;
+    esac
+    if (( expires > now )); then
+      echo "Automatic security updates on $CURRENT_HOST paused until $(date -d "@$expires" '+%F %T %Z')."
+      if [[ -z $request ]]; then return 75; fi
+    elif [[ $request == --status ]]; then
+      echo "Automatic security updates on $CURRENT_HOST are not paused."
+    fi
+  }
+
   follow_build() {
     local action="$1" host="$2" phone="$3" origin="$4" mode="$5"
     local log="" pid rc kind=build running=""
@@ -154,13 +189,20 @@
     # the worker, not to this lock or any of the log readers.
     exec 9>>"$BUILD_DIR/start.lock"
     flock 9
+    if [[ $action == security-update ]]; then
+      if [[ -n $mode ]]; then
+        security_schedule "$mode"
+        return
+      elif [[ $origin == local && ''${MATRIX_AUTO_SECURITY:-} == 1 ]]; then
+        origin=automatic
+        security_schedule "" || return $?
+      fi
+    fi
     use_worker
     pid="$(build_pid)"
     if [[ $action == clean && $origin == local && ''${MATRIX_AUTO_CLEAN:-} == 1 ]]; then
       origin=automatic
       mode=""
-    elif [[ $action == security-update && $origin == local && ''${MATRIX_AUTO_SECURITY:-} == 1 ]]; then
-      origin=automatic
     fi
     if [[ -n $pid ]]; then
       { read -r log; read -r running; } < "$BUILD_CURRENT" || true
@@ -199,11 +241,32 @@
   cmd_build() {
     # On the destination of an SSH request, host also equals CURRENT_HOST.
     # Keep the origin explicit so only a local deep clean empties home Trash.
-    local origin="$1" action="$2" option="" mode="" preview="" arg
+    local origin="$1" action="$2" option="" mode="" preview="" arg hours
     local -a words=()
     shift
-    for arg in "$@"; do
+    while (( $# )); do
+      arg="$1"
+      shift
       case "$arg" in
+        --pause | --pause=* | --resume | --status)
+          if [[ $action != security-update || -n $mode ]]; then
+            fail "Use --pause [hours], --resume or --status with matrix security-update."
+            return 2
+          fi
+          mode="$arg"
+          if [[ $arg == --pause* ]]; then
+            hours="''${arg#--pause=}"
+            if [[ $arg == --pause ]]; then
+              hours=1
+              if [[ ''${1:-} =~ ^[0-9] ]]; then hours="$1"; shift; fi
+            fi
+            if [[ ! $hours =~ ^([1-9][0-9]{0,9})h?$ ]]; then
+              fail "Specify a positive whole number of hours for --pause."
+              return 2
+            fi
+            mode="--pause=''${BASH_REMATCH[1]}"
+          fi
+          ;;
         --stop | --stop-force | --log)
           if [[ -n $option && $option != "$arg" ]]; then
             fail "Use only one of --stop, --stop-force or --log."
@@ -226,7 +289,7 @@
       esac
     done
     if [[ ( -n $option && -n $mode$preview ) || ( $mode == --report && -n $preview ) ]]; then
-      fail "Use --report, --log, --stop or --stop-force on its own."
+      fail "Use a single action. See matrix $action --help."
       return 2
     fi
     set -- "''${words[@]}"

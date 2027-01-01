@@ -660,6 +660,68 @@ class MatrixBuild(unittest.TestCase):
         read_delta(feed.read_bytes(), records, 40)
         self.assertEqual(records, {})
 
+    def test_security_pause_defaults_to_one_hour_and_only_skips_timer_jobs(self):
+        self.security_fixture()
+        (self.root / "before").write_text("[]")
+        directory = self.local / ".local/state/matrix/builds"
+        pause = directory / "security-paused-until"
+        start = int(time.time())
+        output = self.call("security-update", "--pause")
+        self.assertIn("paused until", output)
+        self.assertTrue(start + 3600 <= int(pause.read_text()) <= int(time.time()) + 3600)
+        self.assertEqual(self.call("security-update", "--status"), output)
+        self.assertEqual(self.call("security-update", MATRIX_AUTO_SECURITY="1", code=75), output)
+        self.assertFalse((directory / "current").exists())
+        self.assertFalse((self.local / "calls").exists())
+        self.call("security-update", SCAN_RC="0")
+        self.assertIn("vulnix", (self.local / "calls").read_text())
+        self.assertTrue(pause.exists())
+        pause.write_text(f"{int(time.time()) - 1}\n")
+        self.call("security-update", MATRIX_AUTO_SECURITY="1", SCAN_RC="0")
+        self.assertFalse(pause.exists())
+        self.assertIn("not paused", self.call("security-update", "--status"))
+
+    def test_pause_does_not_join_or_stop_an_active_security_update(self):
+        self.security_fixture()
+        self.write_plan()
+        hold = self.hold(self.local, "hold-build")
+        job = self.start(self.local, f"building {self.local.name}", "security-update", MATRIX_AUTO_SECURITY="1")
+        self.assertIn("paused until", self.call("security-update", "--pause", "2h"))
+        self.assertIn("paused until", self.call("security-update", MATRIX_AUTO_SECURITY="1", code=75))
+        self.assertIsNone(job.poll())
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
+        self.assertIn("paused until", self.call("security-update", "--status"))
+
+    def test_remote_pause_replaces_deadline_and_resume_only_clears_target(self):
+        pause = self.remote / ".local/state/matrix/builds/security-paused-until"
+        self.call("security-update", "--pause")
+        for args, hours in [(("--pause", "4"), 4), (("--pause=2h",), 2)]:
+            start = int(time.time())
+            self.assertIn("mjolnir paused until", self.call("security-update", "mjolnir", *args))
+            self.assertTrue(start <= int(pause.read_text()) - hours * 3600 <= int(time.time()))
+        self.assertIn("paused until", self.call("security-update", "mjolnir", "--status"))
+        self.call("security-update", "mjolnir", "--resume")
+        self.assertFalse(pause.exists())
+        self.assertIn("not paused", self.call("security-update", "mjolnir", "--status"))
+        self.assertIn("paused until", self.call("security-update", "--status"))
+        self.assertFalse((self.remote / "calls").exists())
+
+    def test_invalid_pause_never_runs_a_job_or_changes_the_deadline(self):
+        self.call("security-update", "--pause")
+        pause = self.local / ".local/state/matrix/builds/security-paused-until"
+        saved = pause.read_text()
+        for args in [("build", "--pause"), ("clean", "--resume"), ("update", "--status"),
+                     ("security-update", "--pause", "--stop"), ("security-update", "--pause", "--resume"),
+                     ("security-update", "--pause", "0"), ("security-update", "--pause", "-2"),
+                     ("security-update", "--pause", "1.5"), ("security-update", "mjolnir", "--pause=1;echo"),
+                     ("security-update", "--pause=99999999999999999999"), ("security-update", "phone", "--pause"),
+                     ("--on-host", self.local.name, "security-update", "--pause=2;echo")]:
+            with self.subTest(args=args):
+                self.call(*args, code=2)
+        self.assertEqual(pause.read_text(), saved)
+        self.assertFalse((self.local / "calls").exists())
+
     def write_plan(self, *names, count=None):
         count = len(names) if count is None else count
         messages = []

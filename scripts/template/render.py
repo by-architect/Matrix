@@ -516,6 +516,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # arrived and the MAC addresses recorded on the local link. No fix yet
   # lists open reports, then recent security updates in green.
   # The timer waits under resource pressure and defers expensive local builds.
+  # Skip scheduled checks for one hour with matrix security-update --pause
+  # or four hours with --pause 4. Use --status to check and --resume to end it.
   # Review matrix security-update --log and run matrix security-update by hand
   # if a fix keeps waiting for the binary cache.
   # services.matrix.securityUpdates.enable = true;

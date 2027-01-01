@@ -286,7 +286,13 @@ The active NixOS hosts enable automatic security updates. The Matrix module also
 | Last scheduled run | `journalctl --user -u matrix-security-update.service -n 80` |
 | Which hosts started installing security fixes and for which packages | `matrix log security-update` |
 | Check now or follow a running job | `matrix security-update` |
+| Pause automatic checks for one hour | `matrix security-update --pause` |
+| Pause automatic checks for four hours on another host | `matrix security-update mjolnir --pause 4` |
+| See when the pause expires | `matrix security-update --status` |
+| Clear the pause early | `matrix security-update --resume` |
 | Packages with a known problem and no fix yet | `matrix security shield packages`, or the Security tab of `matrix monitor` |
+
+The pause applies to future scheduled checks on the selected host. It survives reboots. Repeating `--pause` sets a new deadline from now. Use a positive whole number of hours. The timer stays armed and checks resume at the next scheduled time after the pause expires or you run `--resume`. A skipped check writes its deadline to the service journal and leaves previous build logs intact. Manual checks still work. An existing job continues until it finishes or you stop it with `matrix security-update --stop`.
 
 The three most recent checks have their own `~/.local/state/matrix/builds/security-*.log` files. During an automatic update, `matrix build` and `matrix update` both follow that same log. Run the original command again after the job finishes if you still need it.
 
