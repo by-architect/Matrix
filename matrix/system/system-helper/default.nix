@@ -6,10 +6,18 @@ let
   name = config.networking.hostName;
   net = (import ../../helpers/network-helper.nix { }).forHost name;
   cfg = config.services.openshell;
+  web = config.lib.matrixPublicWeb;
+  # OpenShell removes proxy variables on entry. curl and Git read their
+  # own settings even when pmc puts their store binaries first on PATH.
+  glab = pkgs.writeShellScriptBin "glab" ''
+    export HTTP_PROXY=${web.proxy} HTTPS_PROXY=${web.proxy} GLAB_GIT_PROTOCOL=https
+    exec ${lib.getExe pkgs.glab} "$@"
+  '';
   testVM = config.services ? test-vm && config.services.test-vm.user == cfg.user;
   testAccess = "/sandbox/.matrix-test";
   root = "/var/lib/matrix-system-helper";
-  socket = "matrix-system-helper.socket";
+  sockets = [ "matrix-system-helper.socket" "matrix-system-helper-read.socket" ]
+    ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-vm.socket" ];
   storageGroup = "matrix-system-helper";
   home = config.users.users.${cfg.user}.home;
   profile = config.home-manager.users.${cfg.user} or { };
@@ -35,12 +43,42 @@ let
   )) (lib.filterAttrs (_: peer: peer.nixos || peer.seraph) net.reachable);
   hasPhone = lib.any (peer: peer.system == "android") (lib.attrValues reachable);
   settings = pkgs.writeText "system-helper-hosts.json" (builtins.toJSON { inherit name reachable; });
+  listener = file: {
+    wantedBy = [ "sockets.target" ];
+    listenStreams = [ "${root}/${file}.sock" ];
+    socketConfig = {
+      Accept = true;
+      SocketUser = cfg.user;
+      SocketMode = "0600";
+      DirectoryMode = "0711";
+      MaxConnections = 4;
+    };
+  };
+  restrictions = {
+    User = cfg.user;
+    StandardInput = "socket";
+    StandardOutput = "socket";
+    StandardError = "journal";
+    RuntimeMaxSec = 75;
+    Nice = 10;
+    IOSchedulingClass = "idle";
+    NoNewPrivileges = true;
+    CapabilityBoundingSet = "";
+    ProtectSystem = "strict";
+    ProtectHome = "read-only";
+    PrivateDevices = true;
+    ProtectKernelTunables = true;
+    ProtectControlGroups = true;
+    RestrictNamespaces = true;
+    InaccessiblePaths = [ "-/run/matrix-vault" "-/var/lib/matrix-vault" "-/run/docker.sock" "-/nix/var/nix/daemon-socket" ];
+    IPAddressDeny = "any";
+  };
   client = program: pkgs.writeScriptBin program
     ("#!${pkgs.python3}/bin/python3 -I\n" + builtins.readFile ./client.py);
 in
 {
   imports = [
-    ../matrix ../../../modules/server/openshell
+    ../matrix ../public-web.nix ../../../modules/server/openshell
     (import ./storage.nix { inherit storageGroup home; })
   ];
 
@@ -63,12 +101,23 @@ in
     proxyKey = lib.mkDefault (config.services.cliproxyapi.apiKey or null);
     shells = [ {
       name = "config";
-      packages = [ (client "system-helper") (client "matrix") ] ++ (with pkgs; [
-        dockerTools.usrBinEnv git neovim ripgrep findutils gnugrep gnused gawk diffutils
+      # Anonymous public access, even on hosts without a GitLab vault entry.
+      autoCredentials = false;
+      packages = [ (client "system-helper") (client "matrix") glab ] ++ (with pkgs; [
+        dockerTools.usrBinEnv curl git neovim ripgrep findutils gnugrep gnused gawk diffutils
         jq python3 nix nixfmt shellcheck
       ]) ++ (manager.sandboxPackages or [ ])
         ++ lib.optional testVM (import ../matrix-test/client.nix { inherit pkgs lib; access = testAccess; })
+        # Shells with providers already include the CA bundle.
+        ++ lib.optional (cfg.proxyKey == null) pkgs.dockerTools.caCertificates
         ++ lib.optionals (cfg.proxyKey != null) [ pkgs.codex cfg.claudePackage ];
+      tcp = {
+        curl = web.connection (lib.getExe pkgs.curl);
+        # Git's HTTPS helper is a symlink to the HTTP binary. The packaged
+        # GitLab client also execs a separate binary after setting defaults.
+        git = web.connection "${pkgs.git}/libexec/git-core/git-remote-http";
+        glab = web.connection "${pkgs.glab}/bin/.glab-wrapped";
+      };
       skills = [ ../../skills/matrix ../../shell-skills/system-helper ];
       readOnlySkills = [ "system-helper" ];
       agentInstructions = ''
@@ -77,6 +126,8 @@ in
         Use pmc limited for local checks. Leave host builds and activation to the user.
         Read /sandbox/skills/system-helper/SKILL.md before diagnosing a host.
         The local host's checkout at /sandbox/Matrix is read-only and may differ.
+        Use system-helper read /absolute/path for a requested host file, including a mounted Matrix path picker file.
+        It prints a private temporary copy's path. Keep private data out of the checkout and reports.
         Use only system-helper and the two matrix --log commands for host checks.
         Give the user commands for live repairs to run outside this shell.
       '' + lib.optionalString testVM ''
@@ -89,6 +140,10 @@ in
       '';
       environment = {
         LANG = "C.UTF-8";
+        CURL_HOME = "${pkgs.writeTextDir ".curlrc" "proxy = ${web.proxy}\n"}";
+        GIT_CONFIG_COUNT = "1";
+        GIT_CONFIG_KEY_0 = "http.proxy";
+        GIT_CONFIG_VALUE_0 = web.proxy;
         NIX_PATH = "nixpkgs=${pkgs.path}";
         NIX_CONF_DIR = "${nixConf}";
         NIX_CONFIG = "experimental-features = nix-command flakes";
@@ -116,20 +171,22 @@ in
   # receiver. Replacing a socket leaves the directory mount usable.
   config.environment.systemPackages = [ (client "matrix-system-helper-local") ];
   config.systemd.tmpfiles.rules = [ "d ${root} 0711 root root -" ];
-  config.systemd.sockets.matrix-system-helper = {
-    wantedBy = [ "sockets.target" ];
-    listenStreams = [ "${root}/check.sock" ];
-    socketConfig = {
-      Accept = true;
-      SocketUser = cfg.user;
-      SocketMode = "0600";
-      DirectoryMode = "0711";
-      MaxConnections = 4;
+  config.systemd.sockets.matrix-system-helper = listener "check";
+  # Only the config shell gets this local reader. It has no SSH receiver,
+  # diagnostic groups or access to the privileged storage workers.
+  config.systemd.sockets.matrix-system-helper-read = listener "read";
+  config.systemd.services."matrix-system-helper-read@" = {
+    description = "Read one local file for the Matrix config shell";
+    serviceConfig = restrictions // {
+      ExecStart = "${pkgs.python3}/bin/python3 -I ${./read_file.py}";
+      PrivateNetwork = true;
+      RestrictAddressFamilies = [ "AF_UNIX" ];
     };
   };
   config.systemd.services.matrix-openshell-shell-config = {
-    after = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-vm.socket" ];
-    requires = [ socket ] ++ lib.optionals testVM [ "matrix-test.socket" "matrix-test-vm.socket" ];
+    after = sockets ++ [ web.unit ];
+    wants = [ web.unit ];
+    requires = sockets;
   };
   config.systemd.services."matrix-system-helper@" = {
     description = "Read diagnostics for one system-helper request";
@@ -138,26 +195,9 @@ in
       config.systemd.package config.services.matrix.package
     ];
     environment.HOME = home;
-    serviceConfig = {
+    serviceConfig = restrictions // {
       ExecStart = "${pkgs.python3}/bin/python3 -I ${./host.py} ${settings}";
-      User = cfg.user;
       SupplementaryGroups = [ "systemd-journal" storageGroup ];
-      StandardInput = "socket";
-      StandardOutput = "socket";
-      StandardError = "journal";
-      RuntimeMaxSec = 75;
-      Nice = 10;
-      IOSchedulingClass = "idle";
-      NoNewPrivileges = true;
-      CapabilityBoundingSet = "";
-      ProtectSystem = "strict";
-      ProtectHome = "read-only";
-      PrivateDevices = true;
-      ProtectKernelTunables = true;
-      ProtectControlGroups = true;
-      RestrictNamespaces = true;
-      InaccessiblePaths = [ "-/run/matrix-vault" "-/var/lib/matrix-vault" "-/run/docker.sock" "-/nix/var/nix/daemon-socket" ];
-      IPAddressDeny = "any";
       # Only the request service talks to the host's existing ADB server.
       IPAddressAllow = lib.mapAttrsToList (_: peer: peer.ip) reachable
         ++ lib.optional hasPhone "127.0.0.1/32";

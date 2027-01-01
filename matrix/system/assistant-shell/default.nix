@@ -34,23 +34,9 @@ let
     cd /sandbox/work || exit 1
     exec ${python}/bin/python3 -Es ${src}/shell_agent.py ${settings} "$@"
   '';
-  # The project proxy can reach the host's ADB server. Give curl a
-  # separate public-web-only proxy so it cannot circumvent the phone API.
-  webPort = 3130;
-  webConfig = pkgs.writeText "assistant-web.json" (builtins.toJSON {
-    log.level = "warn";
-    inbounds = [ { type = "http"; listen = "127.0.0.1"; listen_port = webPort; } ];
-    dns.servers = [ { type = "local"; tag = "local"; } ];
-    route.rules = [
-      { port = [ 80 443 ]; invert = true; action = "reject"; }
-      { action = "resolve"; }
-      { ip_is_private = true; action = "reject"; }
-      { ip_cidr = [ "100.64.0.0/10" "169.254.0.0/16" "fe80::/10" ]; action = "reject"; }
-    ];
-    outbounds = [ { type = "direct"; } ];
-  });
+  web = config.lib.matrixPublicWeb;
   curl = pkgs.writeShellScriptBin "curl" ''
-    exec ${lib.getExe pkgs.curl} --proxy http://host.openshell.internal:${toString webPort} "$@"
+    exec ${lib.getExe pkgs.curl} --proxy ${web.proxy} "$@"
   '';
   deviceClient = name: pkgs.writeScriptBin name
     ("#!${pkgs.python3}/bin/python3 -I\n" + builtins.readFile ./device_client.py);
@@ -76,7 +62,7 @@ let
   };
 in
 {
-  imports = [ ../../../modules/server/agent ../../../modules/server/openshell ];
+  imports = [ ../public-web.nix ../../../modules/server/agent ../../../modules/server/openshell ];
 
   options.services.agent.phoneAddress = lib.mkOption {
     type = lib.types.nonEmptyStr;
@@ -92,7 +78,7 @@ in
     services.agent.shellSocket = "${root}/state/assistant.sock";
     services.agentTools.assistant = {
       inherit (cfg) model endpoint apiKey httpTimeout;
-      webProxy = "http://127.0.0.1:${toString webPort}";
+      webProxy = "http://127.0.0.1:${toString web.port}";
     };
 
     # Keep the server's socket in a separate directory the worker cannot
@@ -121,14 +107,6 @@ in
     systemd.services.matrix-server-assistant = lib.mkIf (config.services ? assistant) frontEnd;
     systemd.services.matrix-server-voice = lib.mkIf (config.services ? voice) frontEnd;
 
-    systemd.services.matrix-assistant-web = {
-      description = "Public web access for the assistant";
-      serviceConfig = {
-        ExecStart = "${lib.getExe pkgs.sing-box} run -c ${webConfig}";
-        DynamicUser = true;
-        Restart = "on-failure";
-      };
-    };
     # Only the host handles ADB. Keep its keys, private network and raw
     # command interface out of the shell, including manual sessions.
     systemd.services.matrix-assistant-adb = {
@@ -170,8 +148,8 @@ in
       };
     };
     systemd.services.matrix-openshell-shell-assistant = {
-      after = [ socket "matrix-assistant-device.socket" "matrix-assistant-adb.service" "matrix-assistant-web.service" ];
-      wants = [ socket "matrix-assistant-device.socket" "matrix-assistant-adb.service" "matrix-assistant-web.service" ];
+      after = [ socket "matrix-assistant-device.socket" "matrix-assistant-adb.service" web.unit ];
+      wants = [ socket "matrix-assistant-device.socket" "matrix-assistant-adb.service" web.unit ];
     };
     services.openshell.shells = [ {
       name = "assistant";
@@ -183,7 +161,7 @@ in
         pkgs.jq pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.python3 pkgs.tzdata
       ] ++ lib.optional phoneMpd (deviceClient "mpc") ++ import ./fct.nix { inherit pkgs lib state; };
       tcp = {
-        web = { binary = lib.getExe pkgs.curl; host = "host.openshell.internal"; port = webPort; };
+        web = web.connection (lib.getExe pkgs.curl);
       };
       environment = {
         LANG = "C.UTF-8";

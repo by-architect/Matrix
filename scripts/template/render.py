@@ -483,6 +483,10 @@ EVERY_MACHINE_SETTINGS = r'''
   # matrix shell config --path Matrix/branches/main to edit that branch.
   # The host's ~/Matrix stays read-only at /sandbox/Matrix for comparison.
   # Inside, use system-helper hosts and system-helper journalctl -b -p err.
+  # Read a host file with system-helper read /etc/os-release. It prints a private
+  # copy's path and also works for files on mounted devices in the path picker.
+  # curl, Git and glab can reach public sites on ports 80 and 443.
+  # Try curl -fsSI https://example.org/ inside the config shell.
   # For an allowed phone, use system-helper --host PHONE sm list-volumes all
   # or system-helper --host PHONE adb nixup log mpd over an existing ADB connection.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.

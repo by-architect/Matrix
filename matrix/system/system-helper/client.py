@@ -2,12 +2,15 @@
 
 import json
 import os
+import re
+import shutil
 import socket
 import sys
 import tempfile
 
 
 HELP = """Usage: system-helper hosts
+       system-helper read /absolute/host/path
        system-helper [--host NAME] COMMAND ...
        matrix build [NAME] --log
        matrix update [NAME] --log
@@ -15,6 +18,12 @@ HELP = """Usage: system-helper hosts
 Omit --host for this machine. Use only a name from 'system-helper hosts'.
 Edit the selected checkout under /sandbox/Projects/Matrix/branches in matrix shell config.
 Read the local host's ~/Matrix at /sandbox/Matrix (read-only), even when checking a peer.
+
+Local files
+  read PATH    Print the path of a private, read-only copy in the shell's /tmp.
+    Use an absolute path to a regular file readable by the host user, including
+    files on mounted devices under /run/user/UID/matrix-path-picker. No --host.
+    Remove the copy after use. Files may contain sensitive data.
 
 NixOS commands
   report    Show failed units, disk use and suggested commands to run yourself.
@@ -68,6 +77,25 @@ For a full disk, try system-helper df -h, system-helper du /var/lib and system-h
 Run live repairs yourself in a separate terminal on the affected machine."""
 
 
+def save_copy(stream, path, size):
+    suffix = os.path.splitext(path)[1]
+    if not re.fullmatch(r"\.[a-zA-Z0-9]{1,16}", suffix):
+        suffix = ""
+    with tempfile.NamedTemporaryFile(dir="/tmp", prefix="system-helper-", suffix=suffix,
+                                     delete=False) as copy:
+        try:
+            shutil.copyfileobj(stream, copy)
+            if copy.tell() != size:
+                raise ValueError("Incomplete or changed host file.")
+            copy.flush()
+            os.fchmod(copy.fileno(), 0o400)
+        except BaseException:
+            os.unlink(copy.name)
+            raise
+    print(copy.name)
+    return 0
+
+
 def query(path, request):
     with socket.socket(socket.AF_UNIX) as connection:
         connection.settimeout(90)
@@ -75,6 +103,10 @@ def query(path, request):
         connection.sendall(json.dumps(request).encode() + b"\n")
         with connection.makefile("rb") as stream:
             code, output = json.loads(stream.readline())
+            if isinstance(request, str):
+                if code:
+                    raise ValueError(output)
+                return save_copy(stream, request, output)
             if isinstance(output, int):
                 if (code or request[1:] not in (["screenshot"], ["adb", "screenshot"])
                         or not 0 < output <= 16 * 1024 * 1024):
@@ -105,6 +137,10 @@ def main(program, args):
     if args in ([], ["help"], ["--help"], ["-h"], ["matrix", "--help"]):
         print(HELP)
         return 0
+    if args[0] == "read":
+        if len(args) != 2 or not os.path.isabs(args[1]):
+            raise ValueError("Usage: system-helper read /absolute/host/path")
+        return query("/sandbox/.system-helper/read.sock", args[1])
     host = ""
     if args[0] == "--host" and len(args) >= 3:
         _, host, *args = args

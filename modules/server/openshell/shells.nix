@@ -85,6 +85,11 @@ let
         apply = map (path: if path.optional then path else removeAttrs path [ "optional" ]);
         description = "Host files and directories to share with this sandbox.";
       };
+      autoCredentials = mkOption {
+        type = types.bool;
+        default = true;
+        description = "Attach matching project credentials for installed tools.";
+      };
       providers = mkOption {
         type = types.listOf types.nonEmptyStr;
         default = [ ];
@@ -197,7 +202,8 @@ let
   # Only the selected tools get their settings and sign-ins.
   packageNames = shell: map lib.getName shell.packages;
   selected = shell: tool: builtins.elem tool (packageNames shell);
-  credentialsFor = shell: lib.filterAttrs (_: spec: selected shell spec.binary) cfg.projectCredentials;
+  signedIn = shell: tool: shell.autoCredentials && selected shell tool;
+  credentialsFor = shell: lib.filterAttrs (_: spec: signedIn shell spec.binary) cfg.projectCredentials;
   hasProgram = shell: program: lib.any
     (pkg: (pkg.meta.mainProgram or (lib.getName pkg)) == program) shell.packages;
   withTools = shell:
@@ -212,7 +218,7 @@ let
         }
         // lib.optionalAttrs (has "git") { GIT_CONFIG_SYSTEM = "/etc/gitconfig"; }
         // lib.optionalAttrs (selected shell "gh") { GH_NO_UPDATE_NOTIFIER = "1"; }
-        // lib.optionalAttrs (selected shell "glab") {
+        // lib.optionalAttrs (signedIn shell "glab") {
           GITLAB_HOST = cfg.projectCredentials.matrix-gitlab.host;
         }
         // lib.optionalAttrs (selected shell "claude-code") {
@@ -436,7 +442,7 @@ in
   config = {
     lib.matrixImages.shells = map ({ image, ... }: "${image.imageName}:${image.imageTag}") entries;
     services.openshell.projectCredentials = lib.mapAttrs (_: spec: lib.mkDefault spec)
-      (lib.filterAttrs (_: spec: lib.any (shell: selected shell spec.binary) cfg.shells) tools.credentials);
+      (lib.filterAttrs (_: spec: lib.any (shell: signedIn shell spec.binary) cfg.shells) tools.credentials);
     services.openshell.package = pkgs.writeShellApplication {
       name = "matrix-shell";
       runtimeInputs = [ cli pkgs.openssh pkgs.fzf pkgs.wl-clipboard pkgs.tmux ];

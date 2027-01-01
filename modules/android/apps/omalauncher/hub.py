@@ -5,22 +5,24 @@ import hmac
 import json
 import os
 import time
+import zoneinfo
 
 from aiohttp import web
 
 from catalog import Catalog
 from local import CONFIG, CONTROL, HUB, ask, check
 from pairing import pairing
+from today import Today
 
 ACCESS = {
-    "apps": {"players", "media", "awake", "quick"},
+    "apps": {"players", "media", "awake", "quick", "today"},
     "search": {"hosts", "sessions", "terminal", "catalog", "store"},
     "matrix": {"status", "prepare", "confirm"},
 }
-READS = {"players", "awake", "hosts", "sessions", "catalog", "status"}
+READS = {"players", "awake", "today", "hosts", "sessions", "catalog", "status"}
 
 
-def endpoint(secret):
+def endpoint(secret, today):
     config = json.loads(CONFIG.read_text())
     names = [{"name": name, "system": p["system"], "trusted": p["trusted"]}
              for name, p in config["peers"].items()]
@@ -39,6 +41,8 @@ def endpoint(secret):
         try:
             if op == "catalog":
                 result = await catalog.search(request.query["q"])
+            elif op == "today":
+                result = await today.read()
             elif op == "hosts":
                 result = dict(hosts=names)
             elif op == "status" and not names:
@@ -61,6 +65,8 @@ def endpoint(secret):
 if __name__ == "__main__":
     os.umask(0o077)
     context, token = pairing(HUB)
+    settings = json.loads(CONFIG.with_name("today.json").read_text())
+    zoneinfo.reset_tzpath([settings["zones"]])
     app = web.Application(client_max_size=2048)
-    app.router.add_route("*", "/{op}", endpoint(token))
+    app.router.add_route("*", "/{op}", endpoint(token, Today(settings["location"], HUB / "today.json")))
     web.run_app(app, host="127.0.0.1", port=18763, ssl_context=context, access_log=None)

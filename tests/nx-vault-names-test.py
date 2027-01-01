@@ -636,8 +636,9 @@ class VaultNames(unittest.TestCase):
         helper = {"enabled": True, "options": {"matrix": {"systemHelper": {"androidUi": ["logos"]}}}}
         self.config("nebuchadnezzar", "system-helper", stdin=json.dumps(helper))
         cards = ['Text { text: "My clock" }', 'Text { text: "Notes" }']
+        location = dict(name="Ankara", latitude=39.93, longitude=32.86, timeZone="Europe/Istanbul")
         self.config("logos", "omalauncher/logos", stdin=json.dumps({
-            "enabled": True, "options": {"programs": {"omalauncher": {"homeCards": cards}}}}))
+            "enabled": True, "options": {"programs": {"omalauncher": {"homeCards": cards, "homeLocation": location}}}}))
         writes = list(self.writes)
         for name in ("nebuchadnezzar", "logos"):
             with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST=name, MATRIX_CONFIG_REPO=str(ROOT)):
@@ -711,6 +712,10 @@ class VaultNames(unittest.TestCase):
            assert phone.systemd.services.logos-control.serviceConfig.StateDirectoryMode == "0700";
            assert phone.environment.etc."omalauncher/widgets/logos-matrix.owl".text != "";
            assert phone.systemd.services.logos-hub.serviceConfig.DynamicUser;
+           assert let daily = builtins.fromJSON phone.environment.etc."logos-tasks/today.json".text; in
+             daily.location.name == "Ankara" && daily.location.latitude == 39.93 && daily.location.longitude == 32.86
+             && daily.location.timeZone == "Europe/Istanbul" && daily.zones == "/tzdata/share/zoneinfo";
+           assert phone.environment.etc."logos-tasks/today.py".text != "";
            assert phone.systemd.services.logos-fleet.serviceConfig.User == "example";
            assert lib.hasInfix "launch.py" phone.environment.interactiveShellInit;
            assert lib.hasInfix "SSH_CONNECTION" phone.environment.interactiveShellInit;

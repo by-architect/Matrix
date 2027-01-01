@@ -82,6 +82,10 @@ assert lib.all (file: file.text == cfg.programs.omalauncher.files.${lib.removePr
 assert !(cfg.systemd.services ? logos-tasks);
 assert paired.system.build.profile.android.units.logos-control.stateDirectories == [ "logos-control" ];
 assert paired.system.build.profile.android.units.logos-control.directoryModes.State == "0700";
+assert (builtins.fromJSON (builtins.unsafeDiscardStringContext paired.environment.etc."logos-tasks/today.json".text)).location == {
+  name = "Istanbul"; latitude = 41.01; longitude = 28.98; timeZone = "Europe/Istanbul";
+};
+assert lib.hasInfix "18763/today" paired.programs.omalauncher.files."widgets/logos-apps.owl";
 assert launcherFiles paired == files;
 assert phone.apps.${id}.defaultFor == [ "home" ];
 assert (phone.apps.${old}.defaultFor or []) == [];
