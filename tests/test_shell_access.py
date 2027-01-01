@@ -671,6 +671,14 @@ class AccessTest(unittest.TestCase):
         self.command("env", "reset", "JAVA_HOME", "EDITOR")
         self.assertEqual(self.session().revision(), initial)
 
+    def test_branch_shell_mounts_the_whole_selected_project_by_default(self):
+        s = self.session("Sample/branches/main")
+        with patch.object(shell, "volume", return_value={}) as volume, patch.object(shell, "run"):
+            s.create()
+        self.assertEqual(volume.call_count, 2)
+        volume.assert_called_with(s.key + "-files", "/sandbox/Projects/Sample", self.root / "Sample",
+                                  read_only=False)
+
     def test_removing_project_share_uses_private_directory(self):
         self.command("path", "remove", str(self.root / "Sample"))
         s = self.session("Sample/branches/main")

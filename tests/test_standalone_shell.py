@@ -237,21 +237,34 @@ class StandaloneShellTest(unittest.TestCase):
                 self.matrix(action, "add", "notes")
         self.assertEqual(self.calls, [])
 
-    def config_checkout(self):
-        root = self.home / "Storage/Projects/Matrix/branches"
-        (root / "debug branch/modules").mkdir(parents=True)
+    def config_project(self):
+        root = self.home / "Storage/Projects/Matrix"
+        (root / "branches/debug branch/modules").mkdir(parents=True)
+        (root / "assets").mkdir()
         (self.home / "Matrix/hosts").mkdir(parents=True)
         self.spec.update(name="config", paths=[
             dict(source=str(self.home / "Matrix"), target="/sandbox/Matrix", readOnly=True),
-            dict(source=str(root), target="/sandbox/Projects/Matrix/branches", readOnly=False),
+            dict(source=str(root), target="/sandbox/Projects/Matrix", readOnly=False),
         ])
         self.existing("Ready")
         return root
 
+    def test_config_keeps_the_project_root_and_assets_directory(self):
+        root = self.config_project()
+        with patch.object(matrix_shell.os, "execvp") as execute:
+            for folder in (root, root / "assets"):
+                path = str(folder.relative_to(root.parent))
+                expected = ["--workdir", "/sandbox/Projects/" + path, "--", "pwd"]
+                with patch.object(Path, "cwd", return_value=folder):
+                    self.matrix("config", "pwd")
+                    self.assertEqual(execute.call_args.args[1][-4:], expected)
+                self.matrix("config", "--path", path, "pwd")
+                self.assertEqual(execute.call_args.args[1][-4:], expected)
+
     def test_config_opens_the_current_checkout_and_preserves_command_arguments(self):
-        root = self.config_checkout()
+        root = self.config_project()
         path = "Matrix/branches/debug branch/modules"
-        folder = root / "debug branch/modules"
+        folder = root / "branches/debug branch/modules"
         with patch.object(Path, "cwd", return_value=folder), patch.object(matrix_shell.os, "execvp") as execute, \
                 patch.object(matrix_shell, "choose", return_value="config"):
             for prefix in [("config",), ("open", "config"), ("--pick",)]:
@@ -280,7 +293,7 @@ class StandaloneShellTest(unittest.TestCase):
             self.assertEqual(execute.call_args.args[1][-4:], ["--workdir", "/sandbox", "--", "pwd"])
 
     def test_vm_enabled_config_marks_the_owning_process_without_starting_a_vm(self):
-        self.config_checkout()
+        self.config_project()
         self.spec["paths"].append(dict(source="/var/lib/matrix-test-control", target="/sandbox/.matrix-test",
                                        readOnly=True))
         self.existing("Ready")
@@ -292,7 +305,8 @@ class StandaloneShellTest(unittest.TestCase):
                           "matrix-test-owner", "codex", "resume", "a b"])
 
     def test_config_keeps_settings_views_and_rejects_paths_outside_the_shares(self):
-        root = self.config_checkout()
+        root = self.config_project()
+        (root.parent / "Other").mkdir()
         (root / "link").symlink_to(self.home)
         (root / "file").touch()
         with patch.object(matrix_shell.os, "execvp") as execute, \
@@ -301,7 +315,7 @@ class StandaloneShellTest(unittest.TestCase):
                 self.assertEqual(json.loads(self.matrix("config", name))["packages"], ["vim"])
             self.assertEqual(json.loads(self.matrix("config", "config"))["packages"], ["git"])
             for path in ["", self.home, root / "..", root / "missing", root / "link", root / "file",
-                         "Other/branches/main", "Matrix/branches/../secrets"]:
+                         root.parent / "Other", "Other", "Matrix/../Other", "Matrix/branches/../assets"]:
                 with self.subTest(path=path), self.assertRaises(ValueError):
                     self.matrix("config", "--path", str(path), "pwd")
             with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
@@ -309,15 +323,15 @@ class StandaloneShellTest(unittest.TestCase):
             self.assertEqual(self.calls, [])
             execute.assert_not_called()
 
-    def test_missing_optional_checkout_keeps_diagnostics_and_changes_revision_on_arrival(self):
-        source = self.home / "Projects/Matrix/branches"
+    def test_missing_optional_project_keeps_diagnostics_and_changes_revision_on_arrival(self):
+        source = self.home / "Projects/Matrix"
         live = self.home / "Matrix"
         live.mkdir()
         self.spec.update(name="config", paths=[
             dict(source=str(live), target="/sandbox/Matrix", readOnly=True),
         ])
         self.existing("Ready")
-        self.spec["paths"].append(dict(source=str(source), target="/sandbox/Projects/Matrix/branches",
+        self.spec["paths"].append(dict(source=str(source), target="/sandbox/Projects/Matrix",
                                        readOnly=False, optional=True))
         with patch.object(Path, "cwd", return_value=self.home), patch.object(matrix_shell.os, "execvp") as execute:
             self.matrix("config", "system-helper", "report")
@@ -329,10 +343,11 @@ class StandaloneShellTest(unittest.TestCase):
         self.sandboxes.clear()
         shell.manage(shell.read_spec(self.home / "config.json"), "start")
         args = self.calls[-1]
-        deployed, checkouts = json.loads(args[args.index("--driver-config-json") + 1])["docker"]["mounts"]
+        deployed, project = json.loads(args[args.index("--driver-config-json") + 1])["docker"]["mounts"]
         self.assertTrue(deployed["read_only"])
-        self.assertFalse(checkouts["read_only"])
-        self.assertEqual(self.volumes[checkouts["source"]]["Options"]["device"], str(source))
+        self.assertFalse(project["read_only"])
+        self.assertEqual(project["target"], "/sandbox/Projects/Matrix")
+        self.assertEqual(self.volumes[project["source"]]["Options"]["device"], str(source))
 
     def test_optional_shares_reject_links_and_release_removed_files(self):
         file = self.home / "file"

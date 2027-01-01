@@ -1,5 +1,0 @@
-face "Wallpaper" {
-  meta { owl: 29 }
-  page: 0
-  Spacer { fill: true }
-}

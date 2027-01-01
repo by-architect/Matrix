@@ -73,7 +73,7 @@ in
       readOnlySkills = [ "system-helper" ];
       agentInstructions = ''
         Read /sandbox/skills/matrix/SKILL.md for Matrix development.
-        Edit the selected checkout under /sandbox/Projects/Matrix/branches.
+        The whole Matrix project is writable at /sandbox/Projects/Matrix. Edit the selected checkout under branches/.
         Use pmc limited for local checks. Leave host builds and activation to the user.
         Read /sandbox/skills/system-helper/SKILL.md before diagnosing a host.
         The local host's checkout at /sandbox/Matrix is read-only and may differ.
@@ -96,11 +96,11 @@ in
       paths = [
         { source = root; target = "/sandbox/.system-helper"; readOnly = true; }
         { source = "~/Matrix"; target = "/sandbox/Matrix"; readOnly = true; }
-        # A machine may have only the deployed checkout. Never share sibling
-        # projects or the Matrix project's secrets with this shell.
+        # Share the same project root as pm shell, even when opened in a branch.
+        # A machine may have only the deployed checkout.
         {
-          source = "${projects}/Matrix/branches";
-          target = "/sandbox/Projects/Matrix/branches";
+          source = "${projects}/Matrix";
+          target = "/sandbox/Projects/Matrix";
           readOnly = false;
           optional = true;
         }

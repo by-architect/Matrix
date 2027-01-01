@@ -29,7 +29,7 @@ in
   programs.omalauncher.files = {
     "widgets/logos.owl" = builtins.readFile ./logos.owl;
     "widgets/logos-apps.owl" = builtins.readFile ./logos-apps.owl;
-    "widgets/logos-blank.owl" = builtins.readFile ./logos-blank.owl;
+    "widgets/logos-search.owl" = builtins.readFile ./logos-search.owl;
     "home/layout.toml" = builtins.readFile ./layout.toml;
     # Merge only the page and swipe-up settings into the launcher's style.
     "style/style.toml" = builtins.readFile ./style.toml;

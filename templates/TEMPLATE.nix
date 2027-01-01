@@ -165,6 +165,7 @@ in
   # Use the Navidrome login "listener" for server search and on-demand tracks.
   # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
   # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
+  # Store the full Proton .conf in the item's hidden config field. A key pair alone lacks the endpoint.
   # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.

@@ -50,12 +50,49 @@ def android(*args):
     return result.stdout
 
 
-def foreground(window):
-    # WindowManager's policy dump includes KeyguardServiceDelegate state.
-    focus = re.search(r"(?m)^ *mCurrentFocus=(.*)$", window)
-    return (focus and re.fullmatch(r"Window\{\S+ u0 dev\.omalauncher/(?:dev\.omalauncher)?\.MainActivity\}", focus[1].strip())
-            and re.search(r"(?m)^ *KeyguardServiceDelegate\s*:?\s*showing=false\b", window)
-            and "mShowingLockscreen=true" not in window)
+def lock_state(report):
+    """Require affirmative evidence of an unlocked display, even on newer ROMs."""
+    # ActivityTaskManager reports keyguard per display. A secondary display
+    # must never supply an 'unlocked' result for the phone.
+    unlocked = False
+    for line in report.splitlines():
+        display = re.search(r"\b(?:display|displayId)=(\d+)\b", line)
+        if display and display[1] != "0":
+            continue
+        # isKeyguardShowing under individual tasks has no display number.
+        guard = re.match(r"\s*(?:m?KeyguardShowing|mShowingLockscreen)=(true|false)\b", line)
+        if guard:
+            if guard[1] == "true":
+                return b"locked"
+            unlocked = True
+        if re.search(r"\bm?(?:AodShowing|KeyguardGoingAway)=true\b", line, re.I):
+            return b"locked"
+    # Older WindowManager policy dumps put other fields before 'showing'.
+    delegate = re.search(r"(?m)^ *KeyguardServiceDelegate[ :]*$", report)
+    if delegate:
+        showing = re.search(r"(?m)^ +showing=(true|false)\b", report[delegate.end():][:1024])
+        if showing:
+            return b"locked" if showing[1] == "true" else b"unlocked"
+    return b"unlocked" if unlocked else b"unknown"
+
+
+def foreground():
+    # Use the active activity rather than depending on a window title. IME
+    # transitions and dialogs can change the title while Home remains resumed.
+    report = android("/system/bin/dumpsys", "activity", "activities")
+    state = lock_state(report)
+    if state == b"unknown":
+        state = lock_state(android("/system/bin/dumpsys", "window", "policy"))
+    if state != b"unlocked":
+        return state
+    top = re.findall(r"(?m)^ *(?:topResumedActivity|mTopResumedActivity)[:=] *(.*)$", report)
+    if not top:
+        top = re.findall(r"(?m)^ *(?:mResumedActivity|ResumedActivity)[:=] *(.*)$", report)
+    if len(top) != 1:
+        return b"unknown"
+    if not re.match(r"ActivityRecord\{\S+ +u0 +dev\.omalauncher/(?:dev\.omalauncher)?\.MainActivity[ }]", top[0]):
+        return b"focus"
+    return b"ready"
 
 
 def permitted(package):
@@ -85,8 +122,9 @@ class Dialer:
             return b"permissions"
         if not saved_number(contact, number):
             return b"contact"
-        if not foreground(android("/system/bin/dumpsys", "window")):
-            return b"focus"
+        status = foreground()
+        if status != b"ready":
+            return status
         intent = ("--user", "0", "-a", "android.intent.action.CALL", "-d")
         if action == "check":
             target = android("/system/bin/cmd", "package", "resolve-activity", "--brief", *intent, "tel:")

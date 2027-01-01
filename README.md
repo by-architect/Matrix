@@ -466,18 +466,18 @@ To pause acquisition, set `requestUsers` to an empty list and rebuild mjolnir. T
 
 #### Edit Matrix and check a host
 
-Run **`matrix shell config`** from a Matrix checkout to edit it and check the running system in one shell. Like `pm shell`, it keeps your current folder, including a subfolder of a branch. Only the `config` shell follows the host folder. Other named shells start in `/sandbox`.
+Run **`matrix shell config`** anywhere in the Matrix project to edit it and check the running system in one shell. Like `pm shell`, it keeps your current folder, including a subfolder of a branch. Only the `config` shell follows the host folder. Other named shells start in `/sandbox`.
 
 ```sh
 cd ~/Projects/Matrix/branches/main
 matrix shell config
 ```
 
-From another folder, use `matrix shell config --path Matrix/branches/main`. The path is relative to the machine's projects folder, such as `~/Storage/Projects` on mjolnir. An absolute host path also works. Append a command to run it there, for example `matrix shell config --path Matrix/branches/main nvim flake.nix`. On hosts with a model relay, use `matrix shell config codex` or `matrix shell config claude`.
+From another folder, use `matrix shell config --path Matrix` for the project root or `matrix shell config --path Matrix/branches/main` for a checkout. The path is relative to the machine's projects folder, such as `~/Storage/Projects` on mjolnir. An absolute host path also works. Append a command to run it there, for example `matrix shell config --path Matrix/assets ls`. On hosts with a model relay, use `matrix shell config codex` or `matrix shell config claude`.
 
-The shell can edit **all checkouts under `Matrix/branches`** at `/sandbox/Projects/Matrix/branches`. Other projects and the project's `secrets/` folder stay outside. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
+The shell and its agents can read and change **the entire Matrix project** at `/sandbox/Projects/Matrix`, including `assets/`, `branches/`, `builds/`, `scripts/` and `secrets/`. Other projects stay outside. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
 
-The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. From anywhere else the shell opens in `/sandbox` for diagnostics. If you first create `Matrix/branches` after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
+The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. Outside both locations the shell opens in `/sandbox` for diagnostics. If you create the Matrix project folder after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
 
 #### Reserve a NixOS test environment
 
@@ -1320,7 +1320,16 @@ On NetworkManager machines with Security Manager, Matrix looks for `key-wireguar
 
 To select the existing main key, run `matrix config <host> matrix/system/security-manager`. Under `options.services.security-manager`, set `"proton-key-vault": "key-wireguard-proton-main_free"`. Save and run `matrix build`. The service reads the key at runtime, including from the older item named `wireguard-proton-main-free`. The next build keeps any selection previously saved as `protonProfile`. Check `matrix security shield vpn status --json` for `"ready": true` before enabling auto-connect.
 
-Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
+Use a downloaded Proton WireGuard configuration in the item's hidden `config` field. Matrix also accepts a complete download in `key` or notes, or separate `key`, `pub` (server public key), `host` and `port` fields. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot.
+
+If `ready` is false, check `profileError` in the JSON status. A key pair alone lacks the server endpoint. On a trusted connection, download the complete WireGuard configuration from Proton and save it as a private file. To keep the existing fields on a Matrix vault note, add the download with the following commands. Substitute your file path and keep the file out of Git.
+
+```sh
+matrix vault item edit key-wireguard-proton-main_free config < ~/Downloads/proton.conf
+matrix security shield vpn status --json
+```
+
+The vault edit refreshes the local copy. Allow a few seconds for the service to import it. Check for `"ready": true` before enabling auto-connect. A successful handshake and route check change the state to `on` after you connect. If the item is a login, use a hidden custom field named `config` in Vaultwarden and run `matrix vault pull`.
 
 With auto-connect on (the default), the firewall starts before NetworkManager. Wi-Fi association and DHCP must work for the tunnel to start. On untrusted Wi-Fi the pre-up hook starts WireGuard and direct Wi-Fi traffic stays blocked, including forwarded traffic, DNS and IPv6. The tunnel carries IPv4 and uses the profile's DNS. A missing profile, a failed connection or a captive portal can leave the machine offline. Use trusted Wi-Fi or Ethernet to fix the profile and run `matrix vault pull`. Automatic connections stop when the machine leaves untrusted Wi-Fi.
 
@@ -2509,19 +2518,21 @@ The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets
 
 ### Home search on Logos
 
-With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right to see Nextcloud Tasks full screen on the left. The right page shows the wallpaper. All three pages use full-screen faces so the stock agent, microphone and recent strip stay off Home. The preset disables swipe-up and denies microphone and call log permissions. It keeps the stock drawer files for restoration. The pages run without Arch.
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right for Nextcloud Tasks on the left or swipe left for [Search](modules/android/apps/omalauncher/logos-search.owl) on the right. All three pages run without Arch.
 
-The [Apps face](modules/android/apps/omalauncher/logos-apps.owl) keeps three rows in a fixed order.
+The [Apps card](modules/android/apps/omalauncher/logos-apps.owl) sits at the top of Home with wallpaper below. Omalauncher 2.5 puts the native prompt bar on every page of tiles. The preset uses a fixed card on a custom page to hide that bar, the agent and microphone buttons, and recent apps. The card keeps the three shortcut rows and cannot be dragged or resized.
 
 1. Aurora Store, F-Droid, Neo Store, Nixup, App Manager, Operator
-2. Dejavu, Linkstow, Element, Element X
-3. Documents (ONLYOFFICE), Nextcloud, Rufin
+2. Dejavu, Element, Element X
+3. Documents (ONLYOFFICE), Nextcloud, Rufin, Linkstow
 
-Tap **All apps** to browse, or type an app name and press Enter to open the highlighted match. **Clear** returns to the shortcuts.
+Search opens a full-screen view and requests keyboard focus after a short pause on the right page. Back or ✕ closes the view. If you return quickly, tap **Search apps and contacts** to reopen it. Type an app name and press Enter to open the highlighted match. Swipe-up search is disabled. The preset denies microphone and call log access.
 
-Type `call ` followed by part of a name or phone number. Search uses Android contacts on the phone. The bar selects a single match automatically. For multiple matches, tap a number or keep typing. **Enter or the keyboard's Send key requests an immediate phone call to the displayed number.** To test without calling, tap **Check**. It checks permissions, the saved number, the unlocked foreground launcher and Android's call handler. A successful check cannot guarantee that the carrier will connect the call.
+Type `call ` with a trailing space to browse all phone contacts supplied by Omalauncher (up to 5,000). Enter alone at this point does nothing. Continue typing a name or digits to highlight the closest match. **Enter or the keyboard's Send key immediately calls the highlighted number, even if several contacts match.** For a name with multiple numbers, the first saved number is highlighted. Tap any displayed number to call it directly.
 
-Omalauncher 2.5 allows its own direct call action only on a tap or long press. For Enter, Nixup runs `logos-calls` as a separate user on `127.0.0.1:18762` with its own HTTPS pairing. Only the selected contact ID and number go to this service on Check or Enter. The root worker `logos-dial` accepts requests over a local Unix socket from that service's UID. It checks the launcher's Contacts and Phone grants and checks user 0's contacts database read-only before requesting Android's `ACTION_CALL`. It rejects stale requests, service codes and numbers outside 7–15 digits. Calls have an eight-second cooldown and never retry automatically. Android may still ask which SIM to use.
+To check a match without dialing, tap **Test only**. A successful check says **Ready. No call placed.** It verifies the saved number, permissions, lock state, foreground app and availability of a call handler. This check is optional.
+
+Omalauncher 2.5 allows its own direct call action only on a tap or long press. For Enter, Nixup runs `logos-calls` as a separate user on `127.0.0.1:18762` with its own HTTPS pairing. Search stays on the phone. Only a call or test sends the selected contact ID and number to this local service. The root worker `logos-dial` accepts requests over a local Unix socket from that service's UID. It checks the launcher's Contacts and Phone grants and reads user 0's contacts database. Android must report the phone unlocked and Omalauncher in front before the worker requests `ACTION_CALL`. It rejects stale requests, service codes and numbers outside 7–15 digits. Calls have an eight-second cooldown and never retry automatically. Android may still ask which SIM to use.
 
 ### Nextcloud tasks on Logos
 
@@ -2531,7 +2542,7 @@ Omalauncher 2.5 allows its own direct call action only on a tap or long press. F
 - The widget checks Nextcloud every 15 seconds while active. Pull down or tap **Refresh** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
 - Offline, the widget keeps the last result in memory. It does not queue writes. If the server did not confirm a change, refresh before retrying. If a task changed elsewhere, cancel the edit and reopen it.
 
-Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs each private client with its own local HTTPS certificate and token. **Keep the installed Apps and Tasks OWL files private.** Share the templates from this checkout.
+Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs each private client with its own local HTTPS certificate and token. **Keep the installed Search and Tasks OWL files private.** Share the templates from this checkout.
 
 In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
 

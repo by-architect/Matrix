@@ -1,63 +1,7 @@
 face "Apps" {
-  meta { owl: 29 }
+  meta { owl: 24 }
   page: -1
-  background: alpha(background, 0.90)
-  padding: 12
-
-  source drawer = android.drawer
-  source phone = android.calls
-  source tick = clock every 1s
-  state q = ""
-  state browse = false
-  state chosen = ""
-  state pending = false
-  state reply = 0
-  state notice = ""
-
-  let calling = startsWith(lower(q), "call ")
-  let needle = trim(calling ? drop(q, 5) : q)
-  let apps = calling ? [] : needle == "" ? (drawer.apps ?? []) : rank(drawer.apps ?? [], needle)
-  let digits = replace(replace(replace(replace(replace(needle, " ", ""), "+", ""), "-", ""), "(", ""), ")", "")
-  let numeric = match(digits, "^[0-9]+$") != null
-  // Filter the full address book before limiting the visible suggestions.
-  // Keep separate rows for each number, even when the names are identical.
-  let people = !calling || needle == "" ? [] : (phone.contacts ?? []).filter(p => numeric
-    ? p.dial.any(n => contains(n, digits)) : contains(lower(p.name), lower(needle)))
-  let hits = flatten(people.take(50).map(p => p.dial.filter(n => !numeric || contains(n, digits)).map(n =>
-    {name: p.name, number: n, target: "${p.contact} ${n}"})), 1)
-  let selected = chosen != "" ? hits.find(h => h.target == chosen) : len(hits) == 1 ? hits[0] : null
-  let valid = selected != null && match(selected.number, "^[+]?[0-9]{7,15}$") != null
-  let ready = valid && phone.contactsGranted && phone.canCall && !pending
-  let headers = {Authorization: "Bearer @TOKEN@"}
-
-  on reply {
-    if value != 0 {
-      pending = false
-      let result = value.out.result ?? ""
-      if result == "started" {
-        q = ""
-        chosen = ""
-        browse = false
-        notice = ""
-      } else if result == "ready" {
-        notice = "Check passed. No call placed."
-      } else if result == "busy" {
-        notice = "Wait a few seconds before calling again."
-      } else if result == "expired" {
-        notice = "Request expired. Select the number again."
-      } else if result == "contact" || result == "database" {
-        notice = "Could not verify this saved number."
-      } else if result == "focus" {
-        notice = "Unlock the phone and return to Home."
-      } else if result == "permissions" {
-        notice = "Allow Contacts and Phone for Omalauncher."
-      } else if result == "unavailable" {
-        notice = "No Android call handler found."
-      } else {
-        notice = "Request unconfirmed. Check the phone before retrying."
-      }
-    }
-  }
+  padding: 0
 
   // Separate grids keep each row aligned to the same six columns.
   let groups = [
@@ -71,141 +15,48 @@ face "Apps" {
     ],
     [
       {title: "Dejavu", id: "com.byarchitect.dejavu"},
-      {title: "Linkstow", id: "com.byarchitect.linkstow"},
       {title: "Element", id: "im.vector.app"},
       {title: "Element X", id: "io.element.android.x"}
     ],
     [
       {title: "Documents", id: "com.onlyoffice.documents"},
       {title: "Nextcloud", id: "com.nextcloud.client"},
-      {title: "Rufin", id: "app.rufin.rufin"}
+      {title: "Rufin", id: "app.rufin.rufin"},
+      {title: "Linkstow", id: "com.byarchitect.linkstow"}
     ]
   ]
 
+  // Match the old six-by-four widget at the top, leaving the wallpaper exposed.
   Column {
     fill: true
-    gap: 10
-    if calling {
-      Column {
-        weight: 1
-        lazy: true
-        reverse: true
-        for hit in hits key hit.target {
-          Row {
-            fill: width
-            align: center
-            padding: 10
-            radius: 12
-            background: hit.target == selected.target ? alpha(accent, 0.18) : transparent
-            onTap: { if !pending { chosen = hit.target; notice = "" } }
-            Text { text: hit.name; weight: 1; maxLines: 2 }
-            Text { text: hit.number; color: accent }
-          }
-        }
-      }
-      if !phone.contactsGranted || !phone.canCall {
-        Text { text: "Allow Contacts and Phone for Omalauncher."; color: red }
-      } else if needle == "" {
-        Text { text: "Type a contact name or part of a number"; style: muted }
-      } else if len(hits) == 0 {
-        Text { text: "No matching contacts"; style: muted }
-      } else if selected == null {
-        Text { text: len(people) > 50 ? "First 50 matches · refine or tap a number" : "Tap a number or keep typing"; style: muted }
-      } else if !valid {
-        Text { text: "Only regular phone numbers can be called."; color: red }
-      } else {
-        Row {
-          align: center
-          Text { text: "Enter calls ${selected.name} · ${selected.number}"; weight: 1; color: accent }
-          Button {
-            text: "Check"
-            onTap: {
-              if ready {
-                pending = true
-                notice = "Checking…"
-                reply = 0
-                reply = post("https://127.0.0.1:18762/contact", "check ${tick} ${selected.target}", headers, pin: "@PIN@")
-              }
-            }
-          }
-        }
-      }
-    } else if browse || trim(q) != "" {
-      Column {
-        weight: 1
-        lazy: true
-        reverse: true
-        for item, i in apps key item.key {
-          Row {
-            align: center
-            padding: 8
-            fill: width
-            onTap: { open(item.key); q = ""; browse = false }
-            Image { src: item.icon; size: 36; label: item.label }
-            Text { text: item.name; color: i == 0 && needle != "" ? accent : foreground; weight: 1 }
-          }
-        }
-      }
-      if len(apps) == 0 { Text { text: "No matching apps"; style: muted } }
-    } else {
-      Column {
-        weight: 1
-        scroll: true
-        gap: 20
-        for group in groups {
-          Grid {
-            columns: 6
-            gap: 4
-            for entry in group key entry.id {
-              Column {
-                fill: width
-                align: center
-                gap: 5
-                onTap: androidApp(entry.id)
-                Image { src: "app:${entry.id}"; size: 42; label: entry.title }
-                Text { text: entry.title; fontSize: 11; align: center; minLines: 2; maxLines: 2 }
-              }
+    padding: gapsOut
+    scroll: true
+    Column {
+      fill: width
+      height: max(280, ((tileWidth ?? 432) - 2 * gapsOut + gapsIn) * 4 / 6 - gapsIn)
+      padding: 8
+      radius: 12 * corners
+      border: borderWidth
+      borderColor: border
+      background: alpha(background, tileOpacity)
+      frost: tileFrost
+      justify: spaceAround
+      for group in groups {
+        Grid {
+          columns: 6
+          gap: 4
+          for entry in group key entry.id {
+            Column {
+              fill: width
+              align: center
+              gap: 5
+              onTap: androidApp(entry.id)
+              Image { src: "app:${entry.id}"; size: 42; label: entry.title }
+              Text { text: entry.title; fontSize: 11; align: center; minLines: 2; maxLines: 2 }
             }
           }
         }
       }
     }
-    if notice != "" { Text { text: notice; style: small } }
-    Row {
-      align: center
-      background: surface
-      radius: 16
-      padding: [12, 6]
-      Input {
-        weight: 1
-        text: q
-        underline: false
-        placeholder: "Search apps or call …"
-        onChange: { q = value; chosen = ""; notice = "" }
-        onSubmit: {
-          if value == q && !pending {
-            if calling {
-              if ready {
-                pending = true
-                notice = "Calling…"
-                reply = 0
-                reply = post("https://127.0.0.1:18762/contact", "call ${tick} ${selected.target}", headers, pin: "@PIN@")
-              }
-            } else if needle != "" && len(apps) > 0 {
-              open(apps[0].key)
-              q = ""
-              browse = false
-            }
-          }
-        }
-      }
-      Text {
-        text: q != "" || browse ? "Clear" : "All apps"
-        color: accent
-        padding: 8
-        onTap: { browse = q == "" && !browse; q = ""; chosen = ""; notice = "" }
-      }
-    }
-    Spacer { height: screenInset }
   }
 }
