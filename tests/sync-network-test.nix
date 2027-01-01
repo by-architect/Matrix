@@ -1,6 +1,5 @@
 # Render the real scripts without building packages, contacting a host or reading the vault.
-# They follow the hosts of the repo this file is in. This repo's own let Data Saver alone hold sync
-# back. sample = true: the made-up hosts sync-network-test.sh writes, which use the optional limits.
+# Both sample inventories use Data Saver. One also limits mobile data.
 { work, sample ? false, lib ? import <nixpkgs/lib> }:
 let
   machines = import ../matrix/helpers/machines.nix { };

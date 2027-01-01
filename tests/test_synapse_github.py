@@ -50,12 +50,10 @@ class IssueComments(unittest.IsolatedAsyncioTestCase):
         self.post = AsyncMock()
         self.room.ready[self.link["user"]] = SimpleNamespace(send_html=self.post)
 
-    def test_mjolnir_uses_configured_accounts_or_login(self):
+    def test_configured_accounts_or_login(self):
         expr = """
-          let
-            host = import ./hosts/mjolnir;
-            cfg = host (builtins.mapAttrs (_: _: {}) (builtins.functionArgs host));
-          in cfg.services.synapse.bridges.github.issueCommentOwners
+          let private = import ./matrix/helpers/private-settings.nix {};
+          in if private.services.githubOwners == [] then [private.github.user] else private.services.githubOwners
         """
         with tempfile.TemporaryDirectory() as folder:
             sample = Path(folder) / "settings.json"

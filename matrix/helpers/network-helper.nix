@@ -1,5 +1,5 @@
 # network-helper — every machine's address, read once from the vault, and which
-# machines may reach which (matrix.machine.access in each host file).
+# machines may reach which (matrix.machine.access in each machine’s settings).
 #
 # How it works:
 #   1. Reads each machine's vault note host-<name> (NixOS machines and the phones), through
@@ -10,13 +10,12 @@
 #        sshPort  the port its SSH server listens on
 #        user     the login user on that machine
 #        home     that user's home folder (null on the phone)
-#        nixos    true when this flake builds it as NixOS (hosts/<name>/default.nix exists,
-#                 with matrix.machine.system = "nixos")
+#        nixos    true when this flake builds it as NixOS (matrix.machine.system = "nixos")
 #        seraph   true for a phone this flake configures: the same, with
 #                 matrix.machine.system = "android"
 #        system   its matrix.machine.system: "nixos", "android" (a phone) or "nix"
 #        machine  its whole matrix.machine (system, architecture, batteryExist,
-#                 consumableNetwork, sync), from its host file (machines.nix)
+#                 consumableNetwork, sync), from its vault settings (machines.nix)
 #        description  its "description" ("Main Server"), or ""
 #        access   the machines it may reach: "all", or a list of names (7 below)
 #        sshKey   the key pair it logs in with, the vault's ssh-<sshKey>: "main" when it
@@ -47,7 +46,7 @@
 #      own record as `self`, and `publicHosts` lists them for whoever needs to
 #      reach one.
 #
-#   7. Access (matrix.machine.access in each host file): "all" (every
+#   7. Access (matrix.machine.access in each machine’s settings): "all" (every
 #      machine), "none", or a list of machines by name. Machine A may reach
 #      machine B when B is in A's access: A may log in to B over SSH, mount
 #      its home, run a sync pair with it, use adb on it, watch it with
@@ -68,7 +67,7 @@
 #      none. A machine that reaches all joins the tailnet logged in as you;
 #      any other is a guest, tagged tag:<name>, and the tailnet's access rules
 #      (tailnet-policy.nix) let it reach only what its access names, while the
-#      machines that reach it get in. A machine with no host file reaches none.
+#      machines that reach it get in. A machine with no configuration reaches none.
 #
 # Every module imports it the same way, with the machine it runs on:
 #   net = (import …/matrix/helpers/network-helper.nix { }).forHost config.networking.hostName;
@@ -78,7 +77,7 @@
 { }:
 
 let
-  # Every machine's matrix.machine, read out of its host file (./machines.nix).
+  # Every machine's matrix.machine, read from its vault settings (./machines.nix).
   machines = import ./machines.nix { };
   noMachine = {
     system = "nixos"; architecture = "x86_64"; batteryExist = false; consumableNetwork = false;
@@ -114,8 +113,8 @@ let
   publicNames = builtins.filter (name: hostData.${name}.public or false) (builtins.attrNames hostData);
 
   # ---- Access (7 above) --------------------------------------------------------
-  # The machines one may reach: its host file's matrix.machine.access, "all" or a list of names ("none" is
-  # the empty list). A machine with no host file reaches none.
+  # The machines one may reach: its matrix.machine.access, "all" or a list of names ("none" is
+  # the empty list). A machine with no configuration reaches none.
   accessOf = name:
     let
       access = (machines.${name} or { }).access or "none";

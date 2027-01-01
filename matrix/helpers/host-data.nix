@@ -1,8 +1,7 @@
 # host-data — machine settings from the vault notes named host-<name>.
 #
 # How it works:
-#   1. The machines are the ones with a host file, hosts/<name>/default.nix (machines.nix). One whose vault has no
-#      note host-<name> yet is left out.
+#   1. machines.nix lists enabled machines. Skip any without a host-<name> note.
 #   2. Each note has the same fields, empty where the machine has none (setup-vault-hosts.sh in the project's
 #      scripts makes them): description, user, fullName, ip, sshPort, public, adbKey, adbPort, hostKeyPub,
 #      interface, ipv4, ipv6. The result has these fields.

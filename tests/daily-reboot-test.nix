@@ -2,7 +2,6 @@
 { inputs ? (builtins.getFlake (toString ../.)).inputs }:
 let
   lib = import "${toString inputs.nixpkgs}/lib";
-  logos = import ../hosts/logos { inherit lib; config = {}; pkgs = {}; inputs = {}; hostName = "logos"; };
   render = settings: (lib.evalModules {
     modules = [
       "${toString inputs.nixup}/nix/units.nix"
@@ -24,11 +23,10 @@ let
       }
     ];
   }).config;
-  cfg = render logos.services.daily-reboot;
+  cfg = render { enable = true; time = "03:00"; };
   unit = cfg.system.build.units.daily-reboot;
   checkTime = value: (render { enable = true; time = value; }).services.daily-reboot.time;
 in
-assert builtins.elem ../modules/android/services/daily-reboot logos.imports;
 assert (render {}).system.build.units == {};
 assert (render { enable = true; }).services.daily-reboot.time == "03:00";
 assert checkTime "00:00" == "00:00" && checkTime "23:59" == "23:59";

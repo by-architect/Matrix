@@ -3,7 +3,7 @@
 #
 # What it is
 #   The first-install script for this flake. It takes a freshly installed
-#   NixOS machine and turns it into one of the hosts in hosts/. By hand that
+#   NixOS machine and turns it into a machine configured in the vault. By hand that
 #   is easy to get wrong the first time: git is not installed yet, the
 #   machine's data and secrets come from the vault, which wants its address
 #   and your login once, flakes are not switched on, and the rebuild needs
@@ -332,7 +332,7 @@ is_repo_top() {
 }
 
 is_checkout() {
-  [ -f "$1/flake.nix" ] && [ -d "$1/hosts" ] && is_repo_top "$1"
+  [ -f "$1/flake.nix" ] && [ -f "$1/matrix/helpers/machines.nix" ] && is_repo_top "$1"
 }
 
 resolve_repo() {
@@ -419,7 +419,7 @@ pick_host() {
       say "  $((i + 1))) ${hosts[$i]}"
     fi
   done
-  say "(A new machine needs its own hosts/<name>/default.nix first: copy hosts/TEMPLATE.nix)"
+  say "(A new machine needs its own hosts/<name>/default.nix first: copy templates/TEMPLATE.nix)"
   ask "Number or name${default:+ [$default]}:" "$default"
   if [[ "$REPLY_VALUE" =~ ^[0-9]+$ ]] && [ "$REPLY_VALUE" -ge 1 ] && [ "$REPLY_VALUE" -le "${#hosts[@]}" ]; then
     HOST="${hosts[$((REPLY_VALUE - 1))]}"
@@ -446,7 +446,7 @@ step_host() {
     "Use matrix build $HOST or nix run '.#nixup-rebuild' -- switch --flake '.#$HOST' --target-host $HOST"
   is_host "$HOST" || die "There is no host called '$HOST'." \
     "Available hosts: ${hosts[*]}" \
-    "A new machine needs its own hosts/<name>/default.nix first: copy hosts/TEMPLATE.nix"
+    "A new machine needs its own hosts/<name>/default.nix first: copy templates/TEMPLATE.nix"
   ok "host: $HOST"
 
   # Building one machine's config onto another is the one mistake here that

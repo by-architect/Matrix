@@ -11,15 +11,15 @@ let
     inherit lib modules;
     specialArgs.pkgs.fdroid.de.mm20.launcher2.release = { _repo = "fdroid"; _id = old; };
   }).config;
-  host = import ../hosts/logos { inherit lib; config = cfg; pkgs = {}; inputs = {}; hostName = "logos"; };
   cfg = evaluate [
     {
       # A migrated phone may already list Kvaesitso as a separate module.
       imports = [ fallback preset ];
       android = {
-        inherit (host.android) strict;
+        strict = { enable = true; keep = []; };
         backup = {
-          inherit (host.android.backup) apps;
+          apps = lib.concatMap (map (a: if builtins.isString a then a else a._id or a.id))
+            (lib.attrValues cfg.android.packages);
           repository = "/storage/emulated/0/Backup";
           passwordFile = "/data/adb/nixup/secrets/test-password";
         };
@@ -42,7 +42,6 @@ let
   rejected = name: !(builtins.tryEval (builtins.deepSeq
     (withFiles { ${name} = "unsupported"; }).programs.omalauncher.files true)).success;
 in
-assert builtins.elem preset host.imports;
 assert standalone.system.build.profile.android.apps.${id}.defaultFor == [ "home" ];
 assert launcherFiles standalone == [];
 assert lib.all (name: (withFiles example).environment.etc."omalauncher/${name}".text == example.${name})

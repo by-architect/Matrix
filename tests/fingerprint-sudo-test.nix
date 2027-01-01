@@ -4,13 +4,7 @@ let
   pkgs = import nixpkgs { };
   inherit (pkgs) lib;
   module = ../matrix/system/fingerprint-sudo;
-  host = hostName: import (../hosts + "/${hostName}") {
-    inherit pkgs lib hostName;
-    inputs = { };
-    config = { };
-    pkgs-unstable = pkgs;
-    system = pkgs.stdenv.hostPlatform.system;
-  };
+  machines = import ../matrix/helpers/machines.nix {};
   evaluate = name: readers: (import (nixpkgs + "/nixos/lib/eval-config.nix") {
     modules = [
       module
@@ -38,16 +32,12 @@ let
     };
   }).config;
   laptop = evaluate "nebuchadnezzar" [ ];
-  server = evaluate "mjolnir" (host "mjolnir").matrix.machine.sudoReaders;
+  server = evaluate "mjolnir" machines.mjolnir.sudoReaders;
   untrusted = evaluate "mjolnir" [ "osiris" "logos" ];
   socket = laptop.systemd.sockets.matrix-fingerprint-sudo-mjolnir;
   service = laptop.systemd.services."matrix-fingerprint-sudo-mjolnir@".serviceConfig;
   pam = server.security.pam.services;
 in
-assert lib.elem module (host "nebuchadnezzar").imports;
-assert lib.elem ../modules/system/hardware/gxfp (host "nebuchadnezzar").imports;
-assert lib.elem module (host "mjolnir").imports;
-assert lib.elem ../matrix/home/ssh (host "nebuchadnezzar").home-manager.users.owner.imports;
 assert lib.all (a: a.assertion) (laptop.assertions ++ server.assertions);
 assert socket.socketConfig.SocketUser == "owner" && socket.socketConfig.SocketMode == "0600";
 assert socket.socketConfig.Accept && service.StandardInput == "socket";

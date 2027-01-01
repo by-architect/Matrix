@@ -3,6 +3,7 @@ import importlib.util
 import io
 import json
 import os
+import runpy
 from pathlib import Path
 import pty
 import pwd
@@ -16,6 +17,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT = Path(__file__).resolve().parents[1]
+write_sample_vault = runpy.run_path(str(ROOT / "tests/sample_vault.py"))["write_sample_vault"]
 spec = importlib.util.spec_from_file_location("reader", ROOT / "matrix/system/fingerprint-sudo/agent.py")
 reader = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(reader)
@@ -118,7 +120,7 @@ class Settings(unittest.TestCase):
 
         def render():
             vault = folder / "vault.json"
-            vault.write_text(json.dumps({"version": 3, "items": items}))
+            write_sample_vault(vault, items)
             command = ["nix-instantiate", "--store", "dummy://", "--eval", "--strict", "--json"]
             if path := os.getenv("HOME_MANAGER_PATH"):
                 command += ["--argstr", "homeManager", path]
