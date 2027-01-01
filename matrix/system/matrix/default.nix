@@ -618,6 +618,8 @@ let
   defaultLoggerDir = host:
     "/home/${(net.hosts.${host} or { user = "nobody"; }).user}/.local/share/matrix/${host}-journalctllogs";
 
+  themeApp = import ./theme.nix { inherit pkgs printer; };
+
   matrixApp = printer.mkApp {
     name = "matrix";
     description = "Build, maintain and monitor the machines in this repo.";
@@ -648,6 +650,7 @@ let
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
           { action = "config <host> [module | --pick]"; desc = "Edit main/host Nix, main/matrix JSONC or a module. Choose with fzf using --pick"; }
+          { action = "theme"; desc = "Switch colors with --pick, list themes or edit a personal profile"; }
           { action = "vault"; desc = "Manage Vaultwarden items, refresh keys and update the local copy"; }
           { action = "miracast"; desc = "Miracast: send this screen to a TV, receive a phone's screen here, status"; }
         ];
@@ -655,7 +658,7 @@ let
       {
         section = "Options";
         items = [
-          { action = "--json"; desc = "Machine-readable output (status, log and --help)"; }
+          { action = "--json"; desc = "Machine-readable output (status, log, theme and --help)"; }
           { action = "-h, --help"; desc = "Show this help; every command and subcommand has its own"; }
         ];
       }
@@ -1007,6 +1010,7 @@ let
       VPN_CLI="${vpnCli}"
       TOR_CLI="${torCli}"
       CONFIG_CLI="${lib.getExe config.programs.nx-vault.configCli}"
+      THEME_CLI="${themeApp}/bin/matrix-theme"
       VAULT_CLI="${config.programs.nx-vault.cli}/bin/matrix-vault"
       MIRACAST_CLI="${miracastCli}"
       SHELL_CLI="${shellCli}"

@@ -2363,6 +2363,66 @@ Commands: `:ws-tab-route tor|vpn:NAME|dns|off`, `:ws-route tor|vpn:NAME|dns|off`
 <details>
 <summary><h3>theme</h3></summary>
 
+Run `matrix theme --pick` to switch colors while you work. The selection belongs to your user on this machine and survives logins and Home Manager rebuilds. Once the updated modules are installed, switching profiles needs no rebuild.
+
+| Profile | Appearance |
+| --- | --- |
+| `dark` | The original Matrix palette, 12-point terminal text and the strug prompt |
+| `salt` | Muted gray and green, 12-point text and a compact prompt with the working directory and Git branch |
+| `presentation` | High contrast, 18-point text and a short prompt that leaves out the path and branch |
+
+```sh
+matrix theme list
+matrix theme apply salt
+matrix theme apply presentation
+matrix theme add work --from salt
+matrix theme edit work
+matrix theme apply work
+matrix theme current
+matrix theme apply dark
+matrix theme remove work
+```
+
+`apply` without a name opens fzf. You can also use `apply --pick`, `edit --pick` or `remove --pick`. Escape cancels. `list --pick` prints one name without switching. `add work` copies the current settings and `add work --pick` lets you choose the source.
+
+**Editing a profile**
+
+`matrix theme edit` opens the active profile in `$VISUAL`, `$EDITOR` or Vim. Saving a valid change to the active profile applies it immediately. Personal copies live in `$XDG_CONFIG_HOME/matrix/theme/profiles/`, normally `~/.config/matrix/theme/profiles/`. Editing a built-in creates a personal override. Switch to another profile before removing a copy. Removing an override restores the built-in.
+
+Use `#RRGGBB` for colors in `ui` and `ansi`. Choose a `fontSize` from 6 to 72 and a `prompt` of `strug`, `compact` or `minimal`. To give one app different settings, edit the `modules` section. For example, this changes the tmux accent and makes only Ghostty's font larger.
+
+```json
+{
+  "modules": {
+    "tmux": { "ui": { "accent": "#92c9b1" } },
+    "ghostty": { "fontSize": 16 }
+  }
+}
+```
+
+**When apps change**
+
+| Module | When it picks up the profile |
+| --- | --- |
+| `zsh`, `tmux` | The current or default tmux server reloads colors and notifies its Matrix zsh prompts. Other zsh sessions update at the next prompt. Commands and unfinished input stay in place. |
+| `ghostty`, `wezterm` | Ghostty receives a reload request when it supports one. Ctrl+Alt+0 also reloads it. WezTerm watches the theme folder. A new window may be needed for a changed font size. |
+| `nvim`, `monitor` | Neovim updates editor highlights over Darcula. Matrix Monitor reads changed colors on redraw. |
+| `picker`, `path-picker`, `gtk` | Open the next dialog or relaunch the GTK app. GTK colors apply to widgets that use the theme's named colors. |
+| `rmpc` | Matrix requests a theme reload from running players. Reopen the player if needed. |
+| `qutebrowser` | Press Alt+0, then reload open pages to update Dark Reader and passkey prompts. Each workspace keeps its own Zen colors. |
+
+**QuickShell and scripts**
+
+```sh
+matrix theme list --json
+matrix theme current --json
+matrix theme apply presentation --json
+```
+
+`list --json` returns `current` and a `themes` array of names. `current --json` returns the applied `name`, `ui`, `ansi`, `fontSize`, `prompt` and per-app `modules` overrides. Pass a selected name to `apply` and read `current` again. For changes made elsewhere, watch the `matrix/theme` directory under your config home for replacement of the `current` link, then reread `current/theme.json`. Matrix prepares every app file before replacing that link.
+
+An app registers its own template in [Home Manager](modules/home-manager/apps/TEMPLATE.nix). Its file name begins with the module name. Templates accept `@ui.accent@`, `@ansi.red@`, `@ui.bg:hex@` (without the leading hash), `@fontSize@`, `@prompt@` and `@palette@` for the app's resolved JSON. Edit the profile to keep changes across switches. Files under `current/` are generated.
+
 </details>
 
 <details>

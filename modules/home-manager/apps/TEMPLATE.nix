@@ -21,9 +21,18 @@
 # Type "+y after selecting text or "+yy to copy the current line.
 #
 #   imports = [ ../../modules/home-manager/apps/tmux ];
-# Press Alt+O to split the window and Alt+H to move back. Blue arrows point
-# into the focused pane. The blue box left of the clock shows the short hostname.
+# Press Alt+O to split the window and Alt+H to move back. Arrows point
+# into the focused pane. The box left of the clock shows the short hostname.
 # With Matrix zsh, Alt+0 reloads tmux and rereads .zshrc at each open prompt.
+#
+# Switch profiles with `matrix theme apply salt` or `matrix theme --pick`.
+# In an app's default.nix, register a template for settings that can change
+# without rebuilding. Keep keys and other fixed settings in the main config.
+#   imports = [ ../../theme ];
+#   config.programs.matrix-theme.templates."example.conf" =
+#     pkgs.writeText "example-colors" "background=@ui.bg@";
+# Have the app include ${config.xdg.configHome}/matrix/theme/current/example.conf.
+# The first part of the file name selects the profile's "modules.example" overrides.
 #
 # Nothing imports this file, so it cannot switch on by accident. At the end:
 # every option of every existing user app.

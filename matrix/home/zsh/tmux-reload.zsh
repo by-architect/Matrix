@@ -4,7 +4,11 @@ if [[ -n $TMUX && -n $TMUX_PANE && -o interactive ]]; then
   _matrix_reload_zsh() {
     local _matrix_reloading=1 REPLY
     read -r -u "$_matrix_reload_fd" || return
-    source "${ZDOTDIR:-$HOME}/.zshrc"
+    if [[ $REPLY == theme ]]; then
+      _matrix_theme_prompt
+    else
+      source "${ZDOTDIR:-$HOME}/.zshrc"
+    fi
     zle reset-prompt
   }
 

@@ -222,9 +222,10 @@ def _matrix_network_login():
 
         def waiting_page(login):
             """A tab that waits until qutebrowser uses the proxy, then opens the login page."""
+            colors = objects.matrix_colors
             page = (
                 "<!doctype html><meta charset=utf-8><title>Opening the login page</title>"
-                "<body style='font: 18px sans-serif; padding: 3em; background: #232324; color: #c6c6c6'>"
+                f"<body style='font: 18px sans-serif; padding: 3em; background: {colors['bg']}; color: {colors['fg']}'>"
                 "Opening the network's login page...<script>"
                 "const login = " + json.dumps(login).replace("<", "\\u003c") + ", start = Date.now();"
                 "async function ready() {"

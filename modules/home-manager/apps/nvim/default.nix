@@ -10,8 +10,11 @@
 { config, pkgs, lib, ... }:
 
 {
-  config = {
+  imports = [ ../../theme ];
 
+  config = {
+    programs.matrix-theme.templates."nvim.json" = pkgs.writeText "nvim-theme" "@palette@";
+    xdg.configFile."matrix/theme/nvim-default.json".source = ../../theme/profiles/dark.json;
 
     home.packages = with pkgs; [
       # nvim-treesitter builds its parsers with cc, so gcc is needed here too,
@@ -87,7 +90,7 @@
     ];
 
 
-    home.file.".config/nvim" = {
+    xdg.configFile."nvim" = {
       source = ./config;
       recursive = true;
     };

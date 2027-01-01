@@ -274,7 +274,9 @@ let
 
   # Dark Reader and its helper in the page's world: a folder with both user
   # scripts (darkreader.nix).
-  darkReader = import ./darkreader.nix { inherit lib pkgs; };
+  palette = import ../../theme/palette.nix;
+  themeDir = "${config.xdg.configHome}/matrix/theme/current";
+  darkReader = import ./darkreader.nix { inherit lib pkgs; inherit (palette) ui; };
 
   duck = pkgs.writers.writePython3Bin "qute-duck"
     { flakeIgnore = [ "E501" ]; }
@@ -347,7 +349,7 @@ in
   # ./network-login.nix: the warning for networks that want a sign-in first.
   # ./routes: VPN and Tor, for a tab or for all of qutebrowser (its file
   # named, so the template generator finds the module of its options).
-  imports = [ ../picker ./workspaces ./adblock.nix ./network-login.nix ./routes/default.nix ];
+  imports = [ ../../theme ../picker ./workspaces ./adblock.nix ./network-login.nix ./routes/default.nix ];
 
   options.programs.qutebrowser = {
     runnerCommands = lib.mkOption {
@@ -457,7 +459,7 @@ in
       };
       # The color of a page before it paints (and of an empty one): the
       # dark background, so loading is not a white flash (darkreader.nix does the rest).
-      settings.colors.webpage.bg = "#232324";
+      settings.colors.webpage.bg = palette.dark.ui.bg;
       # Search shortcuts: the first word picks the site, the rest is searched
       # there (`:open yy lofi`, Alt+O / Alt+T). Without one: DuckDuckGo.
       searchEngines = {
@@ -473,6 +475,16 @@ in
       };
       # The hook that opens the vault's menus when the page script asks.
       extraConfig = lib.mkMerge [
+        ''
+          import json
+          from qutebrowser.misc import objects
+          try:
+              with open(${builtins.toJSON "${themeDir}/qutebrowser.json"}) as theme_file:
+                  objects.matrix_colors = json.load(theme_file)
+                  c.colors.webpage.bg = objects.matrix_colors["bg"]
+          except (OSError, ValueError, KeyError):
+              objects.matrix_colors = ${builtins.toJSON palette.dark.ui}
+        ''
         (lib.mkIf cfg.autofill (import ./autofill-hook.nix { }))
         # Downloads to fct (11 above).
         (lib.mkIf toFct (import ./downloads-hook.nix { program = "${download}/bin/matrix-download"; }))
@@ -497,12 +509,18 @@ in
     # One file inside the greasemonkey folder, not home-manager's
     # programs.qutebrowser.greasemonkey: that links the whole folder, which
     # fails when qutebrowser has already made it as a real folder.
+    programs.matrix-theme.templates = {
+      "qutebrowser.json" = pkgs.writeText "qute-colors.json" (builtins.toJSON palette.ui);
+      "qutebrowser.darkreader.user.js" = "${darkReader}/darkreader.user.js";
+      "qutebrowser.passkey.user.js" = pkgs.writeText "passkey.user.js"
+        (import ./passkey-shim.nix { inherit lib; inherit (palette) ui; });
+    };
     xdg.configFile."qutebrowser/greasemonkey/darkreader.user.js".source =
-      "${darkReader}/darkreader.user.js";
+      config.lib.file.mkOutOfStoreSymlink "${themeDir}/qutebrowser.darkreader.user.js";
     xdg.configFile."qutebrowser/greasemonkey/darkreader-proxy.user.js".source =
       "${darkReader}/darkreader-proxy.user.js";
-    xdg.configFile."qutebrowser/greasemonkey/passkey.user.js".text =
-      import ./passkey-shim.nix { inherit lib; };
+    xdg.configFile."qutebrowser/greasemonkey/passkey.user.js".source =
+      config.lib.file.mkOutOfStoreSymlink "${themeDir}/qutebrowser.passkey.user.js";
     xdg.configFile."qutebrowser/greasemonkey/matrix-autofill.user.js" = lib.mkIf cfg.autofill {
       text = import ./autofill-watch.nix { };
     };

@@ -120,28 +120,6 @@ let
   # Keep using the adb on PATH so Android Studio's server stays running.
   adbfs = phoneMounts.adbfs-rootless.overrideAttrs { postPatch = ""; };
 
-  # The path picker's colors (dark).
-  colors = {
-    accent = "#4aa5f0";
-    accentAlt = "#4dc4ff";
-    bg = "#232324";
-    bgAlt = "#1a1a1a";
-    border = "#3a3d45";
-    borderDim = "#2a2a2a";
-    cursor = "#2a7a7a";
-    error = "#e05561";
-    fg = "#c6c6c6";
-    fgDim = "#8a8d95";
-    fgMuted = "#4f5666";
-    info = "#42b3c2";
-    selectionBg = "#4a4d56";
-    selectionFg = "#c6c6c6";
-    success = "#8cc265";
-    surface = "#2a2a2a";
-    surfaceAlt = "#33363e";
-    warning = "#d18f52";
-  };
-
   # "~/x" becomes the full path here, so the picker never sees a tilde.
   expandHome = p:
     if p == "~" then home
@@ -171,7 +149,7 @@ let
     fct = if fctOn then { tag = "matrix-fct"; logPath = config.programs.fct.logPath; } else null;
     inherit machines;
     thisMachine = osConfig.networking.hostName or "";
-    theme = colors;
+    themeFile = "${config.xdg.configHome}/matrix/theme/current/path-picker.json";
   });
 
   pathPicker = pkgs.writeShellApplication {
@@ -230,6 +208,8 @@ let
   };
 in
 {
+  imports = [ ../../../modules/home-manager/theme ];
+
   options.programs.pathPicker = {
     startPath = lib.mkOption {
       type = lib.types.nullOr lib.types.str;
@@ -359,6 +339,8 @@ in
   };
 
   config = {
+    programs.matrix-theme.templates."path-picker.json" =
+      pkgs.writeText "path-picker-theme.json" (builtins.toJSON (import ../../../modules/home-manager/theme/palette.nix).ui);
     # Also on PATH, to pick in any terminal (it prints what you choose):
     #   matrix-path-picker | xargs -r -d '\n' -n1 xdg-open
     #   matrix-path-picker --mode save --suggested ~/new.txt

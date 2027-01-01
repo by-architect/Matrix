@@ -89,7 +89,8 @@ local spec = {
 		require("neo-tree").setup(opts)
 
 		-- Call our separated configuration functions
-		 apply_jetbrains_colors()
+		apply_jetbrains_colors()
+		vim.api.nvim_create_autocmd("User", { pattern = "MatrixTheme", callback = apply_jetbrains_colors })
 		setup_neotree_autocmds()
 	end,
 }

@@ -5,56 +5,21 @@
 #   2. Adds keys for splits, new tabs, and moving between panes and tabs.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/apps/wezterm ];
-{ config, lib, ... }:
+{ config, lib, pkgs, ... }:
 
 let
-  # Its colors (dark).
-  ansi = {
-    black = "#3f4451";
-    blue = "#4aa5f0";
-    brightBlack = "#4f5666";
-    brightBlue = "#4dc4ff";
-    brightCyan = "#4cd1e0";
-    brightGreen = "#a5e075";
-    brightMagenta = "#de73ff";
-    brightRed = "#ff616e";
-    brightWhite = "#ffffff";
-    brightYellow = "#f0a45d";
-    cyan = "#42b3c2";
-    green = "#8cc265";
-    magenta = "#c162de";
-    red = "#e05561";
-    white = "#e6e6e6";
-    yellow = "#d18f52";
-  };
-  ui = {
-    bg = "#232324";
-    border = "#3a3d45";
-    cursor = "#2a7a7a";
-    fg = "#c6c6c6";
-    fgDim = "#8a8d95";
-    selectionBg = "#4a4d56";
-    selectionFg = "#c6c6c6";
-    surfaceAlt = "#33363e";
-  };
+  palette = import ../../theme/palette.nix;
+  inherit (palette) ui ansi;
+  terminal = palette.terminalColors palette;
+  themeDir = "${config.xdg.configHome}/matrix/theme";
 in
 {
+  imports = [ ../../theme ];
+
   config = {
-    programs.wezterm = {
-      enable = true;
-
-      settings = {
-        font_size = 12;
-        enable_tab_bar = true;
-
-        use_fancy_tab_bar = false;
-        show_tab_index_in_tab_bar = false;
-        show_close_tab_button_in_tabs = false;
-        show_new_tab_button_in_tab_bar = false;
-        hide_tab_bar_if_only_one_tab = true;
-        tab_bar_at_bottom = false;
-        tab_max_width = 25;
-
+    programs.matrix-theme.templates."wezterm.json" = pkgs.writeText "wezterm-theme.json"
+      (builtins.toJSON {
+        fontSize = "@fontSize@";
         colors = {
           foreground = ui.fg;
           background = ui.bg;
@@ -65,26 +30,8 @@ in
           selection_fg = ui.selectionFg;
           selection_bg = ui.selectionBg;
 
-          ansi = [
-            ansi.black
-            ansi.red
-            ansi.green
-            ansi.yellow
-            ansi.blue
-            ansi.magenta
-            ansi.cyan
-            ansi.white
-          ];
-          brights = [
-            ansi.brightBlack
-            ansi.brightRed
-            ansi.brightGreen
-            ansi.brightYellow
-            ansi.brightBlue
-            ansi.brightMagenta
-            ansi.brightCyan
-            ansi.brightWhite
-          ];
+          ansi = lib.take 8 terminal;
+          brights = lib.drop 8 terminal;
 
           tab_bar = {
             background = ui.bg;
@@ -121,11 +68,38 @@ in
             };
           };
         };
+      });
+
+    programs.wezterm = {
+      enable = true;
+
+      settings = {
+        font_size = 12;
+        enable_tab_bar = true;
+
+        use_fancy_tab_bar = false;
+        show_tab_index_in_tab_bar = false;
+        show_close_tab_button_in_tabs = false;
+        show_new_tab_button_in_tab_bar = false;
+        hide_tab_bar_if_only_one_tab = true;
+        tab_bar_at_bottom = false;
+        tab_max_width = 25;
       };
 
       # Keys call wezterm.action.* functions, which plain Nix data cannot
       # express, so they stay as raw Lua.
       extraConfig = ''
+        local theme_dir = ${builtins.toJSON themeDir}
+        -- The parent sees each replacement of the current symlink.
+        wezterm.add_to_config_reload_watch_list(theme_dir)
+        local file = io.open(theme_dir .. "/current/wezterm.json", "r")
+        if file then
+          local theme = wezterm.json_parse(file:read("*a"))
+          file:close()
+          config.font_size = tonumber(theme.fontSize)
+          config.colors = theme.colors
+        end
+
         config.keys = {
           {
             key = 'o',
