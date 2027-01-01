@@ -647,6 +647,8 @@ class VaultNames(unittest.TestCase):
           phone = (lib.evalModules {
             specialArgs.pkgs = {
               fdroid.de.mm20.launcher2.release = old;
+              fdroid.app.rufin.rufin = "app.rufin.rufin";
+              byarchitect.com.byarchitect.linkstow = "com.byarchitect.linkstow";
               python3 = { outPath = "/python"; pkgs = {
                 aiohttp = "aiohttp"; cryptography = "cryptography";
                 makePythonPath = modules: lib.concatStringsSep ":" modules;
@@ -665,14 +667,22 @@ class VaultNames(unittest.TestCase):
                   passwordFile = "/private/sample";
                 };
               }; };
-              options.android = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
+              options.android = {
+                packages = lib.mkOption { type = lib.types.attrsOf (lib.types.listOf lib.types.anything); };
+                apps = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
+                repos = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
+                settings = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
+              };
             } ];
           }).config;
         in assert laptop.matrix.systemHelper.androidUi == [ "logos" ];
-           assert phone.android.packages.fdroid == [ old ];
+           assert lib.sort builtins.lessThan phone.android.packages.fdroid == [ "app.rufin.rufin" old ];
+           assert phone.android.packages.byarchitect == [ "com.byarchitect.linkstow" ];
            assert phone.android.apps.${old}.defaultFor == [];
            assert phone.android.apps."dev.omalauncher".defaultFor == [ "home" ];
            assert phone.environment.etc."omalauncher/widgets/logos.owl".text != "";
+           assert phone.environment.etc."omalauncher/widgets/logos-apps.owl".text != "";
+           assert phone.environment.etc."omalauncher/style/style.toml".text != "";
            assert phone.environment.etc."omalauncher/home/layout.toml".text != "";
            assert phone.systemd.services.logos-tasks.serviceConfig.DynamicUser;
            assert phone.systemd.services.logos-home.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/home.py";

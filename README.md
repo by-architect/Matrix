@@ -2369,7 +2369,7 @@ Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.co
 Nixup installs stable GitHub releases and checks the developer's signing certificate.
 Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
 
-Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) installs both apps, assigns Home to Omalauncher and stages the [Nextcloud task widget](#nextcloud-tasks-on-logos) and its layout. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
+Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) assigns Home to Omalauncher and adds Linkstow from ByArchitect and Rufin from F-Droid. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
 
 Use `programs.omalauncher.files` to prepare an OWL face or TOML settings.
 Each key is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
@@ -2386,7 +2386,13 @@ The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets
 
 ### Nextcloud tasks on Logos
 
-With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset installs a single task widget after the first unlock and launch of Omalauncher. The drawer, controls, wallpapers and fallback launcher stay available. The widget uses Android's HTTP and input controls. You can skip the Arch download.
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right to see Nextcloud Tasks full screen on the left. The right page is empty. The drawer, controls, wallpapers and fallback launcher stay available. Neither page needs Arch.
+
+The [Apps widget](modules/android/apps/omalauncher/logos-apps.owl) keeps three rows in a fixed order. The other shortcuts use apps already configured on Logos.
+
+1. Aurora Store, F-Droid, Neo Store, Nixup, App Manager, Operator
+2. Dejavu, Linkstow, Element, Element X
+3. Documents (ONLYOFFICE), Nextcloud, Rufin
 
 - Tap the list heading to switch lists. Type a title and press **Add** or Return.
 - Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
@@ -2398,7 +2404,7 @@ Nixup runs `logos-tasks` as a separate user. It gets the existing account passwo
 
 In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
 
-Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves `home/.layout.before-matrix` in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout and page preferences in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 

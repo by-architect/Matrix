@@ -1,0 +1,52 @@
+widget "Apps" {
+  meta { owl: 24 }
+  page: 1
+  order: 1
+  size: 6x4
+  minSize: 6x4
+  padding: 8
+
+  // Separate grids keep each row aligned to the same six columns.
+  let groups = [
+    [
+      {title: "Aurora Store", id: "com.aurora.store"},
+      {title: "F-Droid", id: "org.fdroid.fdroid"},
+      {title: "Neo Store", id: "com.machiav3lli.fdroid"},
+      {title: "Nixup", id: "dev.nixup.manager"},
+      {title: "App Manager", id: "io.github.muntashirakon.AppManager"},
+      {title: "Operator", id: "com.byarchitect.operator"}
+    ],
+    [
+      {title: "Dejavu", id: "com.byarchitect.dejavu"},
+      {title: "Linkstow", id: "com.byarchitect.linkstow"},
+      {title: "Element", id: "im.vector.app"},
+      {title: "Element X", id: "io.element.android.x"}
+    ],
+    [
+      {title: "Documents", id: "com.onlyoffice.documents"},
+      {title: "Nextcloud", id: "com.nextcloud.client"},
+      {title: "Rufin", id: "app.rufin.rufin"}
+    ]
+  ]
+
+  Column {
+    fill: true
+    justify: spaceAround
+    for group in groups {
+      Grid {
+        columns: 6
+        gap: 4
+        for entry in group key entry.id {
+          Column {
+            fill: width
+            align: center
+            gap: 5
+            onTap: androidApp(entry.id)
+            Image { src: "app:${entry.id}"; size: 42; label: entry.title }
+            Text { text: entry.title; fontSize: 11; align: center; minLines: 2; maxLines: 2 }
+          }
+        }
+      }
+    }
+  }
+}
