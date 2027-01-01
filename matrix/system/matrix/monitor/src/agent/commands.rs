@@ -20,7 +20,7 @@ const ENV: [(&str, &str); 3] = [("NO_COLOR", "1"), ("MATRIX_COLOR", "never"), ("
 /// Run `matrix <args>` and read its stdout as JSON. A non-zero exit with a
 /// JSON answer is still an answer (`matrix health` exits 1 when a check
 /// failed, which is exactly when the screen wants the rows).
-fn matrix_json(ctx: &Ctx, args: &[&str], secs: u64) -> Result<Value, String> {
+pub(crate) fn matrix_json(ctx: &Ctx, args: &[&str], secs: u64) -> Result<Value, String> {
     let Some((out, code)) = util::run_env(&ctx.matrix, args, &ENV, Duration::from_secs(secs)) else {
         return Err(format!("`matrix {}` did not finish in {secs}s", args.join(" ")));
     };

@@ -16,6 +16,14 @@ use crate::util::{self, field, now};
 
 pub const HIST: usize = 300;
 
+pub fn wifi_trust(fleet: &Fleet, wifi: &str, known: Option<&[Value]>) -> Option<bool> {
+    let name = wifi.to_lowercase();
+    if fleet.by_name(name.strip_suffix("-hotspot").unwrap_or(&name)).is_some() {
+        return Some(true);
+    }
+    Some(known?.iter().any(|w| field(w, "wifi") == wifi && field(w, "trusted") == "true"))
+}
+
 // --- small parts ----------------------------------------------------------------
 
 #[derive(Clone, Default)]
@@ -964,12 +972,8 @@ impl State {
     /// trust`, or a machine's own hotspot, named after it? None until a
     /// machine has said which ones are marked.
     pub fn trusts(&self, wifi: &str) -> Option<bool> {
-        let name = wifi.to_lowercase();
-        if self.fleet.by_name(name.strip_suffix("-hotspot").unwrap_or(&name)).is_some() {
-            return Some(true);
-        }
-        let known = self.hosts.iter().find_map(|h| h.shield.data.as_ref()?.get("wifi")?.as_array())?;
-        Some(known.iter().any(|w| field(w, "wifi") == wifi && field(w, "trusted") == "true"))
+        let known = self.hosts.iter().find_map(|h| h.shield.data.as_ref()?.get("wifi")?.as_array());
+        wifi_trust(&self.fleet, wifi, known.map(Vec::as_slice))
     }
 
     /// Every host's sync pairs and backups, from whichever machine answered

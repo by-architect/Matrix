@@ -236,6 +236,8 @@ in
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
+  # Stream local panel readings as JSON lines every two seconds.
+  # matrix monitor --bar --json
   # Read local CPU, GPU and battery temperatures in Celsius for a panel.
   # matrix monitor --temperatures --json
   # List the commands available on each connected machine, including phones.
