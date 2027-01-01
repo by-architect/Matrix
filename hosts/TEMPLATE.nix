@@ -25,7 +25,7 @@ let
 in
 {
   imports = [
-    (import ../../matrix/helpers/hardware-configuration.nix /etc/nixos/hardware-configuration.nix)
+    # Keep hibernation in /etc/nixos/hardware-configuration.nix and disko layouts in /etc/nixos/disk.nix.
 
     # ── Every machine ─────────────────────────────────────────────────────
     ../../modules/system/rules/sudo-rules.nix   # passwordless sudo: no rules until services.sudo.rules names sets
@@ -145,6 +145,8 @@ in
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
   # Run matrix config <name> --pick to choose a section with fzf.
+  # Run matrix config <name> --nvim to edit several files. Enter opens one and - returns to the index.
+  # Use :wqa to save all edits together or :cq to cancel the session.
   # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
   # Set top-level "enabled": false to exclude this host from Matrix. Rebuild active peers.
   # Under host, "adbKey-vault": "key-<name>-adb" reads only the public key in pub.
@@ -227,8 +229,9 @@ in
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
-  # Each security check refreshes the list of packages waiting for fixes.
-  # See No fix yet in `matrix monitor --tab security`.
+  # In `matrix monitor --tab security`, Outside shows where port knocks
+  # arrived and the MAC addresses recorded on the local link. No fix yet
+  # lists open reports, then recent security updates in green.
   # services.matrix.securityUpdates.enable = true;
 
   # The main user: its name and password from the vault (the item

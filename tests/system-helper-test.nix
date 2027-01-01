@@ -4,6 +4,7 @@ let
   pkgs = import nixpkgs { config.allowUnfree = true; };
   inherit (pkgs) lib;
   helper = ../matrix/system/system-helper;
+  hardware = ../matrix/helpers/local-hardware.nix;
   projectsRoot = "/home/owner/Storage/Projects";
   manager = import ../matrix/home/project-manager {
     inherit lib pkgs;
@@ -192,6 +193,8 @@ let
 in
 assert lib.all (modules: lib.elem helper modules) (lib.attrValues fleet.nixosConfigurations);
 assert lib.all (modules: !(lib.elem helper modules)) (lib.attrValues fleet.nixupConfigurations);
+assert lib.all (modules: lib.elem hardware modules) (lib.attrValues fleet.nixosConfigurations);
+assert lib.all (modules: !(lib.elem hardware modules)) (lib.attrValues fleet.nixupConfigurations);
 assert hasVM "mjolnir" && (hostSettings "mjolnir").services.test-vm.user == "server";
 assert lib.attrNames (hostSettings "mjolnir").services.test-vm.peers == [ "nebuchadnezzar" ];
 assert hasVM "nebuchadnezzar" && !(hasVM "osiris");

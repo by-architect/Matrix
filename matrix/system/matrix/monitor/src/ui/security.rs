@@ -7,10 +7,10 @@
 //               sudo and logins, apps refused root, each with when and who
 //   Outside     who tried from anywhere else: off the tailnet, or a machine
 //               on it that may not reach the one it tried. SSH, and the
-//               ports it was turned away from
+//               ports, networks and Ethernet addresses recorded for knocks
 //   No fix yet  for one machine (←/→): the packages with a known security
 //               problem that no update fixes (`shield packages`), and why
-//               automatic updates are stuck when they are
+//               automatic updates are stuck when they are, then recent fixes
 // attempts.rs decides what is inside and outside. The ports are on the
 // Network tab.
 
@@ -26,7 +26,7 @@ use crate::services;
 use crate::state::{Role, State};
 use crate::ui::theme::{self, t};
 use crate::ui::widgets::*;
-use crate::ui::{empty, fit, fit_note, frame, place};
+use crate::ui::{empty, fit, fit_note, frame, network, place};
 use crate::util::{self, field};
 
 pub const NAMES: [&str; 4] = ["Every machine", "Inside", "Outside", "No fix yet"];
@@ -472,6 +472,29 @@ fn inside(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
     scrolled(f, inner, app, 1, lines);
 }
 
+/// SSH and older firewall records have no Ethernet header. A neighbour or
+/// inventory match is a separate sighting, since DHCP can reassign addresses.
+fn last_seen_mac(st: &State, o: &attempts::Outside) -> Option<String> {
+    if !util::is_private(&o.ip) || util::is_tailnet(&o.ip) || o.links.iter().any(|l| !l.src_mac.is_empty()) {
+        return None;
+    }
+    let h = &st.hosts[o.host];
+    let mut neighbours = h.neigh.iter().filter(|n| n.ip == o.ip && !n.mac.is_empty()
+        && (o.links.is_empty() || o.links.iter().any(|l| l.via == n.dev)));
+    if let Some(n) = neighbours.next() {
+        return neighbours.next().is_none().then(|| format!("neighbour MAC {} on {}", n.mac, n.dev));
+    }
+    let mut devices = h.shield.data.as_ref()?.get("devices")?.as_array()?.iter()
+        .filter(|d| field(d, "ip") == o.ip && !field(d, "mac").is_empty());
+    let d = devices.next()?;
+    if devices.next().is_some() {
+        return None;
+    }
+    let wifi = field(d, "wifi");
+    let on = if wifi.is_empty() || wifi == network::CABLE { String::new() } else { format!(" on {wifi}") };
+    Some(format!("last seen MAC {}{on}", field(d, "mac")))
+}
+
 /// Who tried from anywhere that is not trusted, on every machine: over SSH,
 /// and at the ports the firewall keeps shut.
 fn outside(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
@@ -490,7 +513,7 @@ fn outside(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
     } else if list.is_empty() {
         lines.push(Line::from(s("✓ nobody from outside knocked or tried to log in", th.ok)));
     }
-    // Two lines each: who and from where, then what it tried.
+    let networks = network::networks(st);
     for o in &list {
         let c = theme::role(o.role());
         let who = if o.who.is_empty() { o.ip.clone() } else { format!("{} ({})", o.who, o.ip) };
@@ -508,6 +531,32 @@ fn outside(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
             s(format!("  {} ", glyph(o.role())), c),
             s(util::trunc(&o.did(), w.saturating_sub(5)), th.fg),
         ]));
+        let mut detail = |text: String| {
+            for line in folded(&text, w.saturating_sub(5)) {
+                lines.push(Line::from(vec![s("▌", theme::host(o.host)), dim(format!("    {line}"))]));
+            }
+        };
+        for link in &o.links {
+            let mut parts = Vec::new();
+            if !link.dst.is_empty() {
+                parts.push(format!("to {}", link.dst));
+            }
+            if !link.via.is_empty() {
+                parts.push(format!("via {}", link.via));
+            }
+            // This card may have changed networks since the knock.
+            if let Some(name) = networks.get(&(o.host, link.via.clone())).filter(|n| !n.is_empty()) {
+                let name = if name == network::CABLE { "cable" } else { name.as_str() };
+                parts.push(format!("· now {name}"));
+            }
+            detail(parts.join(" "));
+            if !link.src_mac.is_empty() && !link.dst_mac.is_empty() {
+                detail(format!("hop MAC {} → {}", link.src_mac, link.dst_mac));
+            }
+        }
+        if let Some(seen) = last_seen_mac(st, o) {
+            detail(seen);
+        }
     }
     let deaf = attempts::deaf(st);
     if !deaf.is_empty() {
@@ -641,6 +690,21 @@ fn unfixed(f: &mut Frame, area: Rect, app: &mut App, st: &State) {
                 let name_w = w.saturating_sub(7 + count.len() + age.len());
                 lines.push(Line::from(vec![s(icon, c), s(util::pad(&name, name_w), th.fg), sb(format!(" {score:>4}"), c), dim(count), muted(age)]));
             }
+        }
+    }
+    if let Some(updates) = info.and_then(|p| p.get("updated")).and_then(Value::as_array).filter(|a| !a.is_empty()) {
+        lines.push(Line::from(""));
+        lines.push(Line::from(sb("Last updated", th.ok)));
+        for p in updates {
+            let Some(at) = p.get("at").and_then(Value::as_f64) else { continue };
+            let age = util::ago(at);
+            let when = if app.zoom { format!("{} · {age}", util::when(at)) } else { age };
+            let name_w = w.saturating_sub(util::width(&when) + 3);
+            let name = field(p, "name");
+            let version = field(p, "version");
+            let change = format!("{name} {} → {version}", field(p, "previous"));
+            let label = if util::width(&change) <= name_w { change } else { format!("{name} {version}") };
+            lines.push(Line::from(s(format!("✓ {} {when}", util::pad(&label, name_w)), th.ok)));
         }
     }
     scrolled(f, inner, app, 3, lines);

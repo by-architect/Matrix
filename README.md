@@ -282,6 +282,10 @@ Each successful scan refreshes `~/.local/state/matrix/security-open.json`, even 
 
 Open `matrix monitor --tab security` and use **←/→** to select a machine. The **No fix yet** panel refreshes when that machine finishes a scheduled or manual security check. It shows packages still waiting for a fix in the configured Nixpkgs branches, worst first. Select the panel and press **Enter** for the individual reports and when each package was first flagged. Fixes found in an update that could not be installed appear separately as **held back**.
 
+Press **End** in that panel to see **Last updated** at the bottom. Green rows show the 20 most recent packages updated by `matrix security-update`, newest first. Expand the panel to see the old and new versions and when each update was installed. History starts with the first successful switch to a checked system after this feature is installed. Later scans keep the installation times.
+
+In **Outside**, a port knock shows the destination IP and receiving interface when recorded. **Now** names the network currently on that interface. **Hop MAC** shows the source and destination MAC addresses on the local link. For internet traffic the source MAC usually belongs to the router. Tailscale drops have no Ethernet header. For local addresses without a recorded MAC, the monitor labels neighbour and inventory matches separately because addresses can change.
+
 Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart.
 
 **NixOS release upgrades are manual.** The security job compares the Nixpkgs branches in the checkout with the running system's lock file before updating. It also checks the release in both systems' `etc/os-release` before approving a switch. It leaves `flake.nix` alone. [NixOS 26.11 is available and 26.05 stops receiving security updates after December 31, 2026](https://nixos.org/blog/announcements/2026/nixos-2611/).
@@ -2017,6 +2021,27 @@ Migration preserves saved overrides and comments. It copies an existing password
 
 The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to turn the pulled settings into a Nix module. Migrated hosts are discovered from the vault even without a host directory. Unmigrated machines continue to use their checkout files. Keep the original files until you have verified the migrated builds. Editing an old host file after migration has no effect.
 
+#### Local NixOS hardware
+
+The [NixOS loader](matrix/helpers/local-hardware.nix) reads the machine's own files from `/etc/nixos` at build time. Keep a backup of these files when reinstalling. Manual NixOS evaluations need `--impure`.
+
+- Keep drivers, mounts, swap and any hibernation settings together in `hardware-configuration.nix`.
+- A disko layout in `disk.nix` brings in disko automatically and can stand alone. If you also generate a hardware file, use `--no-filesystems` to avoid declaring the same mounts twice.
+
+Keep reusable modules such as zram, NVIDIA and fingerprint support in `matrix config <host> --pick` or `--nvim`.
+
+Before the first build with this change, run the following once **on each existing NixOS machine**, as the usual user from the updated checkout.
+
+```sh
+./scripts/migrate-hosts.py --local-hardware
+```
+
+This uses the local hostname and the primary vault. On nebuchadnezzar, run it even if you already installed a separate `hibernation.nix`. The script backs up `hardware-configuration.nix` beside the original and adds the hibernation settings directly to its `imports` list. An old `hibernation.nix` stays on disk as an inactive copy. On osiris the script installs the disk layout. It asks for sudo to write local files and verifies them before removing matching old imports from `main/host`. It leaves other hosts, module selections and login settings alone.
+
+Edit the installed files for future changes. The files under `scripts/hardware/` are one-time migration sources. **Running `nixos-generate-config` again can overwrite the hibernation settings.** Save any customizations first. Rerun the migration to restore the original hibernation settings, then reapply your changes.
+
+If interrupted, rerun the same command before rebuilding. A different local file or customized hardware block needs manual review. Preserve your changes in the local file and remove the corresponding import or inline block from `main/host` once the file is in place. Leave offline machines until they return.
+
 #### Edit a host or one module
 
 Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to search both main sections and every compatible module with fzf. Press Enter to edit or Esc to cancel. Saving writes one hidden `settings` field on the host note. The next build applies the changes.
@@ -2024,11 +2049,19 @@ Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to se
 ```sh
 matrix config workstation
 matrix config workstation --pick
+matrix config workstation --nvim
 matrix config workstation main/matrix
 matrix config workstation main/host
 matrix config workstation modules/home-manager/apps/glab
 matrix config workstation earlyoom
 ```
+
+Use `--nvim` to edit several files in one Neovim session. The index lists `main/matrix.jsonc`, `main/host.nix` and every compatible module. The labels show which modules were enabled, disabled or new when you opened the editor.
+
+- Search with `/` and press Enter on a row to edit it. Press `-` in Normal mode to return to the index. Each buffer keeps its edits.
+- Write a new module with `:w` to add it with its defaults. Browsing a file leaves it out of the vault.
+- Use `:wqa` to write all changed buffers and exit. Matrix validates the written files together and saves the host note once. If validation fails, you can reopen the files to correct them.
+- Use `:cq` to cancel the entire session, including earlier `:w` writes. A normal exit applies written files. Neovim runs without user plugins, swap, backups or persistent undo. Matrix removes the private temporary files on exit.
 
 Use `main/matrix` for the host, user and full `machine` object. The shorter `matrix config workstation` also shows the saved `modules`. These cover the system and architecture, access, battery and network settings, Syncthing folders, sync pairs, backups, named logs and journal targets. The editor fills missing settings on older notes when you open them. Save to keep them in the vault.
 
@@ -2050,7 +2083,7 @@ matrix vault item add key-workstation-adb pub < ~/.android/adbkey.pub
 
 Paths can start with `${home}`, `${homeOf:server}` (replace `server` with another host’s name), or `${cardRoot}` for the phone’s SD card. Matrix resolves these at build time. A saved list or Syncthing folder map replaces the whole corresponding value. Use `[]` or `{}` to clear it. Rebuild peers that read changed shared settings.
 
-After migration, `main/host` contains the root Nix module, including hardware setup, any previous extra module and computed settings. The bridge supplies `matrixRoot` for paths in the current checkout. Keep the module and edit its options in place. For example, the following module illustrates how to set a time zone.
+After migration, `main/host` contains the root Nix module, any previous extra module and computed settings. The bridge supplies `matrixRoot` for paths in the current checkout. Keep the module and edit its options in place. For example, the following module illustrates how to set a time zone.
 
 ```nix
 { lib, ... }:
@@ -2109,7 +2142,9 @@ The room list on mjolnir stores the local part of each Matrix room ID, including
 
 `matrix vault create-key list` shows installed makers and discovers keys by the `key-` prefix, including keys without an expiry or a generation rule. Run `matrix vault create-key demo` or `matrix vault create-key key-demo` to refresh a saved key. An installed maker takes precedence over a short name.
 
-**Deezer** — Run `matrix vault create-key deezer`. Sign in to Deezer, copy the value of the `arl` cookie from your browser and paste it at the hidden prompt. The command updates `key-deezer` or the key field of the older Deezer login. Rebuild the machines that use the cookie, then check with `sm music lists login`.
+Use `matrix vault renew key-demo` to confirm a replacement and set its expiry. Use the full name from `matrix vault key list` even when the key is stored on a website login. Run `matrix vault renew` without names to review items expiring within 30 days.
+
+**Deezer** — Run `matrix vault renew key-deezer` or `matrix vault create-key deezer`. Sign in to Deezer, copy the value of the `arl` cookie from your browser and paste it at the hidden prompt. Both commands update `key-deezer` or the key field of the older Deezer login. Rebuild the machines that use the cookie, then check with `sm music lists login`.
 
 The `generate` field controls the next refresh. For example, `matrix vault key edit demo --generate https://example.invalid/keys` changes the method and keeps the current key.
 
@@ -2432,6 +2467,14 @@ An app registers its own template in [Home Manager](modules/home-manager/apps/TE
 
 <details>
 <summary><h3>tmux</h3></summary>
+
+| Open | Session defaults | Focused directory and environment |
+| --- | --- | --- |
+| Pane below | **Alt+B** | **Alt+Shift+B** |
+| Pane on the right | **Alt+O** | **Alt+Shift+O** |
+| Window | **Alt+T** | **Alt+Shift+T** |
+
+With Shift, tmux uses the focused pane’s current directory and the exported variables from its last Matrix zsh or OpenShell Bash prompt. For example, activate a Python virtual environment and press **Alt+Shift+O** to use it in a second pane. A pane without the shell hook supplies its initial environment when available. Each new pane keeps its own terminal and tmux identity.
 
 Press **Alt+0** to reload tmux and reread `.zshrc` in every Matrix zsh shell on that tmux server. A shell running a command waits until you return to the prompt. Unfinished input stays in place.
 

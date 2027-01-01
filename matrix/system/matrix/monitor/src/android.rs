@@ -105,8 +105,8 @@ pub struct Android {
     folders: HashMap<String, Vec<String>>,
     sessions: Vec<Session>,
     logins: Logins,
-    /// Who the tailnet's rules kept out: when, from where, at which port.
-    knocks: Vec<(f64, String, u16)>,
+    /// Who the tailnet's rules kept out: when, from where, to which socket.
+    knocks: Vec<(f64, String, std::net::SocketAddr)>,
     partial: HashMap<String, String>,
     backlog_done: bool,
     slow_at: f64,
@@ -154,13 +154,13 @@ fn local_epoch(date: &str, time: &str) -> Option<f64> {
 /// "2026/12/28 14:02:11 Drop: TCP{100.64.0.14:40000 > 100.64.0.13:2422} 60 no
 /// rules matched": a connection the tailnet's rules do not allow, as
 /// tailscaled writes it: when (None without a date), from where, which port.
-fn dropped(line: &str) -> Option<(Option<f64>, String, u16)> {
+fn dropped(line: &str) -> Option<(Option<f64>, String, std::net::SocketAddr)> {
     let (head, rest) = line.split_once("Drop: ")?;
     let (from, to) = rest.strip_prefix("TCP{").or_else(|| rest.strip_prefix("UDP{"))?.split('}').next()?.split_once(" > ")?;
     let (from, to): (std::net::SocketAddr, std::net::SocketAddr) = (from.parse().ok()?, to.parse().ok()?);
     let mut words = head.split_whitespace();
     let at = words.next().zip(words.next()).and_then(|(day, time)| local_epoch(&day.replace('/', "-"), time));
-    Some((at, from.ip().to_string(), to.port()))
+    Some((at, from.ip().to_string(), to))
 }
 
 /// The phone's apps as its config names them (`com.aurora.store   # Aurora
@@ -757,7 +757,7 @@ impl Android {
         } else if let Some(unit) = name.strip_prefix("unit-") {
             if unit == "tailscaled" {
                 // Without a date, only a line that just came has a time.
-                self.knocks.extend(lines.iter().filter_map(|l| dropped(l)).filter_map(|(at, ip, port)| Some((at.or((!first).then(now))?, ip, port))));
+                self.knocks.extend(lines.iter().filter_map(|l| dropped(l)).filter_map(|(at, ip, to)| Some((at.or((!first).then(now))?, ip, to))));
                 let week = now() - 7.0 * 86400.0;
                 self.knocks.retain(|k| k.0 > week);
             }
@@ -1030,15 +1030,26 @@ impl Android {
                 "first": 0, "last": self.logins.last,
             }])
         }});
-        let mut knocked: BTreeMap<&str, (f64, BTreeMap<u16, u64>)> = BTreeMap::new();
-        for (t, ip, port) in &self.knocks {
+        #[derive(Default)]
+        struct Knocks {
+            last: f64,
+            ports: BTreeMap<u16, u64>,
+            destinations: BTreeSet<std::net::IpAddr>,
+        }
+        let mut knocked: BTreeMap<&str, Knocks> = BTreeMap::new();
+        for (t, ip, to) in &self.knocks {
             let k = knocked.entry(ip).or_default();
-            k.0 = k.0.max(*t);
-            *k.1.entry(*port).or_default() += 1;
+            k.last = k.last.max(*t);
+            *k.ports.entry(to.port()).or_default() += 1;
+            k.destinations.insert(to.ip());
         }
         let knocks: Vec<Value> = knocked
             .iter()
-            .map(|(ip, (last, ports))| json!({ "ip": ip, "last": last, "ports": ports.iter().map(|(p, n)| json!({ "port": p, "count": n })).collect::<Vec<_>>() }))
+            .map(|(ip, k)| json!({
+                "ip": ip, "last": k.last,
+                "links": k.destinations.iter().map(|dst| json!({"via": "tailnet", "dst": dst})).collect::<Vec<_>>(),
+                "ports": k.ports.iter().map(|(p, n)| json!({ "port": p, "count": n })).collect::<Vec<_>>()
+            }))
             .collect();
         let devices: Vec<Value> = self
             .neigh
@@ -1660,7 +1671,9 @@ mod tests {
         let day = at.format("%Y/%m/%d %H:%M:%S ").to_string();
         a.feed("slow", &format!("@@log unit-tailscaled 1\n{}{}{}", line(&day, "100.64.0.14", 2422), line(&day, "100.64.0.14", 2422), line("", "100.64.0.15", 22)));
         let knocks = a.reply(9, "shield").data["knocks"]["sources"].clone();
-        assert_eq!(knocks, json!([{"ip": "100.64.0.14", "last": at.timestamp() as f64, "ports": [{"port": 2422, "count": 2}]}]), "one with no date in the backlog has no time");
+        assert_eq!(knocks, json!([{"ip": "100.64.0.14", "last": at.timestamp() as f64,
+            "links": [{"via": "tailnet", "dst": "100.64.0.13"}],
+            "ports": [{"port": 2422, "count": 2}]}]), "one with no date in the backlog has no time");
 
         let shield = a.reply(1, "shield");
         assert!(shield.ok);

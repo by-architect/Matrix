@@ -3,9 +3,12 @@
 let
   nixpkgs = (builtins.getFlake (toString ../.)).inputs.nixpkgs;
   load = import ../matrix/helpers/hardware-configuration.nix;
-  sample = builtins.toFile "hardware-configuration.nix" ''
+  sample = extra: builtins.toFile "hardware-configuration.nix" ''
     { lib, modulesPath, pkgs, ... }: {
-      imports = [ (modulesPath + "/installer/scan/not-detected.nix") ];
+      imports = [
+        ${extra}
+        (modulesPath + "/installer/scan/not-detected.nix")
+      ];
       boot.initrd.systemd.enable = lib.mkDefault true;
       boot.initrd.systemd.extraBin.shell = "''${pkgs.bash}/bin/bash";
       boot.initrd.availableKernelModules = [ "nvme" ];
@@ -21,12 +24,15 @@ let
       nixpkgs.hostPlatform = lib.mkDefault "x86_64-linux";
     }
   '';
-  system = nixpkgs.lib.nixosSystem {
+  systemWith = hardware: nixpkgs.lib.nixosSystem {
     modules = [
-      (load sample)
+      # A previously migrated main/host may still import the generated file.
+      (load hardware)
+      (load hardware)
       { system.stateVersion = "25.05"; boot.loader.grub.devices = [ "/dev/sda" ]; }
     ];
   };
+  system = systemWith (sample "");
   inherit (system) config options;
 
   host = import ../hosts/nebuchadnezzar {
@@ -38,10 +44,11 @@ let
     pkgs-unstable = system.pkgs;
     hostName = "nebuchadnezzar";
   };
-  hibernation = ../hosts/nebuchadnezzar/hibernation.nix;
+  hibernation = ../scripts/hardware/hibernation.nix;
   zram = ../modules/system/hardware/common/zram.nix;
-  laptopWith = extra: (system.extendModules {
-    modules = [ hibernation zram { hardware.zram = host.hardware.zram; } extra ];
+  laptopSystem = systemWith (sample "(\n${builtins.readFile hibernation}\n)");
+  laptopWith = extra: (laptopSystem.extendModules {
+    modules = [ zram { hardware.zram = host.hardware.zram; } extra ];
   }).config;
   laptop = laptopWith { };
   fileOnly = laptopWith { swapDevices = nixpkgs.lib.mkForce [ { device = "/var/lib/swapfile"; } ]; };
@@ -53,7 +60,7 @@ assert builtins.elem "nvme" config.boot.initrd.availableKernelModules;
 assert config.fileSystems."/".device == "/dev/disk/by-label/sample";
 assert builtins.all (check: check.assertion) config.assertions;
 assert config.boot.resumeDevice == "" && builtins.all (s: s.priority == null) config.swapDevices;
-assert builtins.elem hibernation host.imports && builtins.elem zram host.imports;
+assert !(builtins.elem hibernation host.imports) && builtins.elem zram host.imports;
 assert laptop.boot.initrd.luks.devices.swap.crypttabExtraOpts == [ "tpm2-device=auto" ];
 assert builtins.elem "resume=/dev/disk/by-uuid/unlocked-swap" laptop.boot.kernelParams;
 assert laptop.zramSwap.priority == 100 && laptop.zramSwap.memoryPercent == 150;

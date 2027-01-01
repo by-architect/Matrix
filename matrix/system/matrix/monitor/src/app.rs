@@ -1130,6 +1130,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn outside_shows_the_receiving_network_and_the_local_hop() {
+        let mut st = filled();
+        let mut answer = crate::demo::shield_answer(&st.fleet, true);
+        let card = &mut st.hosts[1].sys.as_mut().unwrap().nets[0];
+        card.name = "enp3s0".into();
+        card.ssid = "Home".into();
+        st.hosts[1].shield.data = Some(answer.clone());
+        let mut app = App::new(Tab::Security, st.hosts.len());
+        app.focus = 2;
+        let text = print_frame(&mut app, &mut st, 195, 43);
+        assert!(text.contains("to 192.168.1.150 via enp3s0 · now Home"), "{text}");
+        assert!(text.contains("hop MAC 4a:5f:f4:32:6b:10 → 3c:a9:f4:00:11:22"), "{text}");
+        assert_eq!(text.matches("via enp3s0").count(), 2, "one per source");
+        // An older agent only sent the card. Keep inventory data distinct.
+        answer["knocks"]["sources"][0]["links"] = serde_json::json!([]);
+        st.hosts[1].shield.data = Some(answer);
+        app.zoom = true;
+        let text = print_frame(&mut app, &mut st, 110, 35);
+        assert!(text.contains("via enp3s0 · now Home") && text.contains("last seen MAC 4a:5f:f4:32:6b:10"), "{text}");
+        assert!(!text.contains("hop MAC 4a:5f:f4:32:6b:10"));
+    }
+
+    #[test]
     fn packages_without_a_fix_have_the_place_of_the_machines_facts() {
         let mut st = filled();
         let mut answer = crate::demo::shield_answer(&st.fleet, false);
@@ -1150,10 +1173,13 @@ pub(crate) mod tests {
         assert!(row(&text, "disk").contains("encrypted") && row(&text, "file watching").contains("fct-watch on"), "every row fits\n{text}");
         assert!(text.contains("No fix yet on nebuchadnezzar 3 packages") && text.contains("openssl 3.6.0") && text.contains("2 reports"), "{text}");
         assert!(text.contains("fix held back") && text.contains("curl 8.17.0"), "{text}");
+        let (_, recent) = text.split_once("curl 8.17.0").unwrap();
+        assert!(recent.contains("Last updated") && recent.contains("✓ libpng 1.6.50 → 1.6.51") && recent.contains("2h ago"), "{text}");
         assert!(!text.contains("SSH keys") && !text.contains("Logged in now") && !text.contains("stuck"), "{text}");
         // Full screen says what each report is about.
         let full = show(&answer, true, 43);
         assert!(full.contains("CVE-2026-31112") && full.contains("A made-up loop"), "{full}");
+        assert!(full.contains("✓ zlib 1.3 → 1.3.1") && full.contains("3d ago"), "{full}");
         // A short screen keeps the lists, and the table scrolls.
         assert!(show(&answer, false, 30).contains("more rows with ↑↓"));
 
@@ -1174,6 +1200,23 @@ pub(crate) mod tests {
         answer["errors"]["packages"] = serde_json::json!("Package command failed (exit 126)");
         let text = show(&answer, false, 43);
         assert!(row(&text, "no fix yet").contains("report unavailable") && text.contains("exit 126") && !text.contains("rebuild it"), "{text}");
+    }
+
+    #[test]
+    fn recent_security_updates_are_green_at_the_end_of_the_list() {
+        let mut st = filled();
+        let answer = crate::demo::shield_answer(&st.fleet, false);
+        st.hosts[0].shield.data = Some(answer);
+        let mut app = App::new(Tab::Security, st.hosts.len());
+        (app.focus, app.zoom) = (3, true);
+        app.set_sel(3, usize::MAX / 2);
+        let mut term = Terminal::new(TestBackend::new(100, 16)).unwrap();
+        term.draw(|f| ui::draw(f, &mut app, &mut st)).unwrap();
+        let buf = term.backend().buffer();
+        for pkg in ["✓ libpng", "✓ zlib"] {
+            let y = (1..15).find(|y| (2..98).map(|x| buf[(x, *y)].symbol()).collect::<String>().starts_with(pkg)).unwrap();
+            assert!((2..98).filter(|x| buf[(*x, y)].symbol() != " ").all(|x| buf[(x, y)].fg == ui::theme::t().ok));
+        }
     }
 
     #[test]

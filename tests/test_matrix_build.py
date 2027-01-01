@@ -292,7 +292,8 @@ case "$tool" in
           ;;
         build)
           [[ $* == "build --impure --no-update-lock-file --out-link $5 $PWD#nixosConfigurations.$CURRENT_HOST.config.system.build.toplevel" ]]
-          mkdir -p "$5/etc"
+          mkdir -p "$HOME/new-system/etc"
+          ln -s "$HOME/new-system" "$5"
           printf 'VERSION_ID="%s"\n' "${RELEASE:-26.05}" > "$5/etc/os-release"
           exit "${BUILD_RC:-0}"
           ;;
@@ -335,6 +336,10 @@ case "$tool" in
     flock -n 5
     echo "activation running"
     pause hold
+    if [[ -n ${ACTIVATE_TRIAL:-} ]]; then
+      mv "$HOME/current-system" "$HOME/previous-system"
+      ln -s "$HOME/new-system" "$HOME/current-system"
+    fi
     echo "switch complete"
     exit "${REBUILD_RC:-0}"
     ;;
@@ -411,7 +416,7 @@ class MatrixBuild(unittest.TestCase):
         # A copied file logger wrapper would find itself first on the test PATH.
         tools = os.pathsep.join(folder for folder in os.get_exec_path()
                                 if not (Path(folder) / ".fct-shims").exists())
-        for name in ("bash", "date", "flock", "ln", "mkdir", "readlink", "rm", "sleep", "true", "timeout", "touch", "xargs"):
+        for name in ("bash", "date", "flock", "ln", "mkdir", "mv", "readlink", "rm", "sleep", "true", "timeout", "touch", "xargs"):
             (bin_dir / name).symlink_to(shutil.which(name, path=tools))
         for name, script in [("matrix", PREAMBLE + self.matrix), ("stub", STUB),
                              ("worker", (MODULE / "build-worker.sh").read_text())]:
@@ -458,6 +463,7 @@ class MatrixBuild(unittest.TestCase):
         for args, expected in [(["config", "phone"], ["phone"]),
                                (["config", "mjolnir", "ntfy"], ["mjolnir", "ntfy"]),
                                (["config", "nebuchadnezzar", "--pick"], ["nebuchadnezzar", "--pick"]),
+                               (["config", "nebuchadnezzar", "--nvim"], ["nebuchadnezzar", "--nvim"]),
                                (["help", "config"], ["--help"])]:
             self.assertEqual(self.call(*args, CONFIG_CLI=str(launcher)).splitlines(), expected)
         self.call("build", CONFIG_RC="17", code=17)
@@ -758,7 +764,7 @@ class MatrixBuild(unittest.TestCase):
         findings.append(dict(pname="libfoo", version="1.0", affected_by=["CVE-2026-44444"]))
         before.write_text(json.dumps(findings))
         (self.remote / "Matrix/flake.lock").write_bytes((self.root / "candidate").read_bytes())
-        self.call("security-update", "mjolnir", OFFLINE="yes")
+        self.call("security-update", "mjolnir", OFFLINE="yes", ACTIVATE_TRIAL="yes")
         calls = (self.remote / "calls").read_text()
         self.assertNotIn("git commit", calls)
         self.assertNotIn("git push", calls)
@@ -768,6 +774,35 @@ class MatrixBuild(unittest.TestCase):
         self.assertIn("MATRIX_HOST=mjolnir\n", event)
         self.assertIn("MATRIX_NAME=libfoo, sample\n", event)
         self.assertNotIn("other", event)
+        report = self.remote / ".local/state/matrix/security-open.json"
+        updates = json.loads(report.read_text())["updated"]
+        self.assertEqual([(p["name"], p["previous"], p["version"]) for p in updates],
+                         [("libfoo", "1.0", "2.0"), ("sample", "1.0", "2.0")])
+        self.assertTrue(all(p["at"] > 0 for p in updates))
+        # A later clean check must not erase or redate the last updates.
+        self.call("security-update", "mjolnir")
+        self.assertEqual(json.loads(report.read_text())["updated"], updates)
+
+    def test_only_a_successful_switch_to_the_candidate_counts_as_installed(self):
+        self.security_fixture()
+        report = self.local / ".local/state/matrix/security-open.json"
+        self.call("security-update")
+        self.assertNotIn("updated", json.loads(report.read_text()))
+        self.call("security-update", "mjolnir", ACTIVATE_TRIAL="yes", REBUILD_RC="17", code=17)
+        report = self.remote / ".local/state/matrix/security-open.json"
+        self.assertNotIn("updated", json.loads(report.read_text()))
+
+    def test_recent_security_updates_keep_the_latest_install_per_package(self):
+        self.security_fixture()
+        report = self.local / ".local/state/matrix/security-open.json"
+        report.parent.mkdir(parents=True, exist_ok=True)
+        older = [dict(name=name, previous="0.9", version="1.0", at=100 - i)
+                 for i, name in enumerate(["sample"] + [f"pkg{i}" for i in range(20)])]
+        report.write_text(json.dumps(dict(systems={}, updated=older)))
+        self.call("security-update", ACTIVATE_TRIAL="yes")
+        latest, *rest = json.loads(report.read_text())["updated"]
+        self.assertEqual((latest["name"], latest["version"]), ("sample", "2.0"))
+        self.assertEqual(rest, older[1:20])
 
     def test_security_push_failure_or_changed_main_prevents_switch(self):
         self.security_fixture()

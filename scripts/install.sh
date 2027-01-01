@@ -40,7 +40,7 @@
 #   4. Host         the name you gave, or a menu of configured machines
 #   5. Host data    the machine's vault note host-<host> (its user, address
 #                   and keys), what it may reach and the source for the build
-#   6. Hardware     /etc/nixos/hardware-configuration.nix
+#   6. Hardware     /etc/nixos/hardware-configuration.nix or a local disko layout
 #   7. Rebuild      the same system switch as matrix build
 #   8. Next steps
 set -euo pipefail
@@ -48,9 +48,9 @@ set -euo pipefail
 REPO_URL="${MATRIX_REPO_URL:-https://github.com/by-architect/Matrix}"
 DEFAULT_REPO="$HOME/Matrix"
 NIXOS_MARKER=/etc/NIXOS
-# Every host imports this by absolute path, which is also why the rebuild
-# needs --impure.
+# The flake imports local NixOS hardware with --impure.
 HW_FILE=/etc/nixos/hardware-configuration.nix
+DISK_FILE=/etc/nixos/disk.nix
 
 # Commands the steps call that a bare NixOS may not have (git and jq, in
 # practice), and what nix-shell brings in when any one of them is missing.
@@ -601,8 +601,10 @@ step_hardware() {
   step "Hardware"
   if [ -f "$HW_FILE" ]; then
     ok "$HW_FILE is there"
+  elif [ -f "$DISK_FILE" ]; then
+    ok "Using the disko layout in $DISK_FILE"
   else
-    say "$HW_FILE is missing. Every host imports it: it lists this machine's disks and drivers."
+    say "$HW_FILE is missing. It lists this machine's disks and drivers."
     run_root nixos-generate-config
     if [ "$NO_SUDO" != 1 ]; then
       [ -f "$HW_FILE" ] || die "nixos-generate-config did not create $HW_FILE."

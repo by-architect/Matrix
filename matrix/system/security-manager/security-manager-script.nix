@@ -786,7 +786,8 @@
 
   # Connections turned away since an epoch, by where they came from:
   #
-  #   { ip, class, via, count, ports: [{ proto, port, count }], first, last }
+  #   { ip, class, via, links: [{ via, dst, srcMac?, dstMac? }],
+  #     count, ports: [{ proto, port, count }], first, last }
   #
   # Two walls turn them away, and each writes it down:
   #
@@ -806,16 +807,28 @@
       journalctl --since "@$1" -o json --output-fields=MESSAGE --no-pager -q \
         -u tailscaled.service --grep 'Drop: (TCP|UDP)' 2>/dev/null || true
     } | jq -c -s "$JQ_CLASS"'
+        # Some kernels print named MAC fields, others the Ethernet header
+        # (destination first). A routed packet carries the previous hop.
+        def macs:
+          "(?:[0-9a-f]{2}:){5}[0-9a-f]{2}" as $mac
+          | (capture(" MAC=(?<dstMac>\($mac)):(?<srcMac>\($mac))(?:[: ]|$)"; "i")
+             // capture(" MACSRC=(?<srcMac>\($mac)) MACDST=(?<dstMac>\($mac))(?: |$)"; "i")
+             // {})
+          | map_values(ascii_downcase);
         [ .[] | ((.__REALTIME_TIMESTAMP // "0") | tonumber / 1000000 | floor) as $t
           | (.MESSAGE // "" | if type == "string" then . else "" end)
-          | (capture("refused connection: IN=(?<via>\\S*) .*SRC=(?<ip>\\S+) .*PROTO=(?<proto>\\S+) .*DPT=(?<port>[0-9]+)"),
-             (capture("Drop: (?<proto>TCP|UDP)\\{\\[?(?<ip>[0-9a-fA-F.:]+?)\\]?:[0-9]+ > \\S+:(?<port>[0-9]+)\\}") | . + { via: "tailscale0" }))
+          | . as $line
+          | ((capture("refused connection: IN=(?<via>\\S*) .*SRC=(?<ip>\\S+) .*PROTO=(?<proto>\\S+) .*DPT=(?<port>[0-9]+)")
+              | . + (($line | capture(" DST=(?<dst>[0-9a-fA-F.:]+) ")) // {})
+              | . + ($line | macs)),
+             (capture("Drop: (?<proto>TCP|UDP)\\{\\[?(?<ip>[0-9a-fA-F.:]+?)\\]?:[0-9]+ > \\[?(?<dst>[0-9a-fA-F.:]+?)\\]?:(?<port>[0-9]+)\\}") | . + { via: "tailscale0" }))
           | . + { t: $t } ]
         | group_by(.ip)
         | map({
             ip: .[0].ip,
             class: (.[0].ip | class),
             via: (map(.via) | unique),
+            links: (map({via, dst, srcMac, dstMac} | with_entries(select(.value != null))) | unique),
             count: length,
             ports: (group_by([.proto, .port])
                     | map({ proto: (.[0].proto | ascii_downcase), port: (.[0].port | tonumber), count: length })
@@ -1103,7 +1116,7 @@
   # fixes yet, worst first, as the last security update left them
   # (matrix/system/matrix/security-check.py):
   #
-  #   { checked, current, run: { ok, at, why },
+  #   { checked, current, run: { ok, at, why }, updated: [{ name, previous, version, at }],
   #     packages: [{ name, version, score, held, since, problems: [{ cve, score, text }] }] }
   #
   #   checked   when, or null before the first check
@@ -1135,6 +1148,7 @@
       | {
           checked: ($entry.checked // null),
           current: ($systems | has($system)),
+          updated: ($saved[0].updated // []),
           run: (if $at == 0 then null else { ok: $ok, at: $at, why: $why } end),
           packages: ([$entry.problems[]?]
             # One update can fix only some reports for the same package.

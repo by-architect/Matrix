@@ -10,6 +10,7 @@ If a verified fix or a user correction reveals a gap in this skill, improve the 
 ## Keep modules portable
 
 - Put one-time migrations and other one-off tasks in standalone scripts run explicitly from the checkout. Keep them out of Nix configurations, installed commands, build and update workers, and activation hooks. Document how to run the script and how to resume after interruption.
+- Keep hibernation settings inside the target machine's `/etc/nixos/hardware-configuration.nix` and disko layouts in `/etc/nixos/disk.nix`. Back up the hardware file before regenerating it. Keep reusable hardware modules selectable in `matrix config`.
 - Start with the nearest `TEMPLATE.nix` and a similar module. Put reusable server, system, Home Manager and Android modules under `modules/`. Keep Matrix-specific integration in `matrix/system`, `matrix/home` and `matrix/helpers`.
 - Make one import work from another repository. Import required modules directly and reuse helpers as needed. Guard optional integrations and document any required inputs. Avoid assumptions about Matrix's flake, host list, checkout location or private vault.
 - In Matrix, importing a module turns it on. Avoid a second top-level enable switch. Keep the header's `Use it:` import example accurate so the template generator can find the module.

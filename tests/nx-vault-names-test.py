@@ -475,11 +475,14 @@ class VaultNames(unittest.TestCase):
     def test_no_backup_or_partial_inventory(self):
         v.write_private(v.ACCESS_FILE, {"servers": [{**self.entry, "url": v.BITWARDEN_US}]})
         self.cli("organize", fail=True)
+        self.cli("renew", "key-deezer", fail=True)
         self.http.assert_not_called()
         v.write_private(v.ACCESS_FILE, {"servers": [self.entry]})
         self.add("wifi")
         self.add("ssh-agent", notes="invalid")
         self.cli("organize", fail=True)
+        self.assertIn("could not be read", self.message)
+        self.cli("renew", "key-deezer", fail=True)
         self.assertIn("could not be read", self.message)
         self.assertFalse(self.writes)
 
@@ -627,6 +630,172 @@ class VaultNames(unittest.TestCase):
             self.assertEqual(edit.call_count, 3)
         self.assertFalse(self.writes)
 
+    def test_config_nvim_edits_many_buffers_in_one_verified_write(self):
+        source = """{
+          "version": 2, "hostNix": "{ ... }: { }", "enabled": true,
+          "host": {"adbKey-vault": null}, "user": {"name": "example"},
+          "machine": {"system": "nixos", "architecture": "x86_64"},
+          "modules": {
+            "modules/home-manager/apps/glab": {
+              // Keep the comment
+              "enabled": true, "options": {"programs": {"glab": {"token-vault": "key-example"}}}
+            },
+            "modules/system/apps/earlyoom": {"enabled":false,"options":{}}
+          }
+        }"""
+        item = self.add("matrix-host-nebuchadnezzar", fields=self.fields(settings=source))
+        self.add("key-example", fields=self.fields(key="hidden sample"))
+        run = subprocess.run
+        sessions = []
+
+        def nvim(argv, **kwargs):
+            if argv[0] != "nvim":
+                return run(argv, **kwargs)
+            root = Path(kwargs["cwd"])
+            sessions.append(root)
+            self.assertEqual(root.stat().st_mode & 0o777, 0o700)
+            index = (root / "Matrix").read_text()
+            self.assertIn("[on]   modules/home-manager/apps/glab.jsonc", index)
+            self.assertIn("[off]  modules/system/apps/earlyoom.jsonc", index)
+            self.assertIn("[new]  modules/server/ntfy.jsonc", index)
+            self.assertNotIn("modules/android/apps/amaze", index)
+            for file in root.rglob("*"):
+                if file.is_file():
+                    self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+                    self.assertNotIn("hidden sample", file.read_text())
+            self.assertNotIn("modules", json.loads((root / "main/matrix.jsonc").read_text()))
+            self.assertEqual(json.loads((root / "modules/server/ntfy.jsonc").read_text())
+                             ["options"]["services"]["ntfy"]["port"], 8018)
+            # Run the packaged mappings and save real buffers, including
+            # unsaved edits kept while navigating back to the index.
+            (root / "test.lua").write_text(r'''
+              local api = vim.api
+              local function press(keys)
+                api.nvim_feedkeys(vim.keycode(keys), "mx", false)
+              end
+              local function open(path, ft)
+                assert(not vim.bo.modifiable)
+                assert(vim.fn.search(path .. "$") > 0, path .. vim.api.nvim_buf_get_name(0))
+                press("<CR>")
+                assert(vim.bo.filetype == ft, vim.bo.filetype)
+                assert(not vim.bo.swapfile and not vim.bo.undofile and not vim.bo.modeline)
+              end
+              open("main/matrix.jsonc", "jsonc")
+              vim.cmd([[%s/"example"/"alex"/]])
+              press("-")
+              open("main/host.nix", "nix")
+              api.nvim_buf_set_lines(0, 0, -1, false, {'{ ... }: { programs.zsh.enable = true; }'})
+              press("-")
+              open("apps/glab.jsonc", "jsonc")
+              vim.cmd([[%s/"enabled": true/"enabled": false/]])
+              press("-")
+              open("server/ntfy.jsonc", "jsonc")
+              vim.cmd([[%s/8018/8123/]])
+              press("-")
+              open("apps/docker.jsonc", "jsonc")
+              vim.cmd("write")
+              press("-")
+              open("apps/earlyoom.jsonc", "jsonc")
+              vim.cmd("wqa")
+            ''')
+            result = run([argv[0], "--headless", *argv[1:-1], "-c", "luafile test.lua", "-c", "cq", argv[-1]],
+                         capture_output=True, stdin=subprocess.DEVNULL, timeout=12, **kwargs)
+            self.assertEqual(result.returncode, 0, result.stderr.decode())
+            return result
+
+        with patch("subprocess.run", side_effect=nvim):
+            self.config("nebuchadnezzar", "--nvim")
+        self.assertEqual(len(sessions), 1)
+        self.assertFalse(sessions[0].exists())
+        self.assertEqual(self.writes, [item])
+        saved = v.open_item(self.ciphers[item], self.key, {})["settings"]
+        self.assertIn("// Keep the comment", saved)
+        self.assertIn('{"enabled":false,"options":{}}', saved)
+        doc = v.ConfigText(saved).data
+        self.assertEqual(doc["user"]["name"], "alex")
+        self.assertIn("programs.zsh.enable", doc["hostNix"])
+        modules = doc["modules"]
+        self.assertEqual(len(modules), 4)
+        self.assertFalse(modules["modules/home-manager/apps/glab"]["enabled"])
+        self.assertEqual(modules["modules/server/ntfy"]["options"]["services"]["ntfy"]["port"], 8123)
+        self.assertTrue(modules["modules/system/apps/docker"]["enabled"])
+
+    def test_config_nvim_no_partial_saves_or_implicit_imports(self):
+        item = self.add("host-samsung", fields=self.fields(user="example"))
+        run = subprocess.run
+        work = []
+
+        def nvim(argv, **kwargs):
+            if argv[0] != "nvim":
+                return run(argv, **kwargs)
+            root = Path(kwargs["cwd"])
+            work.append(root)
+            self.assertTrue((root / "modules/android/apps/amaze.jsonc").exists())
+            self.assertFalse((root / "modules/server/ntfy.jsonc").exists())
+            if mode != "quit":
+                (root / "main/host.nix").write_text("{" if mode == "nix" else "{ ... }: {}")
+                path = root / "modules/android/services/daily-reboot.jsonc"
+                if mode == "json":
+                    path.write_text("{")
+                elif mode == "type":
+                    path.write_text(path.read_text().replace('"03:00"', "45"))
+                else:
+                    path.write_text(path.read_text().replace("03:00", "04:12"))
+            return subprocess.CompletedProcess(argv, int(mode == "cancel"))
+
+        with patch("subprocess.run", side_effect=nvim):
+            for mode in ("quit", "cancel", "nix", "json", "type", "stale"):
+                if mode == "stale":
+                    self.stale = item
+                self.config("samsung", "--nvim", fail=mode != "quit")
+                if mode == "json":
+                    self.assertIn("daily-reboot", self.message)
+                if mode == "stale":
+                    self.assertIn("changed since", self.message)
+                self.assertFalse(work[-1].exists())
+                self.assertFalse(self.writes)
+        for flag in ("--pick", "main/matrix"):
+            self.config("samsung", "--nvim", flag, fail=True)
+            self.assertIn("Choose a module", self.message)
+
+    def test_config_nvim_reopens_invalid_edits_before_writing(self):
+        item = self.add("host-samsung", fields=self.fields(user="example"))
+        run = subprocess.run
+        sessions = []
+
+        class Terminal(io.StringIO):
+            def isatty(self):
+                return True
+
+        def nvim(argv, **kwargs):
+            if argv[0] != "nvim":
+                return run(argv, **kwargs)
+            root = Path(kwargs["cwd"])
+            sessions.append(root)
+            self.assertFalse(self.writes)
+            host = root / "main/host.nix"
+            module = root / "modules/android/apps/amaze.jsonc"
+            if len(sessions) == 1:
+                module.write_text("{")
+                host.write_text("{ ... }: { }")
+            else:
+                self.assertEqual(len(sessions), 2)
+                self.assertEqual(host.read_text(), "{ ... }: { }")
+                self.assertEqual(module.read_text(), "{")
+                module.write_text('{"enabled":true,"options":{}}')
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(io, "StringIO", Terminal), patch("subprocess.run", side_effect=nvim), \
+                patch.object(v, "ask_yes", return_value=True) as prompt:
+            self.config("samsung", "--nvim")
+        prompt.assert_called_once()
+        self.assertEqual(sessions[0], sessions[1])
+        self.assertFalse(sessions[0].exists())
+        self.assertEqual(self.writes, [item])
+        saved = json.loads(self.saved("host-samsung")["settings"])
+        self.assertEqual(saved["hostNix"], "{ ... }: { }")
+        self.assertEqual(list(saved["modules"]), ["modules/android/apps/amaze"])
+
     def migrate(self, *args, fail=False):
         out = io.StringIO()
         with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache.parent),
@@ -638,6 +807,167 @@ class VaultNames(unittest.TestCase):
         self.assertEqual(code, int(fail), self.message)
         self.assertNotIn("hidden sample", self.message)
         self.assertEqual(login.call_count, 1)
+
+    def hardware_note(self, host, name=None, edit=None):
+        imports = '    (import (matrixRoot + "/matrix/helpers/hardware-configuration.nix") /etc/nixos/hardware-configuration.nix)\n'
+        if name:
+            content = (ROOT / "scripts/hardware" / name).read_text()
+            if edit:
+                content = edit(content)
+            if name == "disk.nix":
+                imports = "    inputs.disko.nixosModules.disko\n"
+            imports += "    (\n" + content + "\n    )\n"
+        source = "{ matrixRoot, inputs, ... }: {\n  imports = [\n" + imports + "  ];\n}"
+        settings = """{
+          "version": 2, "enabled": false, "hostNix": /* keep */ %s,
+          "host": {"adbKey": "test-public"}, "user": {"name": "example"},
+          "machine": {"system": "nixos", "architecture": "x86_64"},
+          "modules": {"modules/system/hardware/common/zram.nix": {"enabled": true, "options": {}}}
+        }""" % json.dumps(source)
+        item = self.add("matrix-host-" + host, fields=self.fields(settings=settings))
+        return item, settings.replace(json.dumps(source), json.dumps(source.replace(imports, "")))
+
+    def migrate_hardware(self, host):
+        directory = self.cache.parent / "nixos"
+        run = subprocess.run
+
+        def unprivileged(argv, **kwargs):
+            if argv[0] == "sudo":
+                self.assertEqual(Path(argv[argv.index("matrix-hardware") + 1]).parent, directory)
+                argv = argv[1:]
+            return run(argv, **kwargs)
+
+        with patch.object(subprocess, "run", unprivileged), contextlib.redirect_stderr(io.StringIO()):
+            migration["migrate"](v, ROOT, [host], [], hardware_dir=directory)
+
+    def test_local_hardware_loader(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          directory = /. + builtins.dirOf (builtins.getEnv "MATRIX_VAULT_FILE") + "/nixos";
+          loader = ./matrix/helpers/local-hardware.nix;
+          system = lib.evalModules {
+            specialArgs = {
+              matrixHardwareDirectory = directory;
+              inputs.disko.nixosModules.disko.markers = [ "disko" ];
+            };
+            modules = [ loader {
+              options.markers = lib.mkOption { type = lib.types.listOf lib.types.str; default = []; };
+            } ];
+          };
+          foreign = system.extendModules { specialArgs.matrixHardwareDirectory = null; };
+        in assert foreign.config.markers == [];
+           if (builtins.tryEval system.config.markers).success
+           then builtins.toJSON (lib.sort builtins.lessThan system.config.markers)
+           else "missing" """
+        self.assertEqual(evaluate(expr, self.cache), "missing")
+        generated = directory / "hardware-configuration.nix"
+        generated.write_text('{ config.markers = [ "generated" ]; }')
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["generated"])
+        resume = directory / "hibernation.nix"
+        resume.write_text('{ markers = [ "resume" ]; }')
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["generated"])
+        generated.write_text(migration["inline_hibernation"](generated.read_text(), resume.read_text() + "\n"))
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["generated", "resume"])
+        resume.unlink()
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["generated", "resume"])
+        generated.write_text('{ config.markers = [ "generated" ]; }')
+        (directory / "disk.nix").write_text('{ markers = [ "disk" ]; }')
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["disk", "disko", "generated"])
+        generated.unlink()
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), ["disk", "disko"])
+
+    def test_local_hardware_moves_only_this_machines_imports_and_resumes(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        generated = directory / "hardware-configuration.nix"
+        original = """# Generated hardware
+{ config, lib, modulesPath, ... }:
+{
+  imports =
+    [ (modulesPath + "/installer/scan/not-detected.nix")
+    ];
+  swapDevices = [ { device = "/var/lib/swapfile"; size = 49152; } ];
+}
+"""
+        generated.write_text(original)
+        generated.chmod(0o640)
+        laptop, expected = self.hardware_note("nebuchadnezzar", "hibernation.nix")
+        other, other_expected = self.hardware_note("mjolnir")
+        self.reject = laptop
+        with self.assertRaises(migration["MigrationError"]):
+            self.migrate_hardware("nebuchadnezzar")
+        self.assertEqual(self.writes, [])
+        self.assertFalse((directory / "hibernation.nix").exists())
+        merged = generated.read_text()
+        self.assertEqual(merged.count("config.boot.resumeDevice"), 1)
+        self.assertIn('modulesPath + "/installer/scan/not-detected.nix"', merged)
+        self.assertIn('swapDevices = [ { device = "/var/lib/swapfile"; size = 49152; } ];', merged)
+        self.assertEqual(generated.stat().st_mode & 0o777, 0o640)
+        self.reject = None
+        self.migrate_hardware("nebuchadnezzar")
+        self.migrate_hardware("nebuchadnezzar")
+        self.assertEqual(self.writes, [laptop])
+        self.assertEqual(v.open_item(self.ciphers[laptop], self.key, {})["settings"], expected)
+        self.assertEqual(generated.read_text(), merged)
+        self.assertEqual([p.read_text() for p in directory.glob("*.before-hibernation.*")], [original])
+        self.assertFalse((directory / "disk.nix").exists())
+        self.migrate_hardware("mjolnir")
+        self.assertEqual(self.writes, [laptop, other])
+        self.assertEqual(v.open_item(self.ciphers[other], self.key, {})["settings"], other_expected)
+
+    def test_local_hardware_upgrades_a_previous_standalone_install(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        generated = directory / "hardware-configuration.nix"
+        generated.write_text("{ imports = [ ]; }")
+        previous = directory / "hibernation.nix"
+        previous.write_text("# local edits")
+        self.add("matrix-host-nebuchadnezzar", fields=self.fields(user="example"))
+        with self.assertRaisesRegex(migration["MigrationError"], "Custom"):
+            self.migrate_hardware("nebuchadnezzar")
+        self.assertEqual(generated.read_text(), "{ imports = [ ]; }")
+        self.assertEqual(previous.read_text(), "# local edits")
+        shutil.copyfile(ROOT / "scripts/hardware/hibernation.nix", previous)
+        self.migrate_hardware("nebuchadnezzar")
+        self.assertEqual(generated.read_text().count("config.boot.resumeDevice"), 1)
+        generated.write_text(generated.read_text().replace("10;", "15;"))
+        with self.assertRaisesRegex(migration["MigrationError"], "Custom"):
+            self.migrate_hardware("nebuchadnezzar")
+        self.assertIn("15;", generated.read_text())
+        self.assertEqual(self.writes, [])
+
+    def test_local_hardware_supports_disk_only_and_refuses_overwrite(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        disk = directory / "disk.nix"
+        item, expected = self.hardware_note("osiris", "disk.nix")
+        disk.write_text("# local edits")
+        with self.assertRaisesRegex(migration["MigrationError"], "differs"):
+            self.migrate_hardware("osiris")
+        self.assertEqual(self.writes, [])
+        self.assertEqual(disk.read_text(), "# local edits")
+        disk.unlink()
+        self.migrate_hardware("osiris")
+        self.assertEqual(v.open_item(self.ciphers[item], self.key, {})["settings"], expected)
+        self.assertEqual(disk.read_bytes(), (ROOT / "scripts/hardware/disk.nix").read_bytes())
+        self.assertEqual(list(directory.iterdir()), [disk])
+
+    def test_local_hardware_refuses_missing_or_custom_settings(self):
+        directory = self.cache.parent / "nixos"
+        directory.mkdir()
+        self.hardware_note("nebuchadnezzar", "hibernation.nix", lambda s: s.replace("10;", "15;"))
+        with self.assertRaisesRegex(migration["MigrationError"], "Missing"):
+            self.migrate_hardware("nebuchadnezzar")
+        (directory / "hardware-configuration.nix").write_text("{ }")
+        with self.assertRaisesRegex(migration["MigrationError"], "Custom"):
+            self.migrate_hardware("nebuchadnezzar")
+        self.assertFalse((directory / "hibernation.nix").exists())
+        self.assertEqual(self.writes, [])
+        for args in (["osiris"], ["--all"], ["--disable", "logos"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                migration["main"](["--local-hardware", *args], vault=v)
 
     def test_migrate_all_hosts_then_evaluate_without_a_hosts_directory(self):
         hosts = sorted(p.parent.name for p in (ROOT / "hosts").glob("*/default.nix"))
@@ -668,6 +998,10 @@ class VaultNames(unittest.TestCase):
             self.assertEqual(doc["version"], 2)
             self.assertNotIn("../../", doc["hostNix"])
             self.assertNotIn("  matrix.machine = {", doc["hostNix"])
+            for marker in ("hardware-configuration.nix", "config.boot.resumeDevice", "disko.devices", "inputs.disko"):
+                self.assertNotIn(marker, doc["hostNix"])
+            if name == "nebuchadnezzar":
+                self.assertTrue(doc["modules"]["modules/system/hardware/common/zram.nix"]["enabled"])
             self.assertIn("matrix/system/tailscale.nix", doc["modules"])
             if name in ("nebuchadnezzar", "mjolnir"):
                 self.assertEqual(doc["user"]["password-vault"], f"key-{name}-password")
@@ -1651,6 +1985,42 @@ class VaultNames(unittest.TestCase):
             self.cli("key", "remove", "sample", fail=True)
         note = self.saved("key-sample")
         self.assertEqual((note["key"], note["password"], len(self.writes)), ("fresh", "keep", 1))
+
+    def test_renew_deezer_uses_the_listed_key_and_preserves_the_login(self):
+        site = "deezer.android.app"
+        item = self.add_login(site, "test", "keep", folder=None, key="old", generate="old ARL instructions")
+        self.cli("pull")
+        with patch.dict(os.environ, NX_VAULT_YES="1", NX_VAULT_NEW_EXPIRE="unknown"), \
+                patch.object(shutil, "which", return_value=None):
+            self.cli("renew", "key-deezer", stdin="sample-arl-value")
+        self.assertIn("arl cookie", self.message)
+        self.assertNotIn("sample-arl-value", self.message)
+        self.assertIn("website", self.cli("key", "list", "deezer"))
+        login = self.saved(site)
+        self.assertEqual(self.writes, [item])
+        self.assertEqual((login["key"], login["password"], login["expire"]), ("sample-arl-value", "keep", "unknown"))
+        self.assertEqual(login["generate"], "old ARL instructions")
+
+    def test_renew_due_uses_the_deezer_cookie_prompt(self):
+        site = "deezer.android.app"
+        self.add_login(site, "test", "keep", folder=None, key="old", expiry="2000-01-01")
+        with patch.dict(os.environ, NX_VAULT_YES="1", NX_VAULT_NEW_EXPIRE="unknown"), \
+                patch.object(shutil, "which", return_value=None):
+            self.cli("renew", stdin="fresh")
+        self.assertIn("arl cookie", self.message)
+        self.assertEqual(self.saved(site)["key"], "fresh")
+
+    def test_renew_website_keys_checks_conflicts_before_writing(self):
+        self.add_login("gitlab.com", "test", "keep", folder=None, key="old")
+        self.add_login("deezer.android.app", "test", "keep", folder=None, key="old")
+        self.add("key-deezer", fields=self.fields(key="other"))
+        with patch.dict(os.environ, NX_VAULT_YES="1", NX_VAULT_NEW_EXPIRE="never", NX_VAULT_NEW_VALUE="fresh"):
+            self.cli("renew", "key-gitlab", "key-deezer", fail=True)
+            self.assertIn("Multiple", self.message)
+            self.assertFalse(self.writes)
+            self.cli("renew", "key-gitlab")
+        self.assertEqual(self.saved("gitlab.com")["key"], "fresh")
+        self.assertEqual(self.saved("gitlab.com")["password"], "keep")
 
     def test_stale_values_and_failed_maker_writes_are_detected(self):
         item = self.add("key-demo", fields=self.fields(key="before", generate="hex:42"))

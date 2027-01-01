@@ -21,8 +21,9 @@
 # Type "+y after selecting text or "+yy to copy the current line.
 #
 #   imports = [ ../../modules/home-manager/apps/tmux ];
-# Press Alt+O to split the window and Alt+H to move back. Arrows point
-# into the focused pane. The box left of the clock shows the short hostname.
+# Alt+O splits right, Alt+B splits down and Alt+T opens a window. Hold Shift
+# to copy the focused pane's directory and exported variables. Alt+H moves back.
+# Arrows point into the focused pane. The box left of the clock shows the short hostname.
 # With Matrix zsh, Alt+0 reloads tmux and rereads .zshrc at each open prompt.
 #
 # Switch profiles with `matrix theme apply salt` or `matrix theme --pick`.

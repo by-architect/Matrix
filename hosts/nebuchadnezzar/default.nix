@@ -58,8 +58,6 @@ let
 in
 {
   imports = [
-    (import ../../matrix/helpers/hardware-configuration.nix /etc/nixos/hardware-configuration.nix)
-
     # ── Every machine ───────────────────────────────────────────────────────
     ../../modules/system/rules/sudo-rules.nix   # passwordless sudo: the sets services.sudo.rules names
     ../../matrix/system/nx-vault                # the vault, fetched before every build (vault.<item> above)
@@ -103,7 +101,6 @@ in
     # Use compressed swap first, then the 48 GB file. Leave the encrypted
     # partition for hibernation and overflow if the file fills up.
     ../../modules/system/hardware/common/zram.nix
-    ./hibernation.nix
     ../../modules/system/hardware/gxfp     # the fingerprint reader for sudo and login, with this laptop's Goodix driver
   ];
 

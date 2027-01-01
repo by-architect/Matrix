@@ -13,7 +13,7 @@ from pathlib import Path
 CVE = re.compile(r"CVE-[0-9]{4}-[0-9]{4,}")
 DERIVER = re.compile(r"[a-z0-9]{32}-(.+?)-([0-9].*)\.drv")
 CURRENT = Path("/run/current-system")
-# What no update fixes yet, for `matrix security shield packages` and the monitor.
+# Open reports and recent installations for `matrix security shield packages`.
 OPEN = Path.home() / ".local/state/matrix/security-open.json"
 
 
@@ -116,24 +116,28 @@ def inventory(system):
     return packages
 
 
-def open_problems():
-    """The kept problems, by system. A damaged file is started over."""
+def report():
+    """The last scans by system, and the latest security updates on this host."""
     try:
-        return json.loads(OPEN.read_text())["systems"]
-    except (OSError, ValueError, KeyError, TypeError):
-        return {}
+        saved = json.loads(OPEN.read_text())
+        if isinstance(saved, dict) and isinstance(saved.get("systems"), dict):
+            return saved
+    except (OSError, ValueError):
+        pass
+    return {"systems": {}}
 
 
-def keep(systems):
+def keep(saved):
     # The list is for people. Failing to write it must not stop an update.
     try:
-        newest = sorted(systems.items(), key=lambda item: item[1]["checked"])[-3:]
+        newest = sorted(saved["systems"].items(), key=lambda item: item[1]["checked"])[-3:]
+        saved["systems"] = dict(newest)
         OPEN.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = OPEN.with_suffix(".tmp")
-        tmp.write_text(json.dumps(dict(systems=dict(newest))))
+        tmp.write_text(json.dumps(saved))
         tmp.replace(OPEN)
     except OSError as error:
-        print(f"Could not keep the open problems ({error}).", file=sys.stderr)
+        print(f"Could not save the security report ({error}).", file=sys.stderr)
 
 
 def remember(system, findings, details):
@@ -141,7 +145,8 @@ def remember(system, findings, details):
 
     By system, because an update is checked before the switch to it.
     """
-    systems, now = open_problems(), int(time.time())
+    saved, now = report(), int(time.time())
+    systems = saved["systems"]
     since, held = {}, set()
     for path, entry in systems.items():
         for problem in entry["problems"]:
@@ -155,20 +160,20 @@ def remember(system, findings, details):
         problems.append(dict(name=name, version=version, cve=ident, score=score, text=text,
                              since=since.get((name, ident), now), held=(name, ident) in held))
     systems[str(system)] = dict(checked=now, problems=problems)
-    keep(systems)
+    keep(saved)
 
 
 def hold(system, fixes):
     """Separate known fixes from reports still waiting for one on this system."""
-    systems = open_problems()
+    saved = report()
     changed = False
-    for problem in systems.get(system, {}).get("problems", []):
+    for problem in saved["systems"].get(system, {}).get("problems", []):
         held = (problem["name"], problem["cve"]) in fixes
         if problem["held"] != held:
             problem["held"] = held
             changed = True
     if changed:
-        keep(systems)
+        keep(saved)
 
 
 def latest(work):
@@ -265,7 +270,7 @@ def verify(work):
     for name, version in packages.values():
         versions.setdefault(name, set()).add(version)
     fixed = []
-    fixed_names, fixes = set(), set()
+    fixed_versions, fixes = {}, set()
     for name, version, ident in before["findings"]:
         # Lost metadata or another vulnerable copy must not count as a fix.
         if (name, ident) in remaining or (name, version) not in old or (name, version) in unchanged:
@@ -279,7 +284,7 @@ def verify(work):
                                or max(map(number, replacements)) <= number(version)):
             continue
         fixed.append(f"{name} {version} -> {', '.join(sorted(replacements))}  {ident}")
-        fixed_names.add(name)
+        fixed_versions.setdefault(name, set()).add(version)
         fixes.add((name, ident))
     # Until the switch succeeds the old system is still the one queried.
     # A failed push or switch must not turn known fixes into missing ones.
@@ -296,11 +301,27 @@ def verify(work):
     print(f"{len(remaining)} package and advisory matches remain.")
     remember(system, after, details)
     # Only names matched to real store derivations can reach the journal.
-    (work / "approved").write_text(", ".join(sorted(fixed_names)))
+    updates = [dict(name=name, previous=", ".join(sorted(old_versions)), version=", ".join(sorted(versions[name])))
+               for name, old_versions in sorted(fixed_versions.items())]
+    (work / "updates.json").write_text(json.dumps(updates))
+    (work / "approved").write_text(", ".join(sorted(fixed_versions)))
+
+
+def installed(work):
+    """A successful switch to the checked system, never a trial or a no-op scan."""
+    if CURRENT.resolve(strict=True) != (work / "system").resolve(strict=True):
+        print("The active system differs from the candidate. Skipping update history.", file=sys.stderr)
+        return
+    saved, now = report(), int(time.time())
+    updates = json.loads((work / "updates.json").read_text())
+    names = {p["name"] for p in updates}
+    earlier = [p for p in saved.get("updated", []) if p["name"] not in names]
+    saved["updated"] = ([dict(p, at=now) for p in updates] + earlier)[:20]
+    keep(saved)
 
 
 if __name__ == "__main__":
     try:
-        {"scan": scan, "latest": latest, "verify": verify}[sys.argv[1]](Path(sys.argv[2]))
+        {"scan": scan, "latest": latest, "verify": verify, "installed": installed}[sys.argv[1]](Path(sys.argv[2]))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
         sys.exit(f"Security check failed. No update approved. {exc}")
