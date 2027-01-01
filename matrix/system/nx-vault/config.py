@@ -60,19 +60,33 @@ def config_options(repo, host, module="", check=None, schemas=None, machine=None
         cmd += ["--arg", "allDefaults", "true"]
     if machine and "system" in machine:
         cmd += ["--argstr", "system", machine["system"]]
-    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "NIX_PATH": os.getenv("NIX_PATH", ""),
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"],
            "MATRIX_VAULT_FILE": "/dev/null/matrix-vault", "MATRIX_VAULT_ACCESS": "/dev/null/matrix-access"}
+    if "NIX_PATH" in os.environ:
+        env["NIX_PATH"] = os.environ["NIX_PATH"]
+    # Nix takes the JSON as a string, without interpreting it as code or
+    # requiring a writable runtime directory on the migration machine.
+    payload = None
+    if check is not None or schemas is not None:
+        data = {"machine": machine or {}, "modules": check} if check is not None else schemas
+        payload = json.dumps(data).encode()
+        cmd += ["--arg-from-stdin", "checkJSON" if check is not None else "schemaJSON"]
     try:
-        with tempfile.TemporaryDirectory(prefix="matrix-options-", dir=os.getenv("XDG_RUNTIME_DIR") or "/dev/shm") as work:
-            if check is not None or schemas is not None:
-                path = Path(work, "options.json")
-                path.touch(mode=0o600)
-                data = {"machine": machine or {}, "modules": check} if check is not None else schemas
-                path.write_text(json.dumps(data), encoding="utf-8")
-                cmd += ["--argstr", "checkFile" if check is not None else "schemaFile", str(path)]
-            result = subprocess.run(cmd, env=env, capture_output=True, check=True)
-            return json.loads(result.stdout)
-    except (OSError, subprocess.CalledProcessError, ValueError):
+        result = subprocess.run(cmd, input=payload, env=env, capture_output=True, check=True)
+        return json.loads(result.stdout)
+    except OSError:
+        raise Failure("Could not run nix-instantiate to check the Matrix options.") from None
+    except (subprocess.CalledProcessError, ValueError) as error:
+        # Nix diagnostics can include values from the private input.
+        stderr = getattr(error, "stderr", b"") or b""
+        if b"file 'nixpkgs/lib' was not found" in stderr:
+            raise Failure("Nix cannot find nixpkgs/lib. Check NIX_PATH.") from None
+        if b"unrecognised flag" in stderr and b"--arg-from-stdin" in stderr:
+            raise Failure("This nix-instantiate lacks --arg-from-stdin. Use the Matrix Nix version.") from None
+        if b"matrix config: use a -vault reference" in stderr:
+            raise Failure("A credential needs a -vault reference. Nothing changed.") from None
+        if b"matrix config: wrong option type" in stderr:
+            raise Failure("The value has the wrong option type. Nothing changed.") from None
         if check is not None:
             raise Failure("Check the machine settings, module names, option types and -vault fields. Nothing changed.") from None
         raise Failure("Could not read the Matrix declarations. Check ~/Matrix or MATRIX_CONFIG_REPO.") from None

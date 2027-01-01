@@ -1063,6 +1063,13 @@ class VaultNames(unittest.TestCase):
         self.migrate("vaultonly", fail=True)
         self.assertIn("config-services.settings.repos", self.message)
         self.assertFalse(self.writes)
+        self.ciphers[shared]["fields"] = self.fields(settings='{"repos":[{"repo":"example/app","token":"hidden sample"}]}')
+        self.migrate("vaultonly", "--module", "synapse/github", fail=True)
+        self.assertIn("config-services.settings.repos", self.message)
+        self.assertIn("services.synapse.bridges.github.repos", self.message)
+        self.assertIn("-vault reference", self.message)
+        self.assertNotIn("example/app", self.message)
+        self.assertFalse(self.writes)
         self.ciphers[shared]["fields"] = self.fields(settings='{"repos":["example/test"],"follow":[]}')
         self.migrate("vaultonly")
         self.assertEqual(self.writes, [item])
@@ -1070,6 +1077,73 @@ class VaultNames(unittest.TestCase):
         self.assertFalse(saved["enabled"])
         self.assertEqual(saved["options"]["services"]["synapse"]["bridges"]["github"],
                          {"repos": ["example/test"], "follow": None})
+
+    def test_service_lists_check_only_changed_options_and_support_a_single_module(self):
+        source = """{ matrixRoot, ... }:
+          let private = import (matrixRoot + "/matrix/helpers/private-settings.nix") {};
+          in {
+            services.synapse.bridges.github = {
+              inherit (private.services) repos follow;
+            };
+            services.karakeep.rss = {
+              feedGroups = private.services.feedGroups;
+            };
+          }"""
+        github = "modules/server/synapse/github.nix"
+        rss = "modules/server/karakeep/rss.nix"
+        modules = {
+            github: {"enabled": True, "options": {"services": {"synapse": {"bridges": {
+                "github": {"repos": None, "follow": None}}}}}},
+            rss: {"enabled": True, "options": {"services": {"karakeep": {"rss": {"feedGroups": None}}}}},
+            "modules/server/ntfy": {"enabled": False, "options": {"services": {"ntfy": {"retired": None}}}},
+        }
+        doc = {"version": 2, "hostNix": source, "host": {}, "user": {"name": "example"},
+               "machine": {"system": "nixos", "architecture": "x86_64"}, "modules": modules}
+        item = self.add("host-mjolnir", fields=self.fields(settings=json.dumps(doc)))
+        settings = {"repos": ["example/app"], "follow": ["https://github.com/example/app/issues/44"],
+                    "feedGroups": "hidden sample"}
+        shared = self.add("config-services", fields=self.fields(settings=json.dumps(settings)))
+        self.migrate("mjolnir", fail=True)
+        self.assertIn("config-services.settings.feedGroups", self.message)
+        self.assertFalse(self.writes)
+        self.migrate("mjolnir", "--module", "synapse/github")
+        self.assertIn("services.synapse.bridges.github.repos", self.message)
+        self.migrate("mjolnir", "--module", github)
+        self.assertEqual(self.writes, [item])
+        watches = modules[github]["options"]["services"]["synapse"]["bridges"]["github"]
+        watches.update(repos=settings["repos"], follow=settings["follow"])
+        self.assertEqual(json.loads(self.saved("host-mjolnir")["settings"]), doc)
+
+        # These are feed labels, not keys. Check the build reader as well.
+        feeds = {"Turkey": {"Example Key": "https://example.invalid/rss"}}
+        settings["feedGroups"] = feeds
+        self.ciphers[shared]["fields"] = self.fields(settings=json.dumps(settings))
+        self.migrate("mjolnir")
+        self.assertEqual(self.writes, [item, item])
+        modules[rss]["options"]["services"]["karakeep"]["rss"]["feedGroups"] = feeds
+        self.assertEqual(json.loads(self.saved("host-mjolnir")["settings"]), doc)
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          registry = import ./matrix/helpers/config-modules.nix { inherit lib; hostName = "mjolnir"; };
+          spec = (import ./matrix/helpers/vault.nix {}).hostSettings "mjolnir";
+          path = "modules/server/karakeep/rss.nix";
+          result = registry.configure (_: _: throw "unexpected credential") path spec.modules."modules/server/karakeep/rss.nix" {};
+        in builtins.toJSON result.services.karakeep.rss.feedGroups"""
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), feeds)
+
+    def test_config_validation_uses_private_stdin_without_runtime_directory(self):
+        machine = {"system": "nixos"}
+        path = "modules/server/synapse/github.nix"
+        repos = ["example/app", {"repo": "example/lib", "name": "hidden sample"}]
+        check = {path: {"enabled": True, "options": {"services": {"synapse": {"bridges": {
+            "github": {"repos": repos}
+        }}}}}}
+        with patch.dict(os.environ, XDG_RUNTIME_DIR=str(self.cache / "missing")), \
+                patch.object(subprocess, "run", wraps=subprocess.run) as run:
+            self.assertTrue(v.config_options(ROOT, "mjolnir", machine=machine, check=check))
+            self.assertNotIn("hidden sample", repr(run.call_args.args))
+            self.assertEqual(json.loads(run.call_args.kwargs["input"])["modules"], check)
+            self.assertIn(path, v.config_options(ROOT, "mjolnir", machine=machine, schemas=[path]))
 
     def test_migrate_all_hosts_then_evaluate_without_a_hosts_directory(self):
         hosts = sorted(p.parent.name for p in (ROOT / "hosts").glob("*/default.nix"))
@@ -1458,6 +1532,7 @@ class VaultNames(unittest.TestCase):
               programs.nx-vault.cli = "";
             };
             pkgs = {
+              python3 = "/test";
               writeText = name: text: if builtins.elem name
                 [ "matrix-hosts.json" "matrix-devices.json" "matrix-build-targets.json" ]
                 then "registry@" + name + "@" + text + "@" else "";
