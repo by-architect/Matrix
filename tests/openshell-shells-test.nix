@@ -58,6 +58,7 @@ let
               (lib.hasSuffix "-prepare-project-image" spec.prepareImage
                 && lib.hasSuffix "/bin/matrix-project-packages" spec.packageBuilder
                 && spec.skillSettings.android == android
+                && spec.projectSkills == { Matrix = [ "android" ]; }
                 && lib.intersectLists androidOnly spec.defaultPackages == [ ]
                 && lib.all (tool: lib.elem tool spec.defaultPackages) [ "openjdk" "gradle" "kotlin" "flutter" ]
                 && !lib.any (lib.hasPrefix "ANDROID_") spec.agentEnv);
@@ -164,7 +165,7 @@ let
         };
       };
       config.services.t3code = {
-        inherit (laptop.services.t3code) skillPool skillSettings;
+        inherit (laptop.services.t3code) skillPool skillSettings projectSkills;
         sshClipboardClients = desktops;
         projectHosts = [ "local" ];
         address = "127.0.0.1";
@@ -571,6 +572,7 @@ assert noTasks (taskServer.extendModules { modules = [ { services.nextcloud.agen
 assert lib.hasInfix "project-manager)" hostPm && lib.hasInfix "/local/bin/matrix-shell exec" hostPm;
 assert laptop.services.t3code.skillPool == ../matrix/skills && !(lib.hasInfix "skill)" hostPm);
 assert projectServer.services.t3code.skillSettings.android == android;
+assert projectServer.services.t3code.projectSkills == laptop.services.t3code.projectSkills;
 assert projectServer.services.t3code.skillPool == laptop.services.t3code.skillPool;
 assert lib.all (name: lib.elem name android.packages && lib.isDerivation pkgs.${name}) androidOnly;
 assert !lib.any (name: lib.hasInfix "-${name}-" sandboxPmc) androidOnly;

@@ -18,6 +18,8 @@
 # reopen a running project after changing the selection.
 # Give a selected skill extra tools and access through the host configuration.
 #   services.t3code.skillSettings.android = import ../../matrix/skills/android/shell.nix;
+# Attach the skill on every branch of one project alongside manual selections.
+#   services.t3code.projectSkills.Example = [ "android" ];
 #   services.t3code.skillSettings.review = {
 #     packages = [ "nixfmt" ];
 #     environment.REVIEW_TOOLS = "/sandbox/review";

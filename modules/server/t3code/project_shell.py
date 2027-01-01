@@ -17,7 +17,7 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 from codex_preferences import codex_preferences
-from docker_images import project_image, project_packages, skill_packages
+from docker_images import project_image, project_packages, skill_packages, storage_id
 from shell_access import Access, BUILD_DIR, SKILL_DIR, managed_env
 import shell_clipboard
 import shell_skills
@@ -87,13 +87,6 @@ def validate(root, path):
             or folder.is_symlink() or not folder.is_dir()):
         raise ValueError(f"Missing or unsafe project name: {path}")
     return folder
-
-
-def storage_id(host, path):
-    # Keep the original volume, port, T3 forward and ownership label.
-    key = f"{host}/{path}"
-    slug = re.sub("[^a-z0-9]+", "", path.split("/")[0].lower())[:6] or "work"
-    return "pm-" + slug + "-" + hashlib.sha256(key.encode()).hexdigest()[:9]
 
 
 def readable_name(path, taken):
@@ -199,8 +192,9 @@ def state_dir():
 
 class Skills:
     """The owning host chooses skills. A project's checkout cannot add to the pool."""
-    def __init__(self, gateway, state, key):
+    def __init__(self, gateway, state, key, project):
         self.record = state / (key + ".skills")
+        self.configured = set(gateway.config.get("projectSkills", {}).get(project, []))
         self.common = gateway.root / "Common/skills"
         self.pool = Path(gateway.config["skillPool"]) if gateway.config.get("skillPool") else None
         self.common_state = Path(gateway.config.get("commonSkillState", state.parent / "skills/common"))
@@ -233,8 +227,10 @@ class Skills:
 
     def show(self):
         available = self.available()
-        saved = self.names()
+        saved = self.names() | self.configured
         print("Selected:", ", ".join(sorted(saved)) or "none")
+        if self.configured:
+            print("From Nix:", ", ".join(sorted(self.configured)))
         print("Available:", ", ".join(sorted(available)) or "none")
         for name in sorted(saved & available.keys() & self.settings.keys()):
             print("Skill defaults:", self.choice(name))
@@ -250,7 +246,9 @@ class Skills:
         old = self.names()
         selected = set()
         if action == "pick":
-            choices = sorted(self.available())
+            choices = sorted(self.available().keys() - self.configured)
+            if not choices and self.configured:
+                return self.show()
             if not choices:
                 raise ValueError(f"No skills found. Add {self.common}/<name>/SKILL.md")
             command = ["fzf", "--reverse", "--multi", "--sync", "--prompt", "Skills > ",
@@ -267,7 +265,7 @@ class Skills:
                 raise ValueError("Invalid skill selection")
         if selected != old:
             if selected:
-                check(selected)
+                check(selected | self.configured)
             with tempfile.NamedTemporaryFile("w", dir=self.record.parent, delete=False) as temp:
                 temp.writelines(name + "\n" for name in sorted(selected))
             os.replace(temp.name, self.record)
@@ -276,7 +274,7 @@ class Skills:
 
     def attachments(self, selected=None):
         if selected is None:
-            selected = self.names()
+            selected = self.names() | self.configured
         if not selected:
             return {}
         available = self.available()
@@ -291,7 +289,8 @@ class Skills:
         return result
 
     def sync(self, session):
-        if not self.record.exists():
+        # Also retire links when the last Nix selection has been removed.
+        if "syncSkills" not in session.cfg:
             return
         # Only link the mounts chosen by the host. Ignore other files in
         # the sandbox, including manually installed and built-in skills.
@@ -531,7 +530,7 @@ class Session:
         self.state = state_dir()
         self.online = self.state / (self.key + ".online")
         self.packages = Packages(gateway, self.path)
-        self.skills = Skills(gateway, self.state, self.key)
+        self.skills = Skills(gateway, self.state, self.key, self.path)
         self.load_settings()
         self.sandbox = [*gateway.cli, "sandbox"]
         self.legacy_provider_bin = None
@@ -1186,7 +1185,7 @@ Project settings on the selected host (use --project NAME outside a project)
   pm shell config builds on|off|reset        allow device and system builds through pmc
   pm shell package add|remove|reset NAME ... pm shell package list
   pm shell skill                             choose skills with packages, variables and host paths
-  pm shell skill list|reset                  show skills or clear the selection
+  pm shell skill list|reset                  show skills or clear manual selections
   pm shell path add a+rwx ~/.mozbuild        pm shell path list
   pm shell path a-w ~/.mozbuild              pm shell path remove ~/.mozbuild
   pm shell path add a+r SOURCE /sandbox/DEST

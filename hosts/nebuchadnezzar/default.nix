@@ -411,6 +411,7 @@ in
     projectHosts = [ "nebuchadnezzar" "mjolnir" ];
     skillPool = ../../matrix/skills;
     skillSettings.android = import ../../matrix/skills/android/shell.nix;
+    projectSkills.Matrix = [ "android" ];
   };
   # Keep the same provider policy and loopback URL as mjolnir. Only model
   # requests travel to its subscription service over the tailnet.

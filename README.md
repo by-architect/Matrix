@@ -874,7 +874,15 @@ The [Android settings](matrix/skills/android/shell.nix) add `aapt`, `android-too
 
 Explicit project settings take priority. For example, `pm shell config adb off` keeps device access off with Android selected. Run `pm shell config adb reset` to follow the skill again. Removing a skill drops its defaults. Choices you saved separately and defaults from other selected skills stay in effect. If a previous SDK removal blocks the broader share, review it before using `pm shell path reset ~/Opt/Android/Sdk`.
 
-For Matrix development, [`matrix shell config`](#edit-matrix-and-check-a-host) already includes the [Matrix skill](matrix/skills/matrix/SKILL.md). To use it in a project shell too, run `pm shell skill` there and choose `matrix`. If the project is running, finish work and run `pm shell stop` in its host folder. Reopen with `pm shell`. All branches use the same selection. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
+The Matrix project on both development hosts automatically includes Android in `pm shell` and T3. The host setting uses the exact project folder name and applies to every branch.
+
+```nix
+services.t3code.projectSkills.Matrix = [ "android" ];
+```
+
+Run `pm shell skill list` to see which skills come from Nix. The picker and `pm shell skill reset` only change manual selections. After changing the Nix setting, rebuild the host, run `pm shell stop` in the project and reopen with `pm shell`.
+
+The separate [`matrix shell config`](#edit-matrix-and-check-a-host) includes the [Matrix skill](matrix/skills/matrix/SKILL.md) and uses read-only phone checks. To use the Matrix skill in the project shell too, run `pm shell skill` there and choose `matrix`. Codex and Claude link to the [shared copy](#editing-shared-skills) at `/sandbox/skills/matrix/SKILL.md`, including in T3. Editing the skill itself needs no restart.
 
 Both hosts offer the public skills in `services.t3code.skillPool`. To add your own without a rebuild, create `Common/skills/review/SKILL.md` under the host's projects folder. Give the folder and skill the same lowercase name.
 
@@ -929,7 +937,7 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell package reset firefox` | Restore the default package |
 | `pm shell skill` | Choose shared skills and their packages, environment and access |
 | `pm shell skill list` | Show saved and available skills on this machine |
-| `pm shell skill reset` | Detach all skills after a stop and reopen, keeping their shared edits |
+| `pm shell skill reset` | Clear manual selections and keep skills configured in Nix |
 | `pm shell path list` | Show default and custom shares, their shell locations and permissions |
 | `pm shell path a-w ~/Projects/Kaizen` | Make Kaizen read-only in its own shell |
 | `pm shell path reset ~/Projects/Kaizen` | Restore the default read and write access |

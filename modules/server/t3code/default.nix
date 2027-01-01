@@ -336,7 +336,7 @@ let
     persistentTerminals = false;
     t3Web = "http://${config.programs.openshell.serverDnsName}:${toString config.programs.openshell.t3code.port}";
     agentEnv = projectEnv;
-    inherit (cfg) projectHosts skillPool skillSettings address dataPath cpu;
+    inherit (cfg) projectHosts projectSkills skillPool skillSettings address dataPath cpu;
     skillState = if cfg.skillPool == null then null else skillState cfg.skillPool;
     commonSkillState = skillState "${projectRoot}/Common/skills";
     syncSkills = import ./sync-skills.nix;
@@ -405,6 +405,15 @@ in
       type = lib.types.listOf lib.types.str;
       default = [ ];
       description = "Machines offered by pm shell. Include this host to enable local project sandboxes.";
+    };
+    projectSkills = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.listOf (lib.types.strMatching "[a-z0-9]+(-[a-z0-9]+)*"));
+      default = { };
+      example = { Example = [ "android" ]; };
+      description = ''
+        Skills to attach to every branch of a project by folder name.
+        These apply alongside the owner's choices in pm shell skill.
+      '';
     };
     skillPool = lib.mkOption {
       type = lib.types.nullOr lib.types.path;

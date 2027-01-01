@@ -231,6 +231,41 @@ class AccessTest(unittest.TestCase):
         self.assertNotIn(str(opt), s.access.paths)
         self.assertTrue(self.session().restart_required(before))
 
+    def test_project_skills_apply_only_to_the_named_project_and_keep_manual_choices(self):
+        self.android_settings()
+        self.select("matrix")
+        previous = self.session()
+        self.cfg["projectSkills"] = {"Sample": ["android"]}
+        current = self.session("Sample/branches/main")
+        self.assertTrue(current.restart_required({"matrix-settings": previous.settings_id()}))
+        self.assertEqual(set(current.attached_skills), {"matrix", "android"})
+        self.assertEqual(current.skills.record.read_text(), "matrix\n")
+        self.assertTrue(current.adb and current.builds)
+        self.assertIn("android-tools", current.selection)
+        self.assertEqual(current.environment()["ADB_SERVER_SOCKET"], "tcp:host.openshell.internal:5037")
+        self.assertFalse(self.session("Other").adb)
+        self.command("skill", "list")
+        self.assertIn("From Nix: android", self.out.getvalue())
+        self.command("skill", "reset")
+        self.assertEqual(set(self.session().attached_skills), {"android"})
+        self.command("config", "adb", "off")
+        self.assertFalse(self.session().adb)
+
+    def test_nix_skills_without_a_picker_record_are_linked_and_retired(self):
+        data, agents, reopen = self.local_skill_session()
+        folder = self.root / "Common/skills/demo"
+        folder.mkdir(parents=True)
+        (folder / "SKILL.md").write_text("demo")
+        self.cfg["projectSkills"] = {"Sample": ["demo"]}
+        reopen()
+        self.assertFalse(self.session().skills.record.exists())
+        for agent, _ in agents:
+            self.assertTrue((data / agent / "skills/demo").is_symlink())
+        self.cfg["projectSkills"] = {}
+        reopen()
+        for agent, _ in agents:
+            self.assertFalse((data / agent / "skills/demo").is_symlink())
+
     def test_cleanup_keeps_the_effective_image_with_and_without_a_package_record(self):
         self.android_settings()
         config = self.home / "project.json"
@@ -240,6 +275,14 @@ class AccessTest(unittest.TestCase):
             return docker_images.configured_images(dict(sandbox="base", projectConfig=str(config)))
 
         with patch.object(shell.Packages, "ensure_image"):
+            self.cfg["projectSkills"] = {"Sample": ["android"]}
+            config.write_text(json.dumps(self.cfg))
+            self.assertIn(self.session().image, kept())
+            self.command("package", "remove", "aapt")
+            self.assertIn(self.session().image, kept())
+            self.command("package", "reset", "aapt")
+            self.cfg["projectSkills"] = {}
+            config.write_text(json.dumps(self.cfg))
             self.select("android")
             first = self.session().image
             self.assertIn(first, kept())

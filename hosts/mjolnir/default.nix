@@ -666,6 +666,7 @@ in
   services.t3code.projectHosts = [ "mjolnir" "nebuchadnezzar" ];
   services.t3code.skillPool = ../../matrix/skills;
   services.t3code.skillSettings.android = import ../../matrix/skills/android/shell.nix;
+  services.t3code.projectSkills.Matrix = [ "android" ];
   services.agentTools.address = me.ip;
   # Its MagicDNS name (<name>.<tailnet>), where `tailscale serve` answers them over HTTPS.
   services.openshell.dnsName = net.self.dns;
