@@ -746,7 +746,7 @@ let
       {
         name = "monitor";
         description = "A live screen of every machine at once, in tabs.";
-        usage = "matrix monitor [--tab <tab>] [--host <name>] [--demo] [--print <tab>]";
+        usage = "matrix monitor [--tab <tab>] [--host <name>] [--demo] [--print <tab>] [--json]";
         help = [
           {
             section = "Tabs";
@@ -770,6 +770,7 @@ let
               { action = "--demo"; desc = "Made-up machines, to try the screen without touching any"; }
               { action = "--print <tab>"; desc = "Print one screen of a tab as text and exit (--size 160x48, --wait <seconds>, --panel <n>, --full)"; }
               { action = "--raw"; desc = "Every message every machine sends, as JSON lines"; }
+              { action = "--tab commands --json"; desc = "List commands from all connected agents and the names of unavailable machines. Use --wait <seconds> to change the six-second deadline."; }
               { action = "--ask <what>"; desc = "With --host: one machine's health, shield or actions (its commands) answer as JSON (a phone's too)"; }
               { action = "--agent"; desc = "The agent itself: what the screen starts on each machine over SSH"; }
               { action = "-h, --help"; desc = "Show this screen; inside the monitor, ? explains every key and symbol"; }

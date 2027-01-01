@@ -259,6 +259,12 @@ After a successful cleanup, the timer waits for usage to drop to 94% or less bef
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 
+#### Search commands on every machine
+
+Run `matrix monitor --tab commands --json` for the same list as the Commands tab. Each item in `commands` includes the host, command ID, title, group, search words, switch state and confirmation risk. Match on both the host and ID when choosing a command. A nonempty `risk` means the monitor asks for confirmation.
+
+The monitor waits up to six seconds for the agents. Increase this with `--wait 15` for slower links. Hosts without a command list appear in `unavailable`. To try the output with fictional machines, use `matrix monitor --demo --tab commands --json`.
+
 #### Automatic security updates
 
 All three NixOS hosts (mjolnir, nebuchadnezzar and osiris) enable automatic security updates. The Matrix module also enables them by default on new NixOS hosts. The main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. Each host needs working vault access and permission to push to `main` without a prompt.

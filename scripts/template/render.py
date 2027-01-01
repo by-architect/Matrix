@@ -504,6 +504,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
+  # List the commands available on each connected machine, including phones.
+  # matrix monitor --tab commands --json
   # In `matrix monitor --tab security`, Outside shows where port knocks
   # arrived and the MAC addresses recorded on the local link. No fix yet
   # lists open reports, then recent security updates in green.
