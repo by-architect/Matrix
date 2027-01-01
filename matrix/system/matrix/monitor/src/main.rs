@@ -56,6 +56,8 @@ health, security, sync and history, and the commands each can run, in tabs.
                                  (--size 160x48, --wait <seconds> to gather first, --demo,
                                  --panel <n> to focus a panel, --full to fill the screen with it)
   matrix monitor --raw           every message every machine sends, as JSON lines
+  matrix monitor --temperatures --json
+                                 local CPU, GPU and battery in Celsius (null if unavailable)
   matrix monitor --tab commands --json
                                  commands by host and unavailable machines (--wait <seconds>)
   matrix monitor --ask <health|shield|actions> --host <name>
@@ -76,6 +78,7 @@ fn main() {
     let mut wait = 6.0f64;
     let mut raw = false;
     let mut json = false;
+    let mut temperatures = false;
     let mut ask = String::new();
     let mut panel: Option<usize> = None;
     let mut full = false;
@@ -89,6 +92,7 @@ fn main() {
             "--demo" => demo = true,
             "--raw" => raw = true,
             "--json" => json = true,
+            "--temperatures" => temperatures = true,
             "--ask" => {
                 ask = next();
                 i += 1;
@@ -135,6 +139,18 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    // A local panel needs only the sensor files. Do not start the fleet or other collectors.
+    if temperatures {
+        if !json || raw || demo || print.is_some() || !tab.is_empty() || !ask.is_empty() || !host.is_empty() {
+            eprintln!("Use matrix monitor --temperatures --json for this machine");
+            std::process::exit(2);
+        }
+        let mut s = proto::Sys::default();
+        agent::sys::Sensors::discover().sample(&mut s);
+        println!("{}", serde_json::json!({"cpu": s.temp, "gpu": s.gpu_temp, "battery": s.battery_temp}));
+        return;
     }
 
     // The demo has machines of its own, so it looks the same everywhere.
