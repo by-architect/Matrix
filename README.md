@@ -2200,7 +2200,21 @@ findmnt --fstab --evaluate -M /mnt/empty-ssd -o SOURCE,TARGET,FSTYPE
 lsblk -o NAME,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS
 ```
 
-The script never formats disks. If you choose ext4, preserve the partition table, format only the verified unmounted partition and mount it manually at the old location. The partition UUID stays the same. Set `old_uuid` and `partuuid` to the recorded values in your shell. Append `--from-ntfs "$old_uuid" "$partuuid"` to the preview and apply commands below, including retries. Matrix checks both IDs and saves the new filesystem UUID after verification. The script leaves `lost+found` alone and creates `Musics` for the Matrix user. A fresh filesystem requires a full copy.
+For a dedicated NTFS SSD, leave the partition unmounted. From the development checkout on nebuchadnezzar, run the following with its original mount point from `fstab`. Keep the terminal open for the copy and verification.
+
+```sh
+bash scripts/prepare-music-ssd.sh --on-mjolnir /mnt/empty-ssd
+```
+
+SSH runs both scripts in a private temporary directory on mjolnir. The remote shell removes the copies on exit, including cancellation and errors. The resumable disk IDs stay in the state directory. If both scripts are already in the checkout on mjolnir, run them there directly.
+
+```sh
+bash scripts/prepare-music-ssd.sh /mnt/empty-ssd
+```
+
+**Confirming the erase deletes everything on that NTFS partition.** The preparation script checks the original music disk, verifies the NTFS UUID and tests 2 GiB of reads. A short read test cannot guarantee a reliable USB connection. If `mkfs.ext4` is missing, the script gets `e2fsprogs` from Nix for this run without changing the system profile. The script asks for the displayed UUID before formatting the partition as ext4. It records the partition ID and new filesystem UUID under `~/.local/state/matrix/music-ssd`, mounts the disk, previews the settings, pauses music downloads and runs the verified copy. Repeat the command after interruption. It reuses the recorded ext4 volume. After success, go directly to the unmount and build step below.
+
+For manual preparation, `music-ssd.py` itself never formats disks. Preserve the partition table and mount the new ext4 filesystem manually at the old location. Set `old_uuid` and `partuuid` to the recorded values in your shell. Append `--from-ntfs "$old_uuid" "$partuuid"` to the preview and apply commands below, including retries. Matrix checks both IDs and saves the new filesystem UUID after verification. The script leaves `lost+found` alone and creates `Musics` for the Matrix user. A fresh filesystem requires a full copy.
 
 Leave the SSD mounted for both the preview and the copy. If its current path is already in `fstab`, the script disables that mount in `main/host` for the next build and keeps the hardware file intact. It updates matching entries in the automount, ownership and recovery drive lists. A conflicting mount point or multiple entries for the partition stop the migration before copying.
 
