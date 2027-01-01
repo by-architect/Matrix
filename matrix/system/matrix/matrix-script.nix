@@ -173,6 +173,7 @@
       fi
       cmd_build remote "''${@:3}"
       ;;
+    connections) shift; exec "$CONNECTIONS_PYTHON" -I "$CONNECTIONS_SCRIPT" "$@" ;;
     monitor) shift; cmd_monitor "$@" ;;
     services) cmd_services ;;
     devices) cmd_devices ;;

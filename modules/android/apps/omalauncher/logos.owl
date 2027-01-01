@@ -1,9 +1,9 @@
-face "Nextcloud Tasks" {
-  meta { owl: 24 }
+face "Nextcloud" {
+  meta { owl: 36 }
   page: -2
   statusBar: false
-  background: alpha(background, 0.94)
-  padding: 18
+  background: alpha(background, 0.86)
+  padding: 12
 
   state chosen = "" persist
   state snapshot = null
@@ -50,139 +50,316 @@ face "Nextcloud Tasks" {
     }
   }
 
+  state shift = 0
+  state picked = ""
+  state monthData = null
+  state hiddenCalendars = {} persist
+  state selecting = false
+  state excluded = {}
+  state calendars = []
+  let hiddenIds = join(keys(hiddenCalendars), ",")
+  source clockDay = clock every 1m
+  let today = fmtTime(clockDay, "yyyy-MM-dd", null, "en")
+  let zone = fmtTime(clockDay, "VV")
+  source dates = http(clockDay == null ? null : "https://127.0.0.1:18761/agenda?day=${enc(today)}&shift=${int(shift)}&tz=${enc(zone)}&hide=${enc(hiddenIds)}", headers, pin: "@PIN@") every 60s timeout 14s json status
+  on dates first {
+    if value.ok && value.out.hide == hiddenIds {
+      monthData = value.out
+      calendars = value.out.choices
+    }
+  }
+  let days = monthData.days ?? []
+  let day = contains(days, picked) ? picked : contains(days, today) ? today : days[0]
+  let events = monthData.events ?? []
+  let agenda = events.filter(e => e.start <= day && day <= e.last)
+  let card = alpha(surface, 0.88)
+
   Column {
     fill: true
-    gap: 10
-    Row {
-      align: center
-      Text {
-        text: picking ? "Choose a list" : "${selectedName}  ▾"
-        style: title
-        weight: 1
-        onTap: { if !pending && draft == "" && editing == "" { picking = !picking } }
-      }
-      Text { text: pending ? "Saving…" : "Refresh"; color: accent; padding: 8; onTap: refresh() }
-    }
-    if feed == null {
-      Text { text: "Connecting to Nextcloud…"; style: muted }
-    } else if !feed.ok {
-      Text { text: snapshot == null ? "Cannot reach tasks. Tap Refresh to retry." : "Offline · showing last sync"; color: red }
-    } else if chosen != activeList {
-      Text { text: "Switching lists…"; style: muted }
-    } else if len(lists) == 0 {
-      Text { text: "No Nextcloud task lists"; style: muted }
-    }
-    if problem != "" { Text { text: problem; color: red; style: small } }
-
-    if wrongList || (!snapshot.writable && (editing != "" || draft != "")) {
-      Text { text: "List unavailable. Your draft was not saved."; color: red }
-      Text { text: draft }
-      Row {
-        Button { text: "Copy"; onTap: copy(draft) }
-        Button { text: "Cancel"; onTap: { editing = ""; draft = ""; removing = false; problem = "" } }
-      }
-    } else if picking {
+    gap: 12
+    if screenInset < 120 {
       Column {
         weight: 1
-        lazy: true
-        for c in lists key c.id {
-          Text {
-            text: c.id == activeList ? "✓  ${c.name}" : c.name
-            padding: 12
-            fill: width
-            onTap: { chosen = c.id; picking = false; completed = false; problem = "" }
-          }
-        }
-      }
-    } else if activeList != "" && activeList == chosen {
-      if snapshot.writable {
-        if stale {
-          Text { text: "This task changed. Cancel to reload it."; color: red; style: small }
-        }
-        Row {
-          align: center
-          if pending {
-            Text { text: draft; weight: 1; maxLines: 1 }
-          } else {
-            Input {
-              text: draft
-              weight: 1
-              placeholder: editing == "" ? "New task" : "Task title"
-              onChange: { draftList = activeList; draft = value; removing = false }
-              onSubmit: {
-                if writable && !stale && trim(value) != "" {
-                  pending = true
-                  reply = 0
-                  reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: editing == "" ? "add" : "edit", id: editing, title: trim(value)}, headers, pin: "@PIN@")
-                }
-              }
-            }
-            if trim(draft) != "" && writable && !stale {
-              Button {
-                text: editing == "" ? "Add" : "Save"
-                onTap: {
-                  pending = true
-                  reply = 0
-                  reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: editing == "" ? "add" : "edit", id: editing, title: trim(draft)}, headers, pin: "@PIN@")
-                }
-              }
-            }
-          }
-        }
-        if !pending && (editing != "" || draft != "") {
+        fill: width
+        gap: 6
+        padding: 14
+        background: card
+        radius: 18
+        if selecting {
           Row {
-            Button { text: "Cancel"; onTap: { editing = ""; draft = ""; removing = false; problem = "" } }
-            if editing != "" && writable && !stale {
-              Button {
-                text: removing ? "Confirm delete" : "Delete"
-                color: red
-                onTap: {
-                  if removing {
-                    pending = true
-                    reply = 0
-                    reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: "delete", id: editing}, headers, pin: "@PIN@")
-                  } else {
-                    removing = true
+            align: center
+            Text { text: "Calendars"; fontSize: 20; bold: true; weight: 1 }
+            Text { text: "Show all"; color: accent; padding: 8; onTap: excluded = {} }
+            Text {
+              text: "Done"
+              color: accent
+              padding: 8
+              bold: true
+              onTap: {
+                if join(keys(excluded), ",") != hiddenIds {
+                  monthData = null
+                  hiddenCalendars = excluded
+                }
+                selecting = false
+              }
+            }
+          }
+          Column {
+            lazy: true
+            onPull: launcher("notifications")
+            fill: width
+            weight: 1
+            gap: 6
+            for cal in calendars key cal.id {
+              let shown = !get(excluded, cal.id, false)
+              Row {
+                align: center
+                gap: 12
+                padding: 12
+                radius: 12
+                fill: width
+                background: alpha(accent, shown ? 0.12 : 0.04)
+                onTap: excluded = shown ? set(excluded, cal.id, true) : remove(excluded, cal.id)
+                Text { text: shown ? "☑" : "☐"; color: shown ? accent : muted; fontSize: 20 }
+                Text { text: cal.name; weight: 1; maxLines: 2 }
+                if calendars.count(other => other.name == cal.name) > 1 {
+                  Text { text: sub(cal.id, 0, 5); style: muted }
+                }
+              }
+            }
+          }
+        } else {
+          Row {
+            align: center
+            Column {
+              weight: 1
+              gap: 2
+              onTap: { if len(calendars) > 0 { excluded = hiddenCalendars; selecting = true } }
+              Text { text: monthData == null ? "Calendar" : fmtTime(parseTime(monthData.month), "MMMM yyyy"); fontSize: 20; bold: true; maxLines: 1 }
+              if len(calendars) > 0 {
+                Text { text: "Calendars  ${monthData.calendars ?? "…"}/${len(calendars)}  ▾"; color: accent; fontSize: 13 }
+              }
+            }
+            Text { text: "‹"; fontSize: 24; padding: [14, 4]; onTap: { if shift > -120 { shift = shift - 1; picked = ""; monthData = null } } }
+            Text { text: "Today"; color: accent; padding: 8; onTap: { shift = 0; picked = ""; if !contains(days, today) { monthData = null }; refresh() } }
+            Text { text: "›"; fontSize: 24; padding: [14, 4]; onTap: { if shift < 120 { shift = shift + 1; picked = ""; monthData = null } } }
+          }
+          if dates != null && !dates.ok {
+            Text { text: "Calendar offline · tap to retry"; color: yellow; onTap: refresh() }
+          } else if monthData == null {
+            Text { text: "Opening Nextcloud…"; style: muted }
+          } else if monthData.unavailable {
+            Text { text: "Cannot reach selected calendars · retry"; color: yellow; onTap: refresh() }
+          } else if monthData.partial {
+            Text { text: "Some events unavailable"; color: yellow }
+          }
+          if monthData != null {
+            Grid {
+              columns: 7
+              gap: 3
+              for label in ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"] {
+                Text { text: label; style: muted; align: center; fill: width }
+              }
+              for blank in range(monthData.offset) { Spacer { height: 32 } }
+              for dateKey in days key dateKey {
+                let active = dateKey == day
+                let busy = contains(monthData.busy, dateKey)
+                Column {
+                  fill: width
+                  height: 34
+                  align: center
+                  justify: center
+                  radius: 11
+                  background: active ? accent : dateKey == today ? alpha(accent, 0.15) : transparent
+                  onTap: picked = dateKey
+                  Text { text: str(int(sub(dateKey, 8, 10))); bold: active || dateKey == today; color: active ? background : dateKey == today ? accent : foreground }
+                  Box { width: 12; height: 3; radius: 2; background: busy ? (active ? background : accent) : transparent }
+                }
+              }
+            }
+            Row {
+              align: center
+              Text { text: fmtTime(parseTime(day), "EEE, d MMM"); weight: 1; bold: true }
+              Text { text: "Nextcloud · ${fmtTime(monthData.synced, "HH:mm")}"; style: muted }
+            }
+            Column {
+              lazy: true
+              onPull: launcher("notifications")
+              weight: 1
+              fill: width
+              gap: 5
+              if len(agenda) == 0 && !monthData.unavailable {
+                Text { text: len(calendars) == 0 ? "No Nextcloud calendars" : monthData.calendars == 0 ? "All calendars hidden" : "No events"; style: muted }
+              }
+              for event in agenda {
+                Row {
+                  fill: width
+                  gap: 10
+                  padding: 8
+                  background: alpha(accent, 0.07)
+                  radius: 10
+                  Column {
+                    width: 66
+                    Text { text: event.clock == "" ? "All day" : event.start < day ? "Ongoing" : event.clock; color: accent; fontSize: 13 }
+                    if event.until != "" && event.last == day { Text { text: event.until; style: muted } }
+                  }
+                  Column {
+                    weight: 1
+                    Text { text: event.name; maxLines: 2; bold: true }
+                    Text { text: event.location == "" ? event.calendar : "${event.calendar} · ${event.location}"; maxLines: 1; style: muted }
                   }
                 }
               }
             }
           }
         }
-      } else {
-        Text { text: "Read-only"; style: muted }
       }
+    }
+    Column {
+      weight: 1
+      fill: width
+      gap: 8
+      padding: 14
+      radius: 18
+      background: card
       Row {
-        Text { text: completed ? "Completed · ${len(items)}" : "Open · ${len(items)}"; style: label; weight: 1 }
-        Text { text: completed ? "Show open" : "Show completed"; color: accent; onTap: completed = !completed }
+        align: center
+        Text {
+          text: picking ? "Choose a list" : "${selectedName}  ▾"
+          fontSize: 20
+          bold: true
+          maxLines: 1
+          weight: 1
+          onTap: { if !pending && draft == "" && editing == "" { picking = !picking } }
+        }
+        Text { text: pending ? "Saving…" : "↻  Sync"; color: accent; padding: 8; onTap: refresh() }
       }
-      if len(items) == 0 { Text { text: completed ? "No completed tasks" : "All caught up"; style: muted } }
-      Column {
-        weight: 1
-        lazy: true
-        onPull: refresh()
-        for task in items key task.id {
+      if feed == null {
+        Text { text: "Connecting to Nextcloud…"; style: muted }
+      } else if !feed.ok {
+        Text { text: snapshot == null ? "Cannot reach tasks. Tap Sync to retry." : "Offline · showing last sync"; color: red }
+      } else if chosen != activeList {
+        Text { text: "Switching lists…"; style: muted }
+      } else if len(lists) == 0 {
+        Text { text: "No Nextcloud task lists"; style: muted }
+      }
+      if problem != "" { Text { text: problem; color: red; style: small } }
+
+      if wrongList || (!snapshot.writable && (editing != "" || draft != "")) {
+        Text { text: "List unavailable. Your draft was not saved."; color: red }
+        Text { text: draft }
+        Row {
+          Button { text: "Copy"; onTap: copy(draft) }
+          Button { text: "Cancel"; onTap: { editing = ""; draft = ""; removing = false; problem = "" } }
+        }
+      } else if picking {
+        Column {
+          weight: 1
+          lazy: true
+          onPull: launcher("notifications")
+          for c in lists key c.id {
+            Text {
+              text: c.id == activeList ? "✓  ${c.name}" : c.name
+              padding: 12
+              fill: width
+              onTap: { chosen = c.id; picking = false; completed = false; problem = "" }
+            }
+          }
+        }
+      } else if activeList != "" && activeList == chosen {
+        if snapshot.writable {
+          if stale {
+            Text { text: "This task changed. Cancel to reload it."; color: red; style: small }
+          }
           Row {
             align: center
-            let allowed = writable && task.editable && draft == "" && editing == ""
-            Text {
-              text: task.done ? "☑" : "☐"
-              fontSize: 24
-              padding: 8
-              color: allowed ? accent : muted
-              onTap: {
-                if allowed {
-                  pending = true
-                  reply = 0
-                  reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: task.done ? "reopen" : "complete", id: task.id}, headers, pin: "@PIN@")
+            if pending {
+              Text { text: draft; weight: 1; maxLines: 1 }
+            } else {
+              Input {
+                text: draft
+                weight: 1
+                placeholder: editing == "" ? "New task" : "Task title"
+                onChange: { draftList = activeList; draft = value; removing = false }
+                onSubmit: {
+                  if writable && !stale && trim(value) != "" {
+                    pending = true
+                    reply = 0
+                    reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: editing == "" ? "add" : "edit", id: editing, title: trim(value)}, headers, pin: "@PIN@")
+                  }
+                }
+              }
+              if trim(draft) != "" && writable && !stale {
+                Button {
+                  text: editing == "" ? "Add" : "Save"
+                  onTap: {
+                    pending = true
+                    reply = 0
+                    reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: editing == "" ? "add" : "edit", id: editing, title: trim(draft)}, headers, pin: "@PIN@")
+                  }
                 }
               }
             }
-            Text {
-              text: task.title == "" ? "Untitled task" : task.title
-              weight: 1
-              padding: [0, 10]
-              onTap: { if allowed { editing = task.id; draftList = activeList; draft = task.title; removing = false; problem = "" } }
+          }
+          if !pending && (editing != "" || draft != "") {
+            Row {
+              Button { text: "Cancel"; onTap: { editing = ""; draft = ""; removing = false; problem = "" } }
+              if editing != "" && writable && !stale {
+                Button {
+                  text: removing ? "Confirm delete" : "Delete"
+                  color: red
+                  onTap: {
+                    if removing {
+                      pending = true
+                      reply = 0
+                      reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: "delete", id: editing}, headers, pin: "@PIN@")
+                    } else {
+                      removing = true
+                    }
+                  }
+                }
+              }
+            }
+          }
+        } else {
+          Text { text: "Read-only"; style: muted }
+        }
+        Row {
+          Text { text: completed ? "Completed · ${len(items)}" : "Open · ${len(items)}"; style: label; weight: 1 }
+          Text { text: completed ? "Show open" : "Show completed"; color: accent; onTap: completed = !completed }
+        }
+        if len(items) == 0 { Text { text: completed ? "No completed tasks" : "All caught up"; style: muted } }
+        Column {
+          weight: 1
+          lazy: true
+          onPull: launcher("notifications")
+          gap: 4
+          for task in items key task.id {
+            Row {
+              fill: width
+              radius: 10
+              background: alpha(foreground, 0.045)
+              align: center
+              let allowed = writable && task.editable && draft == "" && editing == ""
+              Text {
+                text: task.done ? "☑" : "☐"
+                fontSize: 24
+                padding: 8
+                color: allowed ? accent : muted
+                onTap: {
+                  if allowed {
+                    pending = true
+                    reply = 0
+                    reply = post("https://127.0.0.1:18761/tasks", {list: activeList, action: task.done ? "reopen" : "complete", id: task.id}, headers, pin: "@PIN@")
+                  }
+                }
+              }
+              Text {
+                text: task.title == "" ? "Untitled task" : task.title
+                weight: 1
+                padding: [6, 12]
+                onTap: { if allowed { editing = task.id; draftList = activeList; draft = task.title; removing = false; problem = "" } }
+              }
             }
           }
         }

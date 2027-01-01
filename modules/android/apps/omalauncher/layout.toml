@@ -2,10 +2,13 @@ version = 1
 columns = 6
 
 [[page]]
+face = "logos-matrix.owl"
+
+[[page]]
 face = "logos.owl"
 
 [[page]]
 face = "logos-apps.owl"
 
 [[page]]
-face = "logos-search.owl"
+face = "logos-entry.owl"

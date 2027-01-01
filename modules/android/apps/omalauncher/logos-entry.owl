@@ -1,0 +1,39 @@
+face "Find" {
+  meta { owl: 36 }
+  page: 0
+  fps: 10
+  background: alpha(background, 0.86)
+  source tick = clock every 1s
+  state lastSeen = 0
+  state dwell = 0
+
+  // A face also runs on neighbouring pages. Only count visible frames.
+  // Enter the face's screen, launch the OWL app from it and reset the
+  // underlying pager together. The search UI lives entirely in the app.
+  every frame {
+    if tick - lastSeen > 1 { dwell = 0 }
+    lastSeen = tick
+    if dwell < 0.4 {
+      dwell = dwell + dt
+      if dwell >= 0.4 {
+        screen()
+        open("o:logos-search.owl")
+        launcher("page:-1")
+      }
+    }
+  }
+
+  component FindButton() {
+    Column {
+      fill: true
+      justify: center
+      align: center
+      gap: 12
+      onTap: { dwell = 1; open("o:logos-search.owl"); launcher("page:-1") }
+      Image { src: "pixel:search"; size: 36; tint: accent }
+      Text { text: "Search"; bold: true; fontSize: 20 }
+    }
+  }
+  FindButton {}
+  screen { title: ""; FindButton {} }
+}

@@ -1,0 +1,223 @@
+face "Matrix" {
+  meta { owl: 36 }
+  page: -3
+  padding: 14
+  background: alpha(background, 0.9)
+  fps: 2
+  source tick = clock every 1s
+  state seen = 0
+  every frame { seen = tick }
+  // The adjacent Calendar page can keep a source alive. Let its connections
+  // expire once Matrix stops drawing, even if Calendar is left open.
+  let visibleNow = seen > 0 && tick - seen < 3
+  let headers = {Authorization: "Bearer @HUB_TOKEN@"}
+  source feed = http(visibleNow ? "https://127.0.0.1:18763/status" : null, headers, pin: "@HUB_PIN@") every 5s timeout 9s json status
+  state snapshot = null
+  state expanded = ""
+  state pending = false
+  state reply = 0
+  state confirmation = null
+  state deadline = 0
+  state note = ""
+  let hosts = snapshot.hosts ?? []
+  let live = feed.ok && feed.out.hosts != null && tick - snapshot.synced < 12
+  let total = hosts.count(h => h.online)
+  on feed first { if value.ok && value.out.hosts != null { snapshot = value.out } }
+  on reply {
+    if value != 0 {
+      pending = false
+      if value.ok && value.out.ticket != null {
+        confirmation = value.out
+        deadline = tick + 18
+      } else {
+        confirmation = null
+        note = value.out.message ?? value.out.error ?? "No confirmation received. Check the host."
+      }
+    }
+  }
+  when confirmation != null && (tick > deadline || !visibleNow) { confirmation = null; note = "Confirmation expired" }
+
+  component Gauge(caption, percent) {
+    Column {
+      weight: 1
+      gap: 5
+      Row {
+        align: center
+        Text { text: caption; fontSize: 12; color: muted; weight: 1 }
+        Text { text: percent == null ? "—" : "${round(percent)}%"; fontSize: 13; bold: true }
+      }
+      Progress { value: percent ?? 0; max: 100; color: percent >= 90 ? yellow : accent; track: alpha(foreground, 0.1); height: 5 }
+    }
+  }
+
+  component Actions(machine, section) {
+    let commands = machine.actions.filter(a => a.group == section)
+    if len(commands) > 0 {
+      Text { text: upper(section); color: muted; letterSpacing: 1; fontSize: 11; padding: [0, 4] }
+      Row {
+        wrap: true
+        gap: 7
+        for action in commands key action.id {
+          Text {
+            text: action.name
+            color: pending ? muted : accent
+            radius: 12
+            background: alpha(accent, 0.10)
+            padding: [13, 12]
+            onTap: {
+              if live && !pending && confirmation == null && machine.online {
+                pending = true
+                note = ""
+                reply = 0
+                reply = post("https://127.0.0.1:18763/prepare", {host: machine.name, action: action.id, at: str(tick)}, headers, pin: "@HUB_PIN@")
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+
+  Column {
+    fill: true
+    gap: 12
+    Row {
+      gap: 10
+      align: center
+      Column {
+        weight: 1
+        Text { text: "Matrix"; fontSize: 26; bold: true }
+        Text { text: snapshot == null ? "Connecting…" : live ? "${total} of ${len(hosts)} online · ${fmtTime(snapshot.synced, "HH:mm:ss")}" : "Last snapshot · ${fmtAgo(snapshot.synced, tick)}"; color: live ? muted : yellow; fontSize: 13 }
+      }
+      Box {
+        size: 44
+        align: center
+        background: alpha(accent, 0.12)
+        radius: 14
+        onTap: refresh()
+        Image { src: "pixel:refresh"; size: 22; tint: accent; label: "Refresh" }
+      }
+    }
+    if feed != null && (!feed.ok || feed.out.error != null) {
+      Text { text: feed.out.error ?? "Monitor unavailable. Tap refresh to reconnect."; color: yellow }
+    } else if live && len(hosts) == 0 {
+      Text { text: "No trusted hosts in this phone’s Matrix access list."; style: muted }
+    }
+    if confirmation != null {
+      Column {
+        padding: 14
+        fill: width
+        radius: 14
+        gap: 10
+        background: alpha(yellow, 0.12)
+        Text { text: "${confirmation.title} · ${confirmation.host}"; bold: true }
+        Text { text: "This changes the device and may interrupt its connection."; style: small }
+        Row {
+          gap: 12
+          Button { text: "Cancel"; onTap: { confirmation = null; note = "" } }
+          Button {
+            text: "Confirm · ${max(0, deadline - tick)}s"
+            color: yellow
+            onTap: {
+              if live && !pending && deadline >= tick && confirmation != null {
+                pending = true
+                reply = 0
+                reply = post("https://127.0.0.1:18763/confirm", {ticket: confirmation.ticket, at: str(tick)}, headers, pin: "@HUB_PIN@")
+                confirmation = null
+              }
+            }
+          }
+        }
+      }
+    }
+    if pending || note != "" {
+      Text { text: pending ? "Waiting for Matrix…" : note; style: small; color: accent; onTap: note = "" }
+    }
+    Column {
+      weight: 1
+      fill: width
+      scroll: true
+      onPull: launcher("notifications")
+      gap: 12
+      for host in hosts key host.name {
+        let online = live && host.online
+        let showing = expanded == host.name
+        Column {
+          fill: width
+          padding: 16
+          radius: 18
+          gap: 12
+          background: alpha(surface, 0.9)
+          border: 1
+          borderColor: alpha(showing ? accent : foreground, showing ? 0.40 : 0.09)
+          Row {
+            fill: width
+            align: center
+            gap: 10
+            onTap: { expanded = showing ? "" : host.name }
+            Box { size: 10; radius: 5; background: online ? green : host.state == "Checking" ? yellow : muted }
+            Column {
+              weight: 1
+              gap: 3
+              Text { text: host.name; fontSize: 18; bold: true; maxLines: 1 }
+              Text { text: host.description || host.system; style: muted; maxLines: 1 }
+            }
+            Text { text: live ? host.state : "Stale"; color: online ? green : muted; fontSize: 13 }
+            Image { src: showing ? "pixel:up" : "pixel:down"; size: 18; tint: muted }
+          }
+          if host.seen > 0 {
+            Row {
+              fill: width
+              gap: 18
+              Gauge { caption: "CPU"; percent: host.cpu }
+              Gauge { caption: "RAM"; percent: host.ram }
+              Gauge { caption: "Disk"; percent: host.disk }
+            }
+            Row {
+              wrap: true
+              gap: 12
+              if !online { Text { text: "Seen ${fmtAgo(host.seen, tick)}"; color: yellow; fontSize: 12 } }
+              Text { text: "Up ${fmtDuration(host.uptime)}"; style: muted }
+              if host.temp != null { Text { text: "${round(host.temp)} °C"; style: muted } }
+              if host.battery != null { Text { text: "${host.charging ? "AC" : "Battery"} ${round(host.battery)}%"; style: muted } }
+              if host.failures != null { Text { text: host.failures == 0 ? "Services OK" : "${host.failures} failed"; color: host.failures == 0 ? green : red; fontSize: 13 } }
+            }
+          }
+          if host.worker { Text { text: host.worker; style: small; color: accent } }
+          if host.report { Text { text: host.report; style: small; color: accent } }
+          if showing {
+            if host.kernel {
+              Text { text: [host.os, host.generation ? "gen ${host.generation}" : "", host.kernel].filter(s => s != null && s != "").join(" · "); style: small }
+            }
+            if host.batteryTemp != null { Text { text: "Battery temperature · ${host.batteryTemp} °C"; style: small } }
+            if host.cores {
+              Row {
+                wrap: true
+                gap: 12
+                Text { text: "${host.cores} CPUs · ${host.processes} processes"; style: small }
+                if host.gpu != null { Text { text: "GPU ${round(host.gpu)} °C"; style: small } }
+              }
+            }
+            if host.memory != null { Text { text: "Memory  ${fmtBytes(host.memory)} / ${fmtBytes(host.total)}"; style: small } }
+            if host.free != null { Text { text: "${host.mount}    ${fmtBytes(host.free)} free"; style: small } }
+            if host.down != null { Text { text: "↓ ${fmtBytes(host.down)}/s    ↑ ${fmtBytes(host.up)}/s"; style: small } }
+            if host.sessions != null { Text { text: "${host.sessions} login sessions"; style: small } }
+            if host.failed { Text { text: join(host.failed, " · "); color: red; style: small } }
+            if host.tailnet { Text { text: "Tailscale · ${host.tailnet}"; style: small } }
+            if host.containers { Text { text: "Containers · ${host.containers}"; style: small } }
+            if host.sync != null {
+              Text { text: "Syncthing · ${host.sync.folders} folders · ${host.sync.pending} pending · ${host.sync.errors} errors"; color: host.sync.errors > 0 ? yellow : foreground; style: small }
+            }
+            if host.vpn { Text { text: "VPN  ${host.vpn}    Tor  ${host.tor} ${host.order}"; style: small } }
+            if online && !host.running {
+              Actions { machine: host; section: "Maintenance" }
+              Actions { machine: host; section: "Privacy" }
+              Actions { machine: host; section: "Desktop" }
+            }
+          }
+        }
+      }
+      Spacer { height: screenInset }
+    }
+  }
+}

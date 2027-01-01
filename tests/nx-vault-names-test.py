@@ -627,11 +627,17 @@ class VaultNames(unittest.TestCase):
             doc = {"version": 2, "hostNix": "{ ... }: { }", "host": {}, "user": {"name": "example"},
                    "machine": {"system": system, "architecture": "aarch64" if modules else "x86_64"},
                    "modules": modules}
-            self.add("host-" + name, fields=self.fields(user="example", settings=json.dumps(doc)))
+            if system == "android":
+                doc["machine"]["access"] = ["nebuchadnezzar"]
+            self.add("host-" + name, fields=self.fields(
+                user="example", ip="192.0.2.5" if system == "android" else "192.0.2.6",
+                hostKeyPub="ssh-ed25519 EXAMPLE", settings=json.dumps(doc)))
         self.cli("pull")
         helper = {"enabled": True, "options": {"matrix": {"systemHelper": {"androidUi": ["logos"]}}}}
         self.config("nebuchadnezzar", "system-helper", stdin=json.dumps(helper))
-        self.config("logos", "omalauncher/logos", stdin='{"enabled":true,"options":{}}')
+        cards = ['Text { text: "My clock" }', 'Text { text: "Notes" }']
+        self.config("logos", "omalauncher/logos", stdin=json.dumps({
+            "enabled": True, "options": {"programs": {"omalauncher": {"homeCards": cards}}}}))
         writes = list(self.writes)
         for name in ("nebuchadnezzar", "logos"):
             with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST=name, MATRIX_CONFIG_REPO=str(ROOT)):
@@ -650,6 +656,8 @@ class VaultNames(unittest.TestCase):
               fdroid.de.mm20.launcher2.release = old;
               fdroid.app.rufin.rufin = "app.rufin.rufin";
               byarchitect.com.byarchitect.linkstow = "com.byarchitect.linkstow";
+              openssh = "/ssh";
+              tzdata = "/tzdata";
               python3 = { outPath = "/python"; pkgs = {
                 aiohttp = "aiohttp"; cryptography = "cryptography";
                 makePythonPath = modules: lib.concatStringsSep ":" modules;
@@ -658,8 +666,10 @@ class VaultNames(unittest.TestCase):
             };
             modules = [ (module "logos" "android") {
               options.matrix.machine = lib.mkOption { type = lib.types.attrs; };
+              options.networking.hostName = lib.mkOption { default = "logos"; };
+              options.users.users.example.home = lib.mkOption { default = "/home/example"; };
               options.environment = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
-              options.systemd.services = lib.mkOption { type = lib.types.attrs; };
+              options.systemd.services = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
               options.services.caldav = lib.mkOption { default = {
                 enable = true;
                 accounts.nextcloud = {
@@ -682,7 +692,10 @@ class VaultNames(unittest.TestCase):
            assert phone.android.apps.${old}.defaultFor == [];
            assert phone.android.apps."dev.omalauncher".defaultFor == [ "home" ];
            assert phone.environment.etc."omalauncher/widgets/logos.owl".text != "";
-           assert phone.environment.etc."omalauncher/widgets/logos-apps.owl".text != "";
+           assert let apps = phone.environment.etc."omalauncher/widgets/logos-apps.owl".text; in
+             lib.hasInfix ''Text { text: "My clock" }'' apps && lib.hasInfix ''Text { text: "Notes" }'' apps
+             && !(lib.hasInfix "@HOME_CARDS@" apps);
+           assert !(lib.hasInfix "My clock" phone.environment.etc."omalauncher/widgets/logos-matrix.owl".text);
            assert phone.environment.etc."omalauncher/style/style.toml".text != "";
            assert phone.environment.etc."omalauncher/home/layout.toml".text != "";
            assert phone.android.apps."dev.omalauncher".permissions == {
@@ -692,7 +705,24 @@ class VaultNames(unittest.TestCase):
            assert phone.systemd.services.logos-calls.serviceConfig.DynamicUser;
            assert !(phone.systemd.services.logos-calls.serviceConfig ? LoadCredential);
            assert phone.systemd.services.logos-dial.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/dial.py";
-           assert phone.environment.etc."omalauncher/widgets/logos-search.owl".text != "";
+           assert lib.hasPrefix "app " phone.environment.etc."omalauncher/widgets/logos-search.owl".text;
+           assert lib.hasPrefix "face " phone.environment.etc."omalauncher/widgets/logos-entry.owl".text;
+           assert phone.systemd.services.logos-control.serviceConfig.StateDirectory == "logos-control";
+           assert phone.systemd.services.logos-control.serviceConfig.StateDirectoryMode == "0700";
+           assert phone.environment.etc."omalauncher/widgets/logos-matrix.owl".text != "";
+           assert phone.systemd.services.logos-hub.serviceConfig.DynamicUser;
+           assert phone.systemd.services.logos-fleet.serviceConfig.User == "example";
+           assert lib.hasInfix "launch.py" phone.environment.interactiveShellInit;
+           assert lib.hasInfix "SSH_CONNECTION" phone.environment.interactiveShellInit;
+           assert let settings = builtins.fromJSON phone.environment.etc."logos-tasks/peers.json".text; in
+             builtins.attrNames settings.peers == [ "nebuchadnezzar" ]
+             && settings.peers.nebuchadnezzar.trusted
+             && settings.key == "/home/example/.ssh/id_rsa"
+             && !(settings.peers.nebuchadnezzar ? keyPair);
+           assert lib.hasInfix "nebuchadnezzar ssh-ed25519 EXAMPLE" phone.environment.etc."logos-tasks/known_hosts".text;
+           assert !(phone.systemd.services.logos-hub.serviceConfig ? LoadCredential);
+           assert phone.environment.etc."logos-tasks/agenda.py".text != "";
+           assert lib.hasInfix "dev.nixup.manager/.terminal.TerminalActivity" phone.environment.etc."logos-tasks/launch.py".text;
            assert lib.all (file: phone.environment.etc."logos-tasks/${file}.py".text != "") [ "dial" "calls" "pairing" ];
            assert phone.systemd.services.logos-home.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/home.py";
            assert !(lib.hasInfix "/private/sample" (builtins.toJSON phone.environment.etc));
