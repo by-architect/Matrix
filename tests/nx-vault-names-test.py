@@ -1532,6 +1532,7 @@ class VaultNames(unittest.TestCase):
               programs.nx-vault.cli = "";
             };
             pkgs = {
+              python3 = "/test";
               writeText = name: text: if builtins.elem name
                 [ "matrix-hosts.json" "matrix-devices.json" "matrix-build-targets.json" ]
                 then "registry@" + name + "@" + text + "@" else "";
