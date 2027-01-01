@@ -2273,9 +2273,23 @@ programs.omalauncher.files = {
 };
 ```
 
-Nixup places these sources in its `/etc/omalauncher` on the phone. Logos stages only a clock example.
-The launcher uses its own Android app storage. Until we confirm its configuration directory and connect it to these files,
-the example stays inactive and the launcher keeps its own layout. Keep secrets out of the Nix profile.
+The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets out of the profile.
+
+### Nextcloud tasks on Logos
+
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset installs a single task widget after the first unlock and launch of Omalauncher. The drawer, controls, wallpapers and fallback launcher stay available. The widget uses Android's HTTP and input controls. You can skip the Arch download.
+
+- Tap the list heading to switch lists. Type a title and press **Add** or Return.
+- Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
+- Tap the checkbox to complete or reopen a task. **Show completed** switches between open and completed tasks.
+- The widget checks Nextcloud every 15 seconds while active. Pull down or tap **Refresh** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
+- Offline, the widget keeps the last result in memory. It does not queue writes. If the server did not confirm a change, refresh before retrying. If a task changed elsewhere, cancel the edit and reopen it.
+
+Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs the private widget copy with the local HTTPS certificate and a token. **Do not share the installed OWL file.** Share the template from this checkout instead.
+
+In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
+
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves `home/.layout.before-matrix` in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 

@@ -627,10 +627,26 @@ class VaultNames(unittest.TestCase):
           laptop = module "nebuchadnezzar" "nixos" {};
           old = "de.mm20.launcher2.release";
           phone = (lib.evalModules {
-            specialArgs.pkgs.fdroid.de.mm20.launcher2.release = old;
+            specialArgs.pkgs = {
+              fdroid.de.mm20.launcher2.release = old;
+              python3 = { outPath = "/python"; pkgs = {
+                aiohttp = "aiohttp"; cryptography = "cryptography";
+                makePythonPath = modules: lib.concatStringsSep ":" modules;
+              }; };
+              writeText = name: text: assert text != ""; "/test/" + name;
+            };
             modules = [ (module "logos" "android") {
               options.matrix.machine = lib.mkOption { type = lib.types.attrs; };
-              options.environment.etc = lib.mkOption { type = lib.types.attrs; };
+              options.environment = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
+              options.systemd.services = lib.mkOption { type = lib.types.attrs; };
+              options.services.caldav = lib.mkOption { default = {
+                enable = true;
+                accounts.nextcloud = {
+                  url = "https://example.invalid/remote.php/dav";
+                  userName = "example";
+                  passwordFile = "/private/sample";
+                };
+              }; };
               options.android = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
             } ];
           }).config;
@@ -639,6 +655,11 @@ class VaultNames(unittest.TestCase):
            assert phone.android.apps.${old}.defaultFor == [];
            assert phone.android.apps."dev.omalauncher".defaultFor == [ "home" ];
            assert phone.environment.etc."omalauncher/widgets/logos.owl".text != "";
+           assert phone.environment.etc."omalauncher/home/layout.toml".text != "";
+           assert phone.systemd.services.logos-tasks.serviceConfig.DynamicUser;
+           assert phone.systemd.services.logos-home.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/home.py";
+           assert !(lib.hasInfix "/private/sample" (builtins.toJSON phone.environment.etc));
+           assert lib.hasInfix "aiohttp:cryptography" phone.environment.etc."logos-tasks/bridge.py".text;
            "ok" """
         self.assertEqual(evaluate(expr, self.cache), "ok")
 

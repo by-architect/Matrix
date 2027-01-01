@@ -1,0 +1,7 @@
+version = 1
+columns = 6
+
+[[page]]
+tiles = [
+  { widget = "logos.owl", x = 0, y = 0, w = 6, h = 9 },
+]
