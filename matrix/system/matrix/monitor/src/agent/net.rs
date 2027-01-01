@@ -57,9 +57,14 @@ impl NetCollector {
 
 /// The Wi-Fi each card is on, by card: what NetworkManager knows, no scan.
 pub fn wifi() -> HashMap<String, String> {
+    connected_wifi().unwrap_or_default()
+}
+
+/// Distinguish a disconnected radio from an unavailable NetworkManager.
+pub fn connected_wifi() -> Option<HashMap<String, String>> {
     // LC_ALL: other languages have another word for "yes".
     let args = ["-t", "-f", "ACTIVE,DEVICE,SSID", "device", "wifi", "list", "--rescan", "no"];
-    util::run_env("nmcli", &args, &[("LC_ALL", "C")], Duration::from_secs(4)).map(|(out, _)| parse_wifi(&out)).unwrap_or_default()
+    util::run_env("nmcli", &args, &[("LC_ALL", "C")], Duration::from_secs(4)).and_then(|(out, code)| (code == 0).then(|| parse_wifi(&out)))
 }
 
 /// "yes:wlp0s20f3:Home": a : or \ of the name comes as \: or \\.

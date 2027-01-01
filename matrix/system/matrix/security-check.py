@@ -17,6 +17,80 @@ CURRENT = Path("/run/current-system")
 OPEN = Path.home() / ".local/state/matrix/security-open.json"
 
 
+def defer(reason):
+    print(f"Deferring automatic security update. {reason} Will retry on the next timer run. "
+          "Run matrix security-update manually to proceed with the security checks.")
+    sys.exit(75)
+
+
+def pressure(_work):
+    proc = Path("/proc")
+    memory = dict(re.findall(r"^(MemTotal|MemAvailable):\s+(\d+)", (proc / "meminfo").read_text(), re.M))
+    if int(memory["MemAvailable"]) * 100 < int(memory["MemTotal"]) * 15:
+        defer("Less than 15% of RAM is available.")
+    # Linux PSI measures time with at least one stalled task over the last
+    # ten seconds. Kernels without PSI still get the available RAM check.
+    for resource, limit in (("cpu", 50), ("memory", 10), ("io", 20)):
+        try:
+            data = (proc / "pressure" / resource).read_text()
+        except FileNotFoundError:
+            continue
+        match = re.search(r"^some avg10=([0-9.]+)", data, re.M)
+        if not match:
+            defer(f"Cannot read {resource} pressure.")
+        if float(match[1]) >= limit:
+            defer(f"{resource} pressure is {match[1]}% (threshold {limit}%).")
+
+
+# Match package derivations only. Wrappers, units and kernel module lists
+# can mention the same package but cost little to build.
+EXPENSIVE = re.compile(
+    r"(?:linux-\d+(?:\.\d+)+(?:-rc\d+)?|"
+    r"(?:matrix-monitor|matrix-path-picker|quickshell|t3code-server|chromium|firefox|"
+    r"firefox-unwrapped|qtwebengine|llvm|gcc|rustc)-\d.*)"
+)
+
+
+def plan(target):
+    # --json describes only the requested output. The dry-run logger lists
+    # the complete build and fetch sets, including transitive dependencies.
+    result = subprocess.run([
+        "nix", "build", "--impure", "--no-update-lock-file", "--dry-run", "--no-link",
+        "--log-format", "internal-json", "--json", str(target),
+    ], capture_output=True, text=True)
+    if result.returncode:
+        defer("Nix could not evaluate the candidate build plan.")
+    expected = 0
+    builds = []
+    fetched = set()
+    for line in result.stderr.splitlines():
+        if not line.startswith("@nix "):
+            continue
+        event = json.loads(line[5:])
+        if event.get("action") != "msg" or event.get("level") != 0:
+            continue
+        message = event["msg"].strip()
+        header = re.fullmatch(r"(?:this derivation|these (\d+) derivations) will be built:", message)
+        if header:
+            expected = int(header[1] or 1)
+        elif message.startswith("/"):
+            if message.endswith(".drv"):
+                builds.append(Path(message).name.partition("-")[2][:-4])
+            else:
+                fetched.add(message)
+        elif "will be fetched" not in message:
+            defer("Unrecognized Nix build plan.")
+    output = json.loads(result.stdout)[0]["outputs"]["out"]
+    if len(builds) != expected or (not builds and output not in fetched and not Path(output).exists()):
+        defer("Incomplete Nix build plan.")
+    heavy = sorted(name for name in builds if EXPENSIVE.fullmatch(name))
+    print(f"Candidate needs {len(builds)} local builds.")
+    if heavy:
+        defer("Expensive local builds include " + ", ".join(heavy[:5]) + ".")
+    if len(builds) > 100:
+        defer("More than 100 local builds are required.")
+
+
 def download(url):
     return subprocess.check_output([
         "curl", "--disable", "--proto", "=https", "--location", "--fail", "--silent", "--show-error",
@@ -322,6 +396,9 @@ def installed(work):
 
 if __name__ == "__main__":
     try:
-        {"scan": scan, "latest": latest, "verify": verify, "installed": installed}[sys.argv[1]](Path(sys.argv[2]))
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        {"pressure": pressure, "plan": plan, "scan": scan, "latest": latest,
+         "verify": verify, "installed": installed}[sys.argv[1]](Path(sys.argv[2]))
+    except (OSError, ValueError, KeyError, IndexError, TypeError, subprocess.SubprocessError) as exc:
+        if sys.argv[1] in ("pressure", "plan"):
+            defer(f"Cannot read the {sys.argv[1]} check result.")
         sys.exit(f"Security check failed. No update approved. {exc}")

@@ -381,6 +381,8 @@ def settings(indent, modules):
                 "All three use these screen scales and Super+0 for the external display.",
                 "Hyprland and Umbriel use Super+Ctrl+J/K for the previous/next workspace.",
                 "In Niri, Super+Ctrl+H/L changes workspaces and Super+Ctrl+J/K changes columns.",
+                "Super+Delete force-stops the busiest CPU process. Add Shift for resident RAM.",
+                "Preview with emergency-interrupt cpu --dry-run or emergency-interrupt memory --dry-run.",
                 'programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };',
                 'programs.desktop.primaryMonitor = "eDP-1";',
                 'programs.desktop.workspaces."10" = "DP-2";',
@@ -431,6 +433,9 @@ EVERY_MACHINE_SETTINGS = r'''
   # After mounting a music disk by UUID, choose its artist tree in storage-manager.
   # Example for the home module: services.storage-manager.music.artistsPath = "/mnt/ssd/Musics/Artists";
   # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
+  # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
+  # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
+  # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
   # The next matrix build adds new options and comments out removed ones.
@@ -510,10 +515,36 @@ EVERY_MACHINE_SETTINGS = r'''
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
+  # Stream local panel readings as JSON lines every two seconds.
+  # matrix monitor --bar --json
+  # Preview a paused security schedule alongside a running job.
+  # matrix monitor --bar --json --demo
+  # Read local CPU, GPU and battery temperatures in Celsius for a panel.
+  # matrix monitor --temperatures --json
+  # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.
+  # matrix monitor --tab files --json
+  # List the commands available on each connected machine, including phones.
+  # matrix monitor --tab commands --json
   # In `matrix monitor --tab security`, Outside shows where port knocks
   # arrived and the MAC addresses recorded on the local link. No fix yet
   # lists open reports, then recent security updates in green.
+  # The timer waits under resource pressure and defers expensive local builds.
+  # Skip scheduled checks for one hour with matrix security-update --pause
+  # or four hours with --pause 4. Use --status to check and --resume to end it.
+  # Review matrix security-update --log and run matrix security-update by hand
+  # if a fix keeps waiting for the binary cache.
   # services.matrix.securityUpdates.enable = true;
+
+  # The system Nix daemon runs local builders separately from pmc.slice.
+  # To reduce parallelism further on a small host, override these defaults.
+  # nix.settings.max-jobs = 2;
+  # nix.settings.cores = 4;
+  # systemd.services.nix-daemon.serviceConfig = {
+  #   CPUQuota = "800%";
+  #   MemoryHigh = "25%";
+  #   MemoryMax = "40%";
+  #   MemorySwapMax = "4G";
+  # };
 
   # The main user: its name and password from the vault (the item
   # host-<name>), its full name from its vault note host-<name>. A plain password

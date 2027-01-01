@@ -115,8 +115,13 @@ struct Slow {
 }
 
 /// Every collector, started. Returns where to send commands.
-pub fn start(ctx: Arc<Ctx>, emit: Emit) -> Sender<Cmd> {
+pub fn start(ctx: Arc<Ctx>, emit: Emit, files_only: bool) -> Sender<Cmd> {
     emit(Msg::Hello(ctx.hello()));
+    if files_only {
+        spawn("files", move || logs::files(&ctx, emit));
+        // A files-only agent never runs commands from its reader.
+        return channel().0;
+    }
 
     let slow: Arc<Mutex<Slow>> = Arc::default();
 
@@ -243,7 +248,7 @@ fn sleep_rest(start: Instant, period: Duration) {
 /// `matrix monitor --agent`: messages to stdout, commands from stdin. Ends
 /// when either side of the pipe goes away — that is how a dropped SSH
 /// connection stops the remote agent.
-pub fn run_stdio() -> ! {
+pub fn run_stdio(files_only: bool) -> ! {
     // A non-interactive SSH command may come without XDG_RUNTIME_DIR, and
     // `systemctl --user` cannot find the user's manager without it. Set
     // before any thread starts, which is what makes set_var safe here.
@@ -259,7 +264,7 @@ pub fn run_stdio() -> ! {
     });
 
     let ctx = Arc::new(Ctx::detect());
-    let cmds = start(ctx, emit);
+    let cmds = start(ctx, emit, files_only);
 
     std::thread::spawn(move || {
         let stdin = std::io::stdin();

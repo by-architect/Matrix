@@ -19,9 +19,25 @@ let
   cfg = config.programs.desktop;
   # The 26.11 snapshot predates global workspace names and runtime overrides.
   packages = args.pkgs-unstable or pkgs;
+  interruptUser = if cfg.nixInterruptUser != null then cfg.nixInterruptUser
+    else config.programs.autologin.user or null;
+  builders = map (i: "nixbld${toString i}") (lib.range 1 config.nix.nrBuildUsers);
+  worker = pkgs.writeScriptBin "interrupt-nix-worker" ''
+    #!${pkgs.python3}/bin/python3 -I
+    ${builtins.readFile ./interrupt-nix-worker.py}
+  '';
+  allowWorker = interruptUser != null && config.nix.enable && builders != [ ];
 in
 {
   options.programs.desktop = {
+    nixInterruptUser = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      description = ''
+        User who can interrupt Nix build workers with the desktop shortcuts.
+        By default this is the autologin user, if configured.
+      '';
+    };
     filePicker = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -35,6 +51,18 @@ in
   };
 
   config = {
+    # Only the fixed helper may run under a build account. Never grant
+    # permission to run kill, a shell or the desktop selector as root.
+    environment.systemPackages = lib.optional allowWorker worker;
+    security.sudo.extraRules = lib.optional allowWorker {
+      users = [ interruptUser ];
+      runAs = lib.concatStringsSep "," builders;
+      commands = [{
+        command = "${worker}/bin/interrupt-nix-worker";
+        options = [ "NOPASSWD" "NOSETENV" ];
+      }];
+    };
+
     programs.hyprland.enable = true;
     services.displayManager.defaultSession = "hyprland";
     programs.niri.enable = true;

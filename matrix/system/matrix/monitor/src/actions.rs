@@ -277,10 +277,26 @@ pub static LINUX: &[Def] = &[
     c("tor-last", "Tor after the VPN", NETWORK, "tor", r#""$MATRIX" security shield tor last"#)
         .words("onion order chain vpn")
         .info("This machine → VPN → Tor → internet: Tor connects through the VPN (matrix security shield tor last)."),
+    c("vpn-auto-on", "VPN auto-connect on", NETWORK, "vpn-auto", r#""$MATRIX" security shield vpn autoconnect on"#)
+        .sets("vpn-auto", "on")
+        .words("proton wireguard automatic autoconnect wifi")
+        .risk(Risk::Cut)
+        .info("Connect Proton on untrusted Wi-Fi now and after reboot. Block direct traffic on those networks."),
+    c("vpn-auto-off", "VPN auto-connect off", NETWORK, "vpn-auto", r#""$MATRIX" security shield vpn autoconnect off"#)
+        .sets("vpn-auto", "off")
+        .words("proton wireguard automatic autoconnect wifi direct")
+        .risk(Risk::Cut)
+        .info("Stop automatic Proton connections and allow direct traffic on untrusted Wi-Fi, even after reboot. Manual connections stay on."),
+    c("vpn-up", "VPN connect", NETWORK, "proton", r#""$MATRIX" security shield vpn connect"#)
+        .sets("vpn", "on")
+        .words("proton wireguard tunnel")
+        .risk(Risk::Cut)
+        .info("Connect Proton VPN on this machine, including on trusted networks, until disconnect or reboot."),
     c("vpn-down", "VPN disconnect", NETWORK, "vpn", r#""$MATRIX" security shield vpn down"#)
-        .words("openvpn tunnel")
-        .risk(Risk::Ask)
-        .info("Disconnects the OpenVPN connection that is up (matrix security shield vpn down)."),
+        .sets("vpn", "off")
+        .words("proton wireguard openvpn tunnel")
+        .risk(Risk::Cut)
+        .info("Disconnect the VPN. With automatic Proton protection, untrusted Wi-Fi stays blocked until reconnect or a network change."),
     // Location
     c("location", "Get location", LOCATION, "curl", "curl -fsS --max-time 10 -H 'Accept: application/json' https://ipinfo.io/json")
         .words("where position gps map ip city")

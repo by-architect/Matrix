@@ -47,8 +47,9 @@ assert launcherFiles standalone == [];
 assert lib.all (name: (withFiles example).environment.etc."omalauncher/${name}".text == example.${name})
   (builtins.attrNames example);
 assert lib.all rejected [ "../a" "widgets/../test.owl" "/widgets/file.owl" "home/other.toml" ];
-assert map (file: file.target) files == [ "omalauncher/widgets/logos.owl" ];
-assert (lib.head files).text == cfg.programs.omalauncher.files."widgets/logos.owl";
+assert map (file: file.target) files == [ "omalauncher/home/layout.toml" "omalauncher/widgets/logos.owl" ];
+assert lib.all (file: file.text == cfg.programs.omalauncher.files.${lib.removePrefix "omalauncher/" file.target}) files;
+assert !(cfg.systemd.services ? logos-tasks);
 assert phone.apps.${id}.defaultFor == [ "home" ];
 assert (phone.apps.${old}.defaultFor or []) == [];
 assert phone.packages.fdroid == [ old ];

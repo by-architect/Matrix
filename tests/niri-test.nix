@@ -58,7 +58,21 @@ let
   ) (lib.splitString "\n" desktop);
   session = "${machine.programs.hyprland.package}/bin/start-hyprland";
   hyprland = files."hypr/hyprland.lua".text;
+  interrupt = lib.getExe (pkgs.callPackage ../modules/home-manager/desktop/main/emergency-interrupt.nix { });
+  workerRule = lib.findFirst (rule: lib.any (c: lib.isAttrs c &&
+    lib.hasSuffix "/bin/interrupt-nix-worker" c.command) rule.commands) null machine.security.sudo.extraRules;
 in
+assert workerRule.users == [ "sample" ];
+assert lib.all (name: builtins.match "nixbld[0-9]+" name != null) (lib.splitString "," workerRule.runAs);
+assert lib.hasInfix ''run("SUPER + Delete", "${interrupt} cpu")'' hyprland;
+assert lib.hasInfix ''run("SUPER + SHIFT + Delete", "${interrupt} memory")'' hyprland;
+assert !(lib.hasInfix ''run("SUPER + delete", "systemctl hibernate")'' hyprland);
+assert bound "Mod+Delete" ''repeat=false { spawn-sh "${interrupt} cpu"'';
+assert bound "Mod+Shift+Delete" ''repeat=false { spawn-sh "${interrupt} memory"'';
+assert !(bound "Mod+Delete" "hibernate");
+assert settings.keybinds."Mod+Delete" == { action = "spawn ${interrupt} cpu"; repeat = false; };
+assert settings.keybinds."Mod+Shift+Delete" == { action = "spawn ${interrupt} memory"; repeat = false; };
+assert bound "XF86Sleep" "systemctl hibernate";
 assert machine.programs.ssh.startAgent && !machine.services.gnome.gcr-ssh-agent.enable;
 assert machine.services.gnome.gnome-keyring.enable;
 assert (desktopSystem { }).services.gnome.gcr-ssh-agent.enable;

@@ -321,8 +321,11 @@ impl Android {
         };
         let mut s = self.sys.parse(&texts);
         s.disks = self.disks.clone();
-        s.temp = thermal(&get("thermal"));
+        (s.temp, s.gpu_temp) = thermal(&get("thermal"));
         s.battery = power(&get("power"));
+        if s.battery.is_some() {
+            s.battery_temp = self.facts.battery.get("temperature").and_then(|v| crate::agent::sys::battery_celsius(v));
+        }
         // wlan0 is the one that joins networks; the others are its hotspot's.
         if let Some(n) = s.nets.iter_mut().find(|n| n.name == "wlan0") {
             n.ssid = self.wifi.clone();
@@ -1188,9 +1191,9 @@ impl Android {
     }
 }
 
-/// The hottest CPU sensor from "…/thermal_zoneN/type:cpu-0-0" and
+/// The hottest CPU and GPU sensors from "…/thermal_zoneN/type:cpu-0-0" and
 /// "…/thermal_zoneN/temp:41200" lines.
-fn thermal(body: &str) -> Option<f32> {
+fn thermal(body: &str) -> (Option<f32>, Option<f32>) {
     let mut types: HashMap<String, String> = HashMap::new();
     let mut temps: HashMap<String, f32> = HashMap::new();
     for l in body.lines() {
@@ -1215,7 +1218,10 @@ fn thermal(body: &str) -> Option<f32> {
             .map(|(_, t)| *t)
             .fold(None, |a: Option<f32>, t| Some(a.map_or(t, |a| a.max(t))))
     };
-    pick(&|t| t.contains("cpu")).or_else(|| pick(&|t| t.contains("soc") || t.contains("tsens") || t.contains("apc")))
+    let cpu = pick(&|t| t.contains("cpu")).or_else(|| {
+        pick(&|t| !t.contains("gpu") && (t.contains("soc") || t.contains("tsens") || t.contains("apc")))
+    });
+    (cpu, pick(&|t| t.contains("gpu")))
 }
 
 /// The battery from "…/power_supply/battery/capacity:77" lines.
@@ -1512,6 +1518,19 @@ fn neigh(body: &str) -> Vec<(String, String, String, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn heat_readings_stay_with_their_component() {
+        let gpu = "/zone1/type:gpu-tsens\n/zone1/temp:52000";
+        assert_eq!(thermal(gpu), (None, Some(52.0)));
+        let mut android = Android::new("test");
+        android.facts.battery.insert("temperature".into(), "291".into());
+        let s = android.fast(&[
+            ("thermal".into(), format!("{gpu}\n/zone2/type:cpu-0\n/zone2/temp:41000")),
+            ("power".into(), "/battery/type:Battery\n/battery/capacity:55".into()),
+        ]);
+        assert_eq!((s.temp, s.gpu_temp, s.battery_temp), (Some(41.0), Some(52.0), Some(29.1)));
+    }
 
     #[test]
     fn toybox_clocks_read_as_seconds() {

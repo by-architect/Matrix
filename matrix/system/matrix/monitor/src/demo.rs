@@ -36,6 +36,16 @@ pub fn fleet() -> Fleet {
     }
 }
 
+/// Scheduled security checks can be paused while a manual update runs.
+pub fn bar() -> Value {
+    json!({
+        "host": "mjolnir", "temperatures": {"cpu": 58, "gpu": 47, "battery": null},
+        "paused": false, "build": {"action": "security-update", "target": "mjolnir"},
+        "securityUpdates": {"paused": true, "until": now() as u64 + 3600},
+        "processes": [], "vpn": [], "wifi": [], "voice": null, "disks": []
+    })
+}
+
 /// The laptop's and the server's address at home.
 fn home_ip(server: bool) -> &'static str {
     if server { "192.168.1.150" } else { "192.168.1.149" }
@@ -254,6 +264,8 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
             io: vec![DiskIo { dev: "nvme0n1".into(), read_bps: r.next() * 40_000_000.0, write_bps: r.next() * 9_000_000.0, busy: (r.next() * 30.0) as f32 }],
             nets,
             temp: Some(if phone { 39.0 } else { 48.0 + cpu as f32 * 0.4 }),
+            gpu_temp: (!server).then_some(51.0 + cpu as f32 * 0.35),
+            battery_temp: (!server).then_some(32.5),
             battery: if server { None } else { Some(Battery { pct: bat as f32, status: if phone { "discharging".into() } else { "charging".into() }, ac: !phone }) },
             procs: 412,
             privacy: if i == 0 { Some(Privacy { tor: "on".into(), tor_order: "first".into(), vpn: "work".into(), vpn_iface: "tunvpn0".into(), vpn_via: "tor".into() }) } else { None },
@@ -287,6 +299,14 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
                     vec![]
                 };
                 send(Msg::Ops(Ops { items }));
+            } else if tick % 30 < 20 {
+                // A job owned by another host, copying between two endpoints.
+                send(Msg::Ops(Ops { items: vec![FctOp {
+                    id: "demo-relay".into(), pid: 4243, command: "scp".into(), status: "running".into(),
+                    source: "logos:/Music/mix.flac".into(), target: "nebuchadnezzar:/Music/".into(),
+                    percent: (tick % 30) as f64 * 5.0, bytes_total: 64_000_000, rate: "3.2 MB/s".into(),
+                    ..Default::default()
+                }] }));
             } else {
                 send(Msg::Ops(Ops::default()));
             }
@@ -718,11 +738,11 @@ pub fn linux_actions(server: bool) -> Value {
     let has: &[&str] = if server {
         &["logind:CanReboot", "logind:CanPowerOff", "logind:CanSuspend", "bluetooth", "audio", "player", "curl"]
     } else {
-        &["logind:CanReboot", "logind:CanPowerOff", "logind:CanSuspend", "logind:CanHibernate", "wifi", "bluetooth", "dms", "screencatcher", "niri", "audio", "mic", "player", "backlight", "profiles", "vpn", "curl"]
+        &["logind:CanReboot", "logind:CanPowerOff", "logind:CanSuspend", "logind:CanHibernate", "wifi", "bluetooth", "dms", "screencatcher", "niri", "audio", "mic", "player", "backlight", "profiles", "vpn", "proton", "vpn-auto", "curl"]
     };
     let now: HashMap<String, String> = [
         ("wifi", "on"), ("hotspot", "off"), ("airplane", "off"), ("bluetooth", "off"), ("dark", "on"), ("nightlight", "off"), ("caffeine", "off"), ("dnd", "off"),
-        ("record", "off"), ("screen", "on"), ("sound", "on"), ("volume", "55%"), ("mic", "off"), ("profile", "balanced"), ("brightness", "60%"), ("vpn", "off"),
+        ("record", "off"), ("screen", "on"), ("sound", "on"), ("volume", "55%"), ("mic", "off"), ("profile", "balanced"), ("brightness", "60%"), ("vpn", "off"), ("vpn-auto", "on"),
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))

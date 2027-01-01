@@ -157,6 +157,9 @@ in
   # After mounting a music disk by UUID, choose its artist tree in storage-manager.
   # Example for the home module: services.storage-manager.music.artistsPath = "/mnt/ssd/Musics/Artists";
   # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
+  # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
+  # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
+  # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
   # The next matrix build adds new options and comments out removed ones.
@@ -236,10 +239,36 @@ in
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
+  # Stream local panel readings as JSON lines every two seconds.
+  # matrix monitor --bar --json
+  # Preview a paused security schedule alongside a running job.
+  # matrix monitor --bar --json --demo
+  # Read local CPU, GPU and battery temperatures in Celsius for a panel.
+  # matrix monitor --temperatures --json
+  # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.
+  # matrix monitor --tab files --json
+  # List the commands available on each connected machine, including phones.
+  # matrix monitor --tab commands --json
   # In `matrix monitor --tab security`, Outside shows where port knocks
   # arrived and the MAC addresses recorded on the local link. No fix yet
   # lists open reports, then recent security updates in green.
+  # The timer waits under resource pressure and defers expensive local builds.
+  # Skip scheduled checks for one hour with matrix security-update --pause
+  # or four hours with --pause 4. Use --status to check and --resume to end it.
+  # Review matrix security-update --log and run matrix security-update by hand
+  # if a fix keeps waiting for the binary cache.
   # services.matrix.securityUpdates.enable = true;
+
+  # The system Nix daemon runs local builders separately from pmc.slice.
+  # To reduce parallelism further on a small host, override these defaults.
+  # nix.settings.max-jobs = 2;
+  # nix.settings.cores = 4;
+  # systemd.services.nix-daemon.serviceConfig = {
+  #   CPUQuota = "800%";
+  #   MemoryHigh = "25%";
+  #   MemoryMax = "40%";
+  #   MemorySwapMax = "4G";
+  # };
 
   # The main user: its name and password from the vault (the item
   # host-<name>), its full name from its vault note host-<name>. A plain password
@@ -448,6 +477,8 @@ in
   # services.security-manager.namesPath = "~/.local/share/matrix/security-manager/<host>-network_device_names.json";  # Friendly names for MAC addresses
   # services.security-manager.networkScanInterval = "5min";  # How often the network-device watcher scans the local network
   # services.security-manager.notify.enable = true on a host that imports the desktop;  # Pop up every security alert, from every machine, on this desktop
+  # services.security-manager.proton-key-vault = <host Proton key or main_free on a Matrix VPN client>;  # Vault key for automatic Proton WireGuard on untrusted Wi-Fi
+  # services.security-manager.protonAutoConnect = true;    # Connect Proton VPN on untrusted Wi-Fi by default
   # services.security-manager.retryDelay = "10s";         # How long to wait before restarting a watcher that failed
   # services.security-manager.stateDir = "~/.local/share/matrix/security-manager";  # Where the device inventory lives
   # services.security-manager.statePath = "~/.local/share/matrix/security-manager/<host>-network_devices.json";  # This host's device inventory: first seen, last seen, join count
@@ -526,6 +557,7 @@ in
 
   # ---- modules/system/apps/desktop -------------------------------------
   # programs.desktop.filePicker = true;                   # Use the terminal file picker for "open file" dialogs
+  # programs.desktop.nixInterruptUser = null;             # User who can interrupt Nix build workers with the desktop shortcuts
 
   # ---- modules/system/apps/display-manager/autologin.nix ---------------
   # programs.autologin.user = …;                          # The user logged straight into Hyprland at boot: the machine's main user
@@ -536,9 +568,9 @@ in
   # ---- modules/system/apps/earlyoom ------------------------------------
   # programs.earlyoom.avoidPattern = "(^|/)(Hyprland|niri|umbriel|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";  # Programs to close last: a pattern matched on the process name
   # programs.earlyoom.enableNotifications = true;         # Show a desktop notification when a program was closed
-  # programs.earlyoom.freeMemThreshold = 10;              # Percent of free memory at which earlyoom starts closing programs
-  # programs.earlyoom.freeSwapThreshold = 10;             # Percent of free swap at which earlyoom starts closing programs
-  # programs.earlyoom.preferPattern = "(^|/)(zen|firefox|chromium|chrome|electron|java|node|steam)$";  # Programs to close first: a pattern matched on the process name
+  # programs.earlyoom.freeMemThreshold = 15;              # Available RAM threshold in percent for closing programs
+  # programs.earlyoom.freeSwapThreshold = 90;             # Free swap threshold in percent for closing programs
+  # programs.earlyoom.preferPattern = "(^|/)(rustc|cc1|cc1plus|clang([+][+])?(-[0-9]+)?|ld|ld[.]lld|lld|rust-lld|lto1)$";  # Programs to close first: a pattern matched on the process name
   # programs.earlyoom.reportInterval = 0;                 # Seconds between routine memory reports in the journal; 0 is off
 
   # ---- modules/system/apps/miracast ------------------------------------
@@ -1488,7 +1520,7 @@ in
     # programs.pathPicker.terminal = [ "${pkgs.ghostty}/bin/ghostty" "--gtk-single-instance=false" "--class=matrix.path-picker" … "-e" ];  # The terminal command the picker runs in, ending in its "run this" flag
 
     # ---- matrix/home/project-manager -----------------------------------
-    # services.project-manager.pmc.buildMemory = "25%";   # How much RAM all builds together may hold before they run on swap
+    # services.project-manager.pmc.buildMemory = "25%";   # Soft RAM threshold for build clients in pmc.slice
     # services.project-manager.pmc.enable = false;        # Install pmc, which builds, runs, signs and publishes projects — Android…
     # services.project-manager.pmc.fdroidRepo = <home>/Opt/fdroid-repo;  # Your release repository for pmc publish myrepo and pmc repo manage myrepo
     # services.project-manager.pmc.fdroidTestRepo = <home>/Opt/fdroid-test-repo;  # Your test repository for pmc test and pmc repo manage test
@@ -1732,6 +1764,8 @@ in
     # All three use these screen scales and Super+0 for the external display.
     # Hyprland and Umbriel use Super+Ctrl+J/K for the previous/next workspace.
     # In Niri, Super+Ctrl+H/L changes workspaces and Super+Ctrl+J/K changes columns.
+    # Super+Delete force-stops the busiest CPU process. Add Shift for resident RAM.
+    # Preview with emergency-interrupt cpu --dry-run or emergency-interrupt memory --dry-run.
     # programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };
     # programs.desktop.primaryMonitor = "eDP-1";
     # programs.desktop.workspaces."10" = "DP-2";

@@ -2,6 +2,7 @@
 { config, pkgs, lib }:
 let
   inherit (config.programs.desktop) phone;
+  interrupt = lib.getExe (pkgs.callPackage ./emergency-interrupt.nix { });
   # Nixup's SSH user can run Android commands with su. Stream 3 is media,
   # even while the phone is idle or a call is in progress.
   phoneCommand = command: lib.escapeShellArgs [
@@ -32,6 +33,10 @@ in
   "Mod+Ctrl+2" = run "virt-manager";
   "Mod+Ctrl+3" = run "signal-desktop";
   "Mod+Ctrl+4" = run "zapzap";
+
+  # One press targets one process. Never repeat while Delete is held.
+  "Mod+Delete" = run "${interrupt} cpu";
+  "Mod+Shift+Delete" = run "${interrupt} memory";
 
   # Shell
   "Mod+Shift+K" = run "dms ipc call notificationLine recall";

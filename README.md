@@ -217,6 +217,17 @@ Previews, reports and OpenShell review run in the foreground without replacing t
 
 Before a build, Matrix checks for 15 GiB free on the Nix store filesystem and 2 GiB on `/tmp`. Set `services.matrix.minBuildFreeGiB` to change the store minimum. If space is low, Matrix collects unreferenced Nix files once and checks again. This step keeps generations, Docker data and Trash. If the check still fails, free space on the named filesystem and rerun the command.
 
+Matrix sets separate resource limits for the build clients and the system Nix daemon. Each group starts reclaiming memory and slowing allocations above its own soft threshold. Their usage adds up.
+
+| Group | Soft RAM threshold | Hard RAM limit | Swap limit |
+| --- | --- | --- | --- |
+| `pmc.slice` for build clients and their tools | 25% | Inherited from the user session | 4 GiB |
+| `nix-daemon.service` for local Nix builders | 25% | 40% | 4 GiB |
+
+Nix defaults to two simultaneous builds requesting four cores each. The daemon has lower CPU and I/O priority and a combined CPU quota of eight logical CPUs (`800%`). These settings apply to manual builds and other clients of the system daemon too. A build that exhausts the daemon's memory budget can fail. Override `nix.settings` or `systemd.services.nix-daemon.serviceConfig` in `matrix config workstation main/host`. The `--memory` option on `pmc build` and `pmc limited` only changes the client group's soft threshold.
+
+On hosts that import earlyoom, the defaults prefer closing compiler and linker processes when available RAM falls below 15% **and** free swap falls below 90%. Check `matrix config workstation earlyoom` for saved values of `freeMemThreshold`, `freeSwapThreshold` and `preferPattern`. Existing settings take precedence over new defaults.
+
 If Nix reports `Truncated tar archive detected` during `matrix update` or `matrix security-update`, Matrix waits two seconds and retries `nix flake update` once with the same inputs. A second failure stops the job before it builds or publishes any changes.
 
 For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running `build`, `update` or `security-update` while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
@@ -259,6 +270,36 @@ After a successful cleanup, the timer waits for usage to drop to 94% or less bef
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 
+#### Desktop panel
+
+Run `matrix monitor --bar --json` to stream one JSON object every two seconds. The stream stays on the current machine and stops when the reader closes the pipe. It works without starting the fleet monitor or connecting to other hosts.
+
+Each line includes the host, temperatures in Celsius, disks with used and total bytes, and the busiest processes with names, PIDs and CPU percentages (100% is one core). Process rates need two samples. The stream also reports the sync pause flag, sound bridge endpoints, connected Wi-Fi networks with their trust status and active VPNs. A running build, update, security update or cleanup includes its action and target. A saved log alone does not count as a running job.
+
+The `securityUpdates` field reports whether automatic security updates are paused. During a pause, `until` is the expiry time in Unix seconds. Once the pause expires or is cleared, `paused` is false and `until` is null. An unreadable deadline gives a null `paused` value. When the automatic timer is disabled in the host configuration, `securityUpdates` is null. Run `matrix monitor --bar --json --demo` for one sample showing a pause alongside a running security update.
+
+Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
+
+#### File activity across machines
+
+Run `matrix monitor --tab files --json` to follow FCT on this machine and permitted NixOS hosts over Matrix's SSH connections. Use `matrix monitor --tab files --json --demo` for an offline preview. The local `--bar` stream remains independent.
+
+Each JSON line contains `running` jobs and `changes`, the latest new file event per machine for four seconds. The stream follows configured file and file-watch logs from their current end. It skips historical records and clears jobs when their host disconnects.
+
+Each job identifies the initiating `host`, source `from` and destination `to`. All three can differ for a relay. Phones and mounted machines can be endpoints. A local operation has the same source and destination machine. The panel receives the filename, command, rate, ETA and percentage when known. Native scp can report both endpoints without a percentage, so `percent` can be `null`.
+
+#### Machine temperatures
+
+Open `matrix monitor --tab machines` to see the selected machine's CPU, GPU and battery temperatures when available. Linux reports the hottest sensor in each group. A sleeping GPU or a machine running an older agent may have fewer readings.
+
+Use `matrix monitor --temperatures --json` for a local panel. This reads only the current machine's sensors and returns Celsius values, such as `{"cpu":58.0,"gpu":47.0,"battery":null}`. A missing or unreadable sensor produces `null`.
+
+#### Search commands on every machine
+
+Run `matrix monitor --tab commands --json` for the same list as the Commands tab. Each item in `commands` includes the host, command ID, title, group, search words, switch state and confirmation risk. Match on both the host and ID when choosing a command. A nonempty `risk` means the monitor asks for confirmation.
+
+The monitor waits up to six seconds for the agents. Increase this with `--wait 15` for slower links. Hosts without a command list appear in `unavailable`. To try the output with fictional machines, use `matrix monitor --demo --tab commands --json`.
+
 #### Automatic security updates
 
 The active NixOS hosts enable automatic security updates. The Matrix module also enables them by default on new NixOS hosts. The main user's `matrix-security-update.timer` runs `matrix security-update` at 40 minutes past each hour, with up to ten minutes of delay to spread out the requests. It catches up after downtime. The host settings are `services.matrix.securityUpdates.enable` and `services.matrix.securityUpdates.calendar`. Each host needs working vault access and permission to push to `main` without a prompt.
@@ -269,9 +310,21 @@ The active NixOS hosts enable automatic security updates. The Matrix module also
 | Last scheduled run | `journalctl --user -u matrix-security-update.service -n 80` |
 | Which hosts started installing security fixes and for which packages | `matrix log security-update` |
 | Check now or follow a running job | `matrix security-update` |
+| Pause automatic checks for one hour | `matrix security-update --pause` |
+| Pause automatic checks for four hours on another host | `matrix security-update mjolnir --pause 4` |
+| See when the pause expires | `matrix security-update --status` |
+| Clear the pause early | `matrix security-update --resume` |
 | Packages with a known problem and no fix yet | `matrix security shield packages`, or the Security tab of `matrix monitor` |
 
+The pause applies to future scheduled checks on the selected host. It survives reboots. Repeating `--pause` sets a new deadline from now. Use a positive whole number of hours. The timer stays armed and checks resume at the next scheduled time after the pause expires or you run `--resume`. A skipped check writes its deadline to the service journal and leaves previous build logs intact. Manual checks still work. An existing job continues until it finishes or you stop it with `matrix security-update --stop`.
+
 The three most recent checks have their own `~/.local/state/matrix/builds/security-*.log` files. During an automatic update, `matrix build` and `matrix update` both follow that same log. Run the original command again after the job finishes if you still need it.
+
+**Scheduled runs can defer.** Matrix checks for at least 15% available RAM before scanning and again before building. Where Linux exposes pressure stall information, the timer also waits if the ten-second `some` average reaches 50% for CPU, 10% for memory or 20% for I/O.
+
+Before building, the timer asks Nix for a dry run. It defers if the plan is unreadable, requires more than 100 local builds or includes a known expensive local build such as the kernel, Qt WebEngine, Quickshell, Matrix Monitor or the path picker. Cached downloads do not count. This estimate cannot predict every build's cost. Once a build starts, the system resource limits continue to apply.
+
+Run `matrix security-update --log` to see the reason for exit 75. The timer retries the same candidate at its next scheduled check. Locally packaged software may never enter a binary cache. If an update keeps waiting, run `matrix security-update` manually when the host is free. This skips the scheduling checks and keeps the security verification below.
 
 1. Matrix checks the packages and dependencies reachable from `/run/current-system`. Matching happens locally. The first scan downloads several years of vulnerability data. Old generations, standalone user profiles, Android apps and packages inside containers are outside this check.
 2. When it finds a match, Matrix pulls `main` in `~/Matrix` and tries `nix flake update nixpkgs nixpkgs-unstable` in a temporary copy. It stops on local edits, unpublished commits or changes to other inputs. It skips revisions already running and avoids rebuilding a rejected candidate while the inputs and findings stay the same.
@@ -855,6 +908,19 @@ Leftover conflict markers block the merge. Resolve and stage binary, deletion an
 
 Use `pm c "message"` for one manual commit across the checkout and its nested repositories. This leaves drafts in place. Use `pm sent <branch>` to commit the draft, sync with the branch and push, or `pm sent "message" <branch>` for a manual message.
 
+#### Open a project in tmux
+
+Run **`pm --pick`** in a host terminal. Search by project or machine in fzf and press Enter. The list includes local projects and projects on reachable machines in `services.t3code.projectHosts`. Each machine needs the updated `pm` and lists folders with a `branches/main` checkout under its own projects directory. Remote sessions run over SSH.
+
+If the project session already exists, `pm` attaches to it or switches the current tmux client to it. Your windows and running commands stay as you left them. A new session starts on **main** with these windows in order.
+
+| Window | Folder | What opens |
+| --- | --- | --- |
+| 1. EDITOR | `branches/main` | `nvim .` |
+| 2. build | `branches/main` | Host shell |
+| 3. main | `branches/main` | `pm shell codex resume --last` on the left and a host shell on the right |
+| 4 onward | Each other checkout under `branches*` | The same split in that checkout |
+
 #### OpenShell projects on nebuchadnezzar and mjolnir
 
 **Each machine has one shell and one T3 environment per project.** Run `pm shell` in `~/Projects/Kaizen` or any folder below it. Both `Kaizen/branches/debug2/src` and `Kaizen/assets` open the same `kaizen` sandbox. The terminal keeps your current directory. T3 opens `/sandbox/Projects/Kaizen`. Running `pm shell` in `~/Projects` itself or outside a project exits with a message.
@@ -934,6 +1000,7 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell list --host mjolnir` | Show mjolnir's projects and sandbox status |
 | `pm shell` | Use this project's shell from the current folder |
 | `pm shell claude` or `pm shell codex` | Start an agent in that sandbox |
+| `pm shell codex resume --last` | Continue the most recent Codex conversation in the current folder |
 | `pm shell codex --host nebuchadnezzar MatrixProject/branches/debug` | Use the named checkout on the laptop |
 | `pm shell config` | Show defaults and changes for this project |
 | `pm shell config network off` | Keep Claude and Codex model access while blocking other outbound access, including GitHub, GitLab and Android devices |
@@ -1193,7 +1260,32 @@ The Network tab of `matrix monitor` shows a machine in red while it is on a Wi-F
 | `matrix security network untrust` | Take that back |
 | `matrix security network wifi` | List every Wi-Fi seen so far and whether you trust it |
 
-Your choices are kept in `~/.local/share/matrix/security-manager`, which Syncthing shares between the hosts. A machine's own hotspot is always trusted because it carries the machine's name.
+Syncthing shares the trust list in `~/.local/share/matrix/security-manager`. The newest decision for each name wins. Ethernet and cellular data need no trust entry. A password-protected hotspot named after a Matrix machine, with or without `-hotspot`, is trusted. Automatic protection treats open Wi-Fi as untrusted even when its name matches a trusted network.
+
+#### Proton VPN on NixOS
+
+On NetworkManager machines with Security Manager, Matrix looks for `key-wireguard-proton-<hostname>` in the vault. Machines importing `matrix/system/openvpn` also have the fallback `key-wireguard-proton-main_free`. Use a separate Proton WireGuard profile for each machine connecting at the same time.
+
+To select the existing main key, run `matrix config <host> matrix/system/security-manager`. Under `options.services.security-manager`, set `"proton-key-vault": "key-wireguard-proton-main_free"`. Save and run `matrix build`. The service reads the key at runtime, including from the older item named `wireguard-proton-main-free`. The next build keeps any selection previously saved as `protonProfile`. Check `matrix security shield vpn status --json` for `"ready": true` before enabling auto-connect.
+
+Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
+
+With auto-connect on (the default), the firewall starts before NetworkManager. Wi-Fi association and DHCP must work for the tunnel to start. On untrusted Wi-Fi the pre-up hook starts WireGuard and direct Wi-Fi traffic stays blocked, including forwarded traffic, DNS and IPv6. The tunnel carries IPv4 and uses the profile's DNS. A missing profile, a failed connection or a captive portal can leave the machine offline. Use trusted Wi-Fi or Ethernet to fix the profile and run `matrix vault pull`. Automatic connections stop when the machine leaves untrusted Wi-Fi.
+
+In **matrix monitor → Commands → Network**, choose **VPN auto-connect on** or **VPN auto-connect off**. The choice applies immediately on that machine and survives network changes and reboots. **Off allows direct internet access even on untrusted Wi-Fi.** It stops an automatic tunnel and leaves a manually started one running until you choose **VPN disconnect**. **VPN connect** still works with auto-connect off. Changing the VPN remotely can interrupt SSH.
+
+Set `services.security-manager.protonAutoConnect` in `matrix config <host> matrix/system/security-manager` to choose the host default. A switch made in Monitor or the terminal takes precedence until you restore the default.
+
+| Command | Result |
+| --- | --- |
+| `matrix security shield vpn autoconnect on` | Check the current network and automatically protect untrusted Wi-Fi. |
+| `matrix security shield vpn autoconnect off` | Stop automatic protection and allow direct Wi-Fi. |
+| `matrix security shield vpn autoconnect default` | Remove the saved choice and apply the host default. |
+| `matrix security shield vpn connect` | Keep Proton connected even on trusted networks until disconnect or reboot. |
+| `matrix security shield vpn disconnect` | Disconnect. With auto-connect on, untrusted Wi-Fi stays blocked until you reconnect or change networks. |
+| `matrix security shield vpn status --json` | Check `autoconnect` for the effective setting and `ready` for a usable profile. The state changes to `on` after a recent handshake and an IPv4 route check. |
+
+The existing `vpn up <file.ovpn>` command is for OpenVPN. Use one VPN at a time. With Tor, use `matrix security shield tor last` so Tor can use WireGuard. Tor cannot carry WireGuard's UDP transport.
 
 </details>
 
@@ -1627,6 +1719,21 @@ Use the same session name for follow-up answers. The service also accepts `/v1/a
 
 <details>
 <summary><h3>desktop</h3></summary>
+
+#### Emergency shortcuts
+
+Hyprland, Niri and Umbriel share these [desktop commands](modules/home-manager/desktop/main/commands.nix). The dedicated Sleep key still hibernates.
+
+| Shortcut | Terminal command | Target |
+| --- | --- | --- |
+| Super+Delete | `emergency-interrupt cpu` | Process that used the most CPU time during a 350 ms sample |
+| Super+Shift+Delete | `emergency-interrupt memory` | Process with the largest resident memory use |
+
+**One press sends SIGKILL immediately. Unsaved work in the selected process can be lost, and killing a build worker can fail a build.** Holding the key does not repeat the command. To preview a selection without sending a signal, run `emergency-interrupt cpu --dry-run` or `emergency-interrupt memory --dry-run`. The target can change between samples.
+
+The command considers your processes and eligible Nix workers. It skips the compositor, key session services, its own launch chain and root processes. It reports the selected process and PID in a desktop notification. A CPU sample with no activity leaves everything running.
+
+The system desktop module allows the autologin user to run a fixed helper as a Nix build account. Without autologin, set `programs.desktop.nixInterruptUser` to the desktop login in the system module. The helper checks the worker's owner, start time and Nix daemon cgroup before sending the signal. Workers can belong to any build on the machine. The helper has no root access.
 
 </details>
 
@@ -2203,7 +2310,7 @@ For example, run `matrix vault key add demo` to store a token privately. In `mat
 - Use `:wq` to save for the next build or `:q!` to discard unsaved changes. The editor accepts line and block comments and trailing commas. You can also pipe in a complete JSONC object for the selected host or module.
 - Set `enabled` to `false` to drop the host’s import and its settings while keeping the saved options. Other modules can still require that import. Home Manager modules apply to the main user.
 - Migration moves simple module assignments and direct key references into JSONC. A `null` placeholder keeps a computed value from `main/host` or the module’s Nix default. Fill in required options that have neither. Packages, scripts and other Nix expressions stay in Nix.
-- Use key references for credentials, including nested fields such as `pass-vault` in an rclone section’s `settings`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
+- Name new vault references `<purpose>-<type>-vault`, for example `proton-key-vault`. Where the purpose is already clear, use the type alone with `-vault`, such as `token-vault` or `pass-vault`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
 - Before evaluating the selected host, `matrix build` and `matrix update` compare each saved module with the checkout. They add new options with their defaults and comment out removed options for recovery. They preserve existing values, comments and disabled modules. Only changes trigger a write to the primary Vaultwarden. With a backup or offline cache, Matrix adjusts the local copy and defers the vault update until a build can reach the primary.
 
 #### Manage items and keys
@@ -2313,7 +2420,7 @@ Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.co
 Nixup installs stable GitHub releases and checks the developer's signing certificate.
 Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
 
-Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) installs both apps, assigns Home to Omalauncher and stages an example clock. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
+Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) installs both apps, assigns Home to Omalauncher and stages the [Nextcloud task widget](#nextcloud-tasks-on-logos) and its layout. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
 
 Use `programs.omalauncher.files` to prepare an OWL face or TOML settings.
 Each key is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
@@ -2326,9 +2433,23 @@ programs.omalauncher.files = {
 };
 ```
 
-Nixup places these sources in its `/etc/omalauncher` on the phone. The example stages only a clock.
-The launcher uses its own Android app storage. Until we confirm its configuration directory and connect it to these files,
-the example stays inactive and the launcher keeps its own layout. Keep secrets out of the Nix profile.
+The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets out of the profile.
+
+### Nextcloud tasks on Logos
+
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset installs a single task widget after the first unlock and launch of Omalauncher. The drawer, controls, wallpapers and fallback launcher stay available. The widget uses Android's HTTP and input controls. You can skip the Arch download.
+
+- Tap the list heading to switch lists. Type a title and press **Add** or Return.
+- Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
+- Tap the checkbox to complete or reopen a task. **Show completed** switches between open and completed tasks.
+- The widget checks Nextcloud every 15 seconds while active. Pull down or tap **Refresh** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
+- Offline, the widget keeps the last result in memory. It does not queue writes. If the server did not confirm a change, refresh before retrying. If a task changed elsewhere, cancel the edit and reopen it.
+
+Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs the private widget copy with the local HTTPS certificate and a token. **Do not share the installed OWL file.** Share the template from this checkout instead.
+
+In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
+
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves `home/.layout.before-matrix` in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 

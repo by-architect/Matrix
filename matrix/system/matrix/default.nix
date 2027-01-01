@@ -631,7 +631,7 @@ let
         items = [
           { action = "build [host]"; desc = "Pull main in ~/Matrix and rebuild on the chosen host (default here)"; }
           { action = "update [host]"; desc = "Pull main, update the flake, commit and push flake.lock, then build on that host"; }
-          { action = "security-update [host]"; desc = "Check installed packages and apply available security fixes"; }
+          { action = "security-update [host]"; desc = "Check for security fixes or pause scheduled checks with --pause [hours]"; }
           { action = "clean [host]"; desc = "Clean up Nix, temporary files and Docker. Use --dry-run to preview or --report to see disk usage."; }
           { action = "<any of these> --stop"; desc = "Stop the job running on the chosen host. For example, matrix build --stop also stops an update."; }
           { action = "<any of these> --stop-force"; desc = "Use the original command to interrupt even during installation. This can leave the system partly configured."; }
@@ -696,6 +696,8 @@ let
       inherit name;
       usage = if name == "clean"
         then "matrix clean [host] [[--deep | --openshell] [--dry-run] | --report | --stop | --stop-force | --log]"
+        else if name == "security-update"
+        then "matrix security-update [host] [--pause [hours] | --resume | --status | --stop | --stop-force | --log]"
         else "matrix ${name} [host] [--stop | --stop-force | --log]";
       description = {
         build = "Pull main in ~/Matrix, fetch the vault and switch to the new system.";
@@ -731,9 +733,14 @@ let
         } ++ lib.optional (name == "clean" && cfg.cleanAbovePercent != null) {
           action = "automatic";
           desc = "Run routine cleanup once when / exceeds ${toString cfg.cleanAbovePercent}% used. If busy, check again next minute. Keep the home Trash.";
-        } ++ lib.optional (name == "security-update") {
-          action = "timer";
-          desc = "The main user's matrix-security-update.timer runs this same command. See security-*.log in the builds folder.";
+        } ++ lib.optionals (name == "security-update") [
+          { action = "--pause [hours]"; desc = "Skip scheduled checks for one hour by default, or use --pause 4 for four hours. Running jobs and manual checks continue."; }
+          { action = "--status"; desc = "Show whether scheduled checks are paused and when the pause expires on this host."; }
+          { action = "--resume"; desc = "Clear the pause early. Checks resume at the next scheduled time."; }
+          { action = "timer"; desc = "The timer defers on resource pressure or expensive local builds (exit 75). Use --log for the reason. A manual run keeps the security checks."; }
+        ] ++ lib.optional (name != "clean") {
+          action = "resources";
+          desc = "The Nix daemon has separate CPU, RAM and swap limits from pmc.slice. They apply to manual and scheduled builds.";
         } ++ lib.optional (name != "clean") {
           action = "space";
           desc = "Check for ${toString cfg.minBuildFreeGiB} GiB free on /nix/store and 2 GiB on /tmp. If low, collect unreferenced Nix files and check again.";
@@ -746,7 +753,7 @@ let
       {
         name = "monitor";
         description = "A live screen of every machine at once, in tabs.";
-        usage = "matrix monitor [--tab <tab>] [--host <name>] [--demo] [--print <tab>]";
+        usage = "matrix monitor [--tab <tab>] [--host <name>] [--demo] [--print <tab>] [--temperatures | --bar] [--json]";
         help = [
           {
             section = "Tabs";
@@ -770,6 +777,10 @@ let
               { action = "--demo"; desc = "Made-up machines, to try the screen without touching any"; }
               { action = "--print <tab>"; desc = "Print one screen of a tab as text and exit (--size 160x48, --wait <seconds>, --panel <n>, --full)"; }
               { action = "--raw"; desc = "Every message every machine sends, as JSON lines"; }
+              { action = "--bar --json"; desc = "Stream local panel readings every two seconds as JSON lines. Includes temperatures, disks, top processes, sync, sound, builds, automatic security update pauses, Wi-Fi trust and VPNs. Add --demo for one sample."; }
+              { action = "--temperatures --json"; desc = "Read local CPU, GPU and battery temperatures in Celsius. Missing readings are null. No other machines are contacted."; }
+              { action = "--tab files --json"; desc = "Stream FCT jobs and new file changes from permitted NixOS hosts. Shows both endpoints and the initiating host. Use --demo to try it offline."; }
+              { action = "--tab commands --json"; desc = "List commands from all connected agents and the names of unavailable machines. Use --wait <seconds> to change the six-second deadline."; }
               { action = "--ask <what>"; desc = "With --host: one machine's health, shield or actions (its commands) answer as JSON (a phone's too)"; }
               { action = "--agent"; desc = "The agent itself: what the screen starts on each machine over SSH"; }
               { action = "-h, --help"; desc = "Show this screen; inside the monitor, ? explains every key and symbol"; }
@@ -1023,6 +1034,7 @@ let
       REPO_FLAKE="${toString ../../../..}"
       CURRENT_HOST="''${MATRIX_CURRENT_HOST_OVERRIDE:-${config.networking.hostName}}"
       MONITOR_BIN="${monitorBin}"
+      export MATRIX_SECURITY_UPDATES_ENABLED="${lib.boolToString cfg.securityUpdates.enable}"
       MONITOR_APPS="${androidAppsJson}"
       VOICE_JSON="${voiceJson}"
       VOICE_ANDROID="''${MATRIX_VOICE_ANDROID_OVERRIDE:-${voiceAndroid}}"
@@ -1135,6 +1147,8 @@ let
   };
 in
 {
+  imports = [ ./build-limits.nix ];
+
   options.services.matrix = {
     # Every service module in this tree exposes its built CLI the same way, so
     # anything that needs the derivation rather than the PATH entry — the smoke
@@ -1370,6 +1384,7 @@ in
       };
       systemd.user.services.matrix-security-update = {
         description = "Check installed Nix packages and apply Matrix security updates";
+        environment.MATRIX_AUTO_SECURITY = "1";
         unitConfig.ConditionUser = net.self.user;
         restartIfChanged = false;
         path = jobPath;
@@ -1377,7 +1392,7 @@ in
           Type = "oneshot";
           ExecStart = "${lib.getExe matrixApp} security-update";
           TimeoutStartSec = "infinity";
-          SuccessExitStatus = "130"; # Stopped with matrix security-update --stop.
+          SuccessExitStatus = "130 75"; # Stopped by hand or deferred until the next check.
           SyslogIdentifier = "matrix-security-update";
         };
       };

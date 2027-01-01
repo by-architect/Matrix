@@ -24,6 +24,7 @@ let
 in
 assert slice.Unit.X-SwitchMethod == "keep-old";
 assert slice.Slice.MemoryHigh == "30%";
+assert slice.Slice.MemorySwapMax == "4G";
 pkgs.linkFarm "pmc-switch-test" {
   "pmc.slice" = home.config.xdg.configFile."systemd/user/pmc.slice".source;
   "sd-switch" = pkgs.lib.getExe pkgs.sd-switch;

@@ -290,6 +290,15 @@ case "$tool" in
           fi
           ;;
         build)
+          if [[ $4 == --dry-run ]]; then
+            [[ $* == "build --impure --no-update-lock-file --dry-run --no-link --log-format internal-json --json $PWD#nixosConfigurations.$CURRENT_HOST.config.system.build.toplevel" ]]
+            cat "$FIXTURE/plan" >&2
+            echo '[{"outputs":{"out":"/nix/store/system"}}]'
+            if [[ -n ${BUSY_AFTER_PLAN:-} ]]; then
+              echo "some avg10=60.00" > "$FIXTURE/proc/pressure/cpu"
+            fi
+            exit "${PLAN_RC:-0}"
+          fi
           [[ $* == "build --impure --no-update-lock-file --out-link $5 $PWD#nixosConfigurations.$CURRENT_HOST.config.system.build.toplevel" ]]
           mkdir -p "$HOME/new-system/etc"
           ln -s "$HOME/new-system" "$5"
@@ -484,6 +493,9 @@ class MatrixBuild(unittest.TestCase):
     def security_fixture(self, early=None):
         check = self.root / "bin/security-check"
         source = (MODULE / "security-check.py").read_text()
+        source = source.replace('Path("/proc")', 'Path.home().parent / "proc"')
+        (self.root / "proc/pressure").mkdir(parents=True)
+        (self.root / "proc/meminfo").write_text("MemTotal: 1000 kB\nMemAvailable: 500 kB\n")
         check.write_text("#!/usr/bin/env python3\n" + source.replace(
             'Path("/run/current-system")', 'Path.home() / "current-system"'))
         check.chmod(0o700)
@@ -521,6 +533,8 @@ class MatrixBuild(unittest.TestCase):
                 self.assertEqual(timer["timerConfig"]["OnCalendar"], "*-*-* *:40:00")
                 self.assertIn("timers.target", timer["wantedBy"])
                 self.assertEqual(service["serviceConfig"]["ExecStart"], "/bin/matrix security-update")
+                self.assertEqual(service["environment"]["MATRIX_AUTO_SECURITY"], "1")
+                self.assertIn("75", service["serviceConfig"]["SuccessExitStatus"].split())
                 self.assertIn(f"/etc/profiles/per-user/{user}", service["path"])
                 self.assertIn("/run/wrappers", service["path"])
                 self.assertFalse(service["restartIfChanged"])
@@ -645,6 +659,129 @@ class MatrixBuild(unittest.TestCase):
                 cveMetadata=dict(cveId="CVE-2026-22222", state="REJECTED"))))
         read_delta(feed.read_bytes(), records, 40)
         self.assertEqual(records, {})
+
+    def test_security_pause_defaults_to_one_hour_and_only_skips_timer_jobs(self):
+        self.security_fixture()
+        (self.root / "before").write_text("[]")
+        directory = self.local / ".local/state/matrix/builds"
+        pause = directory / "security-paused-until"
+        start = int(time.time())
+        output = self.call("security-update", "--pause")
+        self.assertIn("paused until", output)
+        self.assertTrue(start + 3600 <= int(pause.read_text()) <= int(time.time()) + 3600)
+        self.assertEqual(self.call("security-update", "--status"), output)
+        self.assertEqual(self.call("security-update", MATRIX_AUTO_SECURITY="1", code=75), output)
+        self.assertFalse((directory / "current").exists())
+        self.assertFalse((self.local / "calls").exists())
+        self.call("security-update", SCAN_RC="0")
+        self.assertIn("vulnix", (self.local / "calls").read_text())
+        self.assertTrue(pause.exists())
+        pause.write_text(f"{int(time.time()) - 1}\n")
+        self.call("security-update", MATRIX_AUTO_SECURITY="1", SCAN_RC="0")
+        self.assertFalse(pause.exists())
+        self.assertIn("not paused", self.call("security-update", "--status"))
+
+    def test_pause_does_not_join_or_stop_an_active_security_update(self):
+        self.security_fixture()
+        self.write_plan()
+        hold = self.hold(self.local, "hold-build")
+        job = self.start(self.local, f"building {self.local.name}", "security-update", MATRIX_AUTO_SECURITY="1")
+        self.assertIn("paused until", self.call("security-update", "--pause", "2h"))
+        self.assertIn("paused until", self.call("security-update", MATRIX_AUTO_SECURITY="1", code=75))
+        self.assertIsNone(job.poll())
+        hold.unlink()
+        self.assertEqual(job.wait(timeout=5), 0)
+        self.assertIn("paused until", self.call("security-update", "--status"))
+
+    def test_remote_pause_replaces_deadline_and_resume_only_clears_target(self):
+        pause = self.remote / ".local/state/matrix/builds/security-paused-until"
+        self.call("security-update", "--pause")
+        for args, hours in [(("--pause", "4"), 4), (("--pause=2h",), 2)]:
+            start = int(time.time())
+            self.assertIn("mjolnir paused until", self.call("security-update", "mjolnir", *args))
+            self.assertTrue(start <= int(pause.read_text()) - hours * 3600 <= int(time.time()))
+        self.assertIn("paused until", self.call("security-update", "mjolnir", "--status"))
+        self.call("security-update", "mjolnir", "--resume")
+        self.assertFalse(pause.exists())
+        self.assertIn("not paused", self.call("security-update", "mjolnir", "--status"))
+        self.assertIn("paused until", self.call("security-update", "--status"))
+        self.assertFalse((self.remote / "calls").exists())
+
+    def test_invalid_pause_never_runs_a_job_or_changes_the_deadline(self):
+        self.call("security-update", "--pause")
+        pause = self.local / ".local/state/matrix/builds/security-paused-until"
+        saved = pause.read_text()
+        for args in [("build", "--pause"), ("clean", "--resume"), ("update", "--status"),
+                     ("security-update", "--pause", "--stop"), ("security-update", "--pause", "--resume"),
+                     ("security-update", "--pause", "0"), ("security-update", "--pause", "-2"),
+                     ("security-update", "--pause", "1.5"), ("security-update", "mjolnir", "--pause=1;echo"),
+                     ("security-update", "--pause=99999999999999999999"), ("security-update", "phone", "--pause"),
+                     ("--on-host", self.local.name, "security-update", "--pause=2;echo")]:
+            with self.subTest(args=args):
+                self.call(*args, code=2)
+        self.assertEqual(pause.read_text(), saved)
+        self.assertFalse((self.local / "calls").exists())
+
+    def write_plan(self, *names, count=None):
+        count = len(names) if count is None else count
+        messages = []
+        if count:
+            messages.append("this derivation will be built:" if count == 1 else
+                            f"these {count} derivations will be built:")
+            messages.extend(f"  /nix/store/{i:032d}-{name}.drv" for i, name in enumerate(names))
+        messages += ["these 2 paths will be fetched (1 MiB download, 2 MiB unpacked):",
+                     "  /nix/store/system", "  /nix/store/" + "0" * 32 + "-quickshell-0.3.2"]
+        (self.root / "plan").write_text("".join(
+            "@nix " + json.dumps(dict(action="msg", level=0, msg=msg)) + "\n" for msg in messages))
+
+    def test_automatic_update_waits_for_resources_and_rechecks_before_build(self):
+        self.security_fixture()
+        proc = self.root / "proc"
+        for resource, threshold in (("cpu", 50), ("io", 20), ("memory", 10)):
+            report = proc / "pressure" / resource
+            report.write_text(f"some avg10={threshold}.00 avg60=0.0\n")
+            self.assertIn(f"{resource} pressure", self.call("security-update", MATRIX_AUTO_SECURITY="1", code=75))
+            report.unlink()
+        memory = proc / "meminfo"
+        memory.write_text("MemTotal: 1000 kB\nMemAvailable: 149 kB\n")
+        self.assertIn("RAM", self.call("security-update", MATRIX_AUTO_SECURITY="1", code=75))
+        self.assertNotIn("vulnix", (self.local / "calls").read_text())
+        memory.write_text("MemTotal: 1000 kB\nMemAvailable: 150 kB\n")
+        self.write_plan()
+        self.assertIn("cpu pressure", self.call("security-update", MATRIX_AUTO_SECURITY="1",
+                                                BUSY_AFTER_PLAN="1", code=75))
+        self.assertNotIn("--out-link", (self.local / "calls").read_text())
+        # A manual run bypasses scheduling policy and still verifies the candidate.
+        self.call("security-update")
+        self.assertIn("security-check verify", (self.local / "calls").read_text())
+
+    def test_timer_deferrals_do_not_reject_candidates_or_publish_changes(self):
+        self.security_fixture()
+        for names, count, result in [
+            (["matrix-monitor-1.0.0", "matrix-path-picker-2.0.0"], 2, "matrix-monitor"),
+            (["quickshell-0.3.2"], 1, "quickshell"),
+            (["linux-6.18.2"], 1, "linux-6.18"),
+            (["small"] * 266, 266, "266 local builds"),
+            (["small"], 2, "Incomplete"),
+        ]:
+            self.write_plan(*names, count=count)
+            self.assertIn(result, self.call("security-update", MATRIX_AUTO_SECURITY="1", code=75))
+        self.assertIn("could not evaluate", self.call("security-update", MATRIX_AUTO_SECURITY="1",
+                                                     PLAN_RC="1", code=75))
+        for unwanted in ("--out-link", "git commit", "git push", "sudo "):
+            self.assertNotIn(unwanted, (self.local / "calls").read_text())
+        self.assertEqual(list((self.root / "tmp").iterdir()), [])
+        self.write_plan("linux-6.18.2-modules-shrunk", "unit-matrix-monitor.service")
+        self.assertIn("2 local builds", self.call("security-update", MATRIX_AUTO_SECURITY="1"))
+        self.assertIn("git push", (self.local / "calls").read_text())
+
+    def test_timer_accepts_cached_packages_and_still_verifies_the_candidate(self):
+        self.security_fixture()
+        self.write_plan()
+        output = self.call("security-update", MATRIX_AUTO_SECURITY="1", VERSION="1.0")
+        self.assertIn("0 local builds", output)
+        self.assertIn("No matching security fixes", output)
+        self.assertNotIn("git push", (self.local / "calls").read_text())
 
     def test_security_update_skips_unfixed_and_unchanged_candidates(self):
         self.security_fixture()
@@ -1545,7 +1682,7 @@ esac
         self.assertNotIn("nixos-rebuild switch", (self.local / "calls").read_text())
         self.assertEqual(list((self.root / "tmp").iterdir()), [])
         service = self.timers[self.local.name]["services"]["matrix-security-update"]
-        self.assertEqual(service["serviceConfig"]["SuccessExitStatus"], "130")
+        self.assertIn("130", service["serviceConfig"]["SuccessExitStatus"].split())
 
     def test_stop_checks_the_target_and_requires_worker_details(self):
         self.assertIn("Nothing to stop", self.call("build", "--stop"))

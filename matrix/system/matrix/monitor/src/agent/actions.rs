@@ -271,7 +271,20 @@ pub fn read(out: &HashMap<&str, String>, tools: &Tools) -> Found {
     let state_of = |k: &str| serde_json::from_str::<Value>(get(k)).ok().and_then(|v| v.get("state").and_then(|m| m.as_str()).map(String::from));
     if let Some(state) = state_of("vpn") {
         has(&mut f, "vpn");
-        at(&mut f, "vpn", state == "on" || state == "connecting");
+        if let Ok(vpn) = serde_json::from_str::<Value>(get("vpn")) {
+            if vpn["proton"] == true {
+                has(&mut f, "proton");
+                if let Some(auto) = vpn["autoconnect"].as_bool() {
+                    has(&mut f, "vpn-auto");
+                    at(&mut f, "vpn-auto", auto);
+                }
+            }
+        }
+        if state == "error" || state == "unknown" {
+            f.now.insert("vpn".into(), state);
+        } else {
+            at(&mut f, "vpn", state == "on" || state == "connecting");
+        }
     }
     if let Some(state) = state_of("tor") {
         has(&mut f, "tor");
@@ -381,6 +394,37 @@ mod tests {
         let rows = actions::rows(&actions::listing(LINUX, &|n| f.has.contains(n), &f.now, &f.notes, "sam"));
         assert!(rows.iter().any(|r| r.id == "record-start") && rows.iter().all(|r| r.id != "hibernate" && r.id != "mobile-data-on"));
         assert!(rows.iter().find(|r| r.id == "caffeine-on").unwrap().already());
+    }
+
+    #[test]
+    fn proton_commands_follow_the_remote_capability_and_state() {
+        for (answer, supported, active) in [
+            (r#"{"state":"off"}"#, false, false),
+            (r#"{"proton":true,"state":"blocked"}"#, true, false),
+            (r#"{"proton":true,"state":"connecting"}"#, true, true),
+            (r#"{"proton":true,"state":"on"}"#, true, true),
+        ] {
+            let mut out = laptop();
+            out.insert("vpn", answer.into());
+            let f = read(&out, &Tools { player: false, grim: false, curl: false });
+            let rows = actions::rows(&actions::listing(LINUX, &|n| f.has.contains(n), &f.now, &f.notes, "sam"));
+            assert_eq!(rows.iter().find(|r| r.id == "vpn-up").map(|r| r.already()), supported.then_some(active));
+            assert_eq!(rows.iter().find(|r| r.id == "vpn-down").unwrap().already(), !active);
+        }
+    }
+
+    #[test]
+    fn vpn_auto_connect_is_independent_of_the_current_tunnel() {
+        for auto in [None, Some(true), Some(false)] {
+            let mut out = laptop();
+            out.insert("vpn", json!({"state":"on", "proton":true, "autoconnect":auto}).to_string());
+            let f = read(&out, &Tools { player: false, grim: false, curl: false });
+            let rows = actions::rows(&actions::listing(LINUX, &|n| f.has.contains(n), &f.now, &f.notes, "sam"));
+            let already = |id: &str| rows.iter().find(|r| r.id == id).map(|r| r.already());
+            assert_eq!(already("vpn-up"), Some(true));
+            assert_eq!(already("vpn-auto-on"), auto);
+            assert_eq!(already("vpn-auto-off"), auto.map(|on| !on));
+        }
     }
 
     #[test]

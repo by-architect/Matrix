@@ -215,6 +215,31 @@ class ProjectShellTest(unittest.TestCase):
         self.assertEqual(command[-3:], ["--", "codex", "--no-daemon"])
         self.assertFalse(any(arg.startswith("ADB_SERVER_SOCKET=") for arg in command))
 
+    def test_codex_resume_keeps_the_checkout_and_clipboard_action(self):
+        folder = self.root / "Sample/branches/main"
+        with patch.object(Path, "cwd", return_value=folder), patch.object(shell.Session, "ensure") as ensure, \
+                patch.object(shell.Session, "name", "sample", create=True), \
+                patch.object(shell.shell_clipboard, "launch") as launch:
+            shell.main(self.config, ["codex", "resume", "--last"])
+        ensure.assert_called_once_with("codex")
+        command, host, _, action, _ = launch.call_args.args
+        self.assertEqual((host, action), ("one", "codex"))
+        self.assertEqual(command[command.index("--workdir") + 1], "/sandbox/Projects/Sample/branches/main")
+        self.assertEqual(command[-5:], ["--", "codex", "--no-daemon", "resume", "--last"])
+
+    def test_remote_codex_resume_round_trip(self):
+        with patch.object(shell, "pick", side_effect=["two", "two\tReady\tOther Project\tother"]), \
+                patch.object(shell, "output", return_value="head\ntwo\tReady\tOther Project\tother"), \
+                patch.object(shell.os, "execvp", side_effect=SystemExit) as execute, self.assertRaises(SystemExit):
+            shell.main(self.config, ["codex", "resume", "--last", "--pick"])
+        remote = shlex.split(execute.call_args.args[1][-1])
+        with patch.object(shell.Session, "ensure"), patch.object(shell.Session, "name", "other", create=True), \
+                patch.object(shell.shell_clipboard, "launch") as launch:
+            shell.main(dict(self.config, gateway="two"), remote[1:])
+        command = launch.call_args.args[0]
+        self.assertEqual(command[command.index("--workdir") + 1], "/sandbox/Projects/Other Project")
+        self.assertEqual(command[-4:], ["codex", "--no-daemon", "resume", "--last"])
+
     def test_plain_codex_setting_is_applied_only_in_the_sandbox_when_needed(self):
         s = shell.Session(self.gateway, "Sample")
         s.name = "sample"

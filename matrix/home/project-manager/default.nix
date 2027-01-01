@@ -22,10 +22,9 @@
 #      `pmc build -m` builds the branch on another of your machines
 #      (the Matrix's machines, not a phone): its main branch folder there, switched
 #      to the branch, into its builds/.
-#      Each host build, and the Java, Gradle and other build tools it runs, is
-#      in one systemd slice, pmc.slice: past their share of RAM
-#      (`pmc.buildMemory`) builds run on swap, so they never take RAM from
-#      your apps. `pmc limited <command>` runs any other command the same way.
+#      Host build clients and their Java and Gradle tools share pmc.slice.
+#      Its soft RAM threshold is pmc.buildMemory. The system Nix daemon
+#      has separate limits. Use pmc limited to run other commands in the slice.
 #      Installed where Android work happens: see `pmc.enable`.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/matrix/home/project-manager ];
@@ -47,7 +46,8 @@ let
 
   pmApp = sandbox: let
     cfg = if sandbox then sandboxConfig else config.services.project-manager;
-    projectShell = !sandbox && (osConfig.services.t3code.projectHosts or [ ]) != [ ];
+    projectHosts = if sandbox then [ ] else osConfig.services.t3code.projectHosts or [ ];
+    projectShell = projectHosts != [ ];
     # A local sandbox must never shadow an existing project action.
     projectActions = [ "list" "open" "claude" "resume" "codex" "t3" "pair" "add" "stop"
       "config" "package" "skill" "path" "env" "catalog" "live" "health" "connect" "pair-running" ];
@@ -57,12 +57,14 @@ let
   in printer.mkApp {
     name = "pm";
     description = "project + git shortcuts";
-    usage = "pm <command> [args]";
+    usage = if sandbox then "pm <command> [args]" else "pm --pick | pm <command> [args]";
 
     help = [
       {
         section = "Project";
-        items = [
+        items = lib.optional (!sandbox)
+          { action = "--pick"; desc = "Choose a project with fzf on this machine or a configured project host. Open or rejoin its tmux session"; }
+        ++ [
           { action = "clone [--depth <n>] <url|name>"; desc = "A project folder from a git URL (cloned) or a name (git init), and its tmux session — pm clone -h"; }
           { action = "new <name>"; desc = "Create a private GitHub repo with gh, then pm clone it"; }
           { action = "branch <branch-name>"; desc = "Branch off this tmux session's project in every branches* group, push it, rename the window"; }
@@ -88,6 +90,7 @@ let
           { action = "shell add [--pick]"; desc = "Add a project to the shared T3 page in your browser"; }
           { action = "shell [open|claude|t3|pair|stop] [--pick]"; desc = "Use this project or pick a machine and project. Pair prints a one-time link"; }
           { action = "shell codex [--pick]"; desc = "Start Codex. Paste an image with Ctrl+V on Wayland or from a configured SSH desktop. Use Alt+V inside pm shell"; }
+          { action = "shell codex resume --last"; desc = "Continue the latest Codex conversation in this folder"; }
           { action = "shell <action> --host <machine> [<folder>]"; desc = "Run there using a relative path such as MatrixProject/branches/debug"; }
         ] ++ [
           { action = "<name> <shortcut> [<branch>]"; desc = "Run a git shortcut across every branch folder of a project (every branches* group)"; }
@@ -237,7 +240,8 @@ let
       }
     ];
 
-    runtimeInputs = [ pkgs.git pkgs.gnugrep pkgs.coreutils pkgs.tmux pkgs.gh pkgs.python3 ];
+    runtimeInputs = [ pkgs.git pkgs.gnugrep pkgs.coreutils pkgs.tmux pkgs.gh pkgs.python3 ]
+      ++ lib.optionals (!sandbox) [ pkgs.fzf pkgs.openssh ];
 
     preamble = ''
       PERSEPHONE_PROJECTS_ROOT="${cfg.projectsRoot}"
@@ -245,6 +249,12 @@ let
       PM_PROJECT_SHELL=${if projectShell then "1" else "0"}
       PM_CONFIG_SHELL="${lib.optionalString configShell "${osConfig.services.openshell.package}/bin/matrix-shell"}"
       PM_IN_SANDBOX=${if sandbox then "1" else "0"}
+    '' + lib.optionalString (!sandbox) ''
+      # The remote picker passes the folder verbatim, even if it looks like a pm flag.
+      if [[ ''${1:-} == --pick && ''${2:-} != -h && ''${2:-} != --help ]]; then
+        exec python3 -I ${./pm_pick.py} "$PERSEPHONE_PROJECTS_ROOT" ${lib.escapeShellArg thisHost} \
+          ${lib.escapeShellArg (builtins.toJSON projectHosts)} "''${@:2}"
+      fi
     '' + lib.optionalString (localShells != [ ]) ''
       # Forward program flags before pm handles --help, --verbose or --no-sub.
       if [ "''${1:-}" = shell ]; then
@@ -406,7 +416,7 @@ let
           { action = "-m, --machine [<name>]"; desc = "Build into another machine's builds/ folder. Name it or use --ask to choose"; }
           { action = "--module <app>"; desc = "Which app of a build that has several (:fenix, app); kept for next time"; }
           { action = "--flavor <name>"; desc = "Which product flavor to build (fdroid, play), or all; kept for next time"; }
-          { action = "--memory <size|none>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
+          { action = "--memory <size|none>"; desc = "On the host only, change the soft RAM threshold for pmc.slice during this run (12G, 75%, none)"; }
           { action = "-- <argument>..."; desc = "What the program pmc run starts is given (pmc cargo run -- --help)"; }
           { action = "-h, --help"; desc = "Show this help, or a command's: pmc build -h"; }
         ];
@@ -417,7 +427,7 @@ let
           { action = "branches*/<branch>/…"; desc = "Run inside a branch folder (of any branches* group): that branch's project"; }
           { action = "elsewhere in a project"; desc = "Choose the branch with PMC_ANSWER_BRANCH or --ask when several exist"; }
           { action = "outside the projects"; desc = "The project in or above this folder, in its git repository; files go to ./builds"; }
-          { action = "memory"; desc = "Builds, and the Gradle and Kotlin daemons, share ${cfg.pmc.buildMemory} of RAM; past it they run on swap, so your apps keep theirs"; }
+          { action = "memory"; desc = "Build clients and Gradle and Kotlin daemons share a soft RAM threshold of ${cfg.pmc.buildMemory} in pmc.slice"; }
           { action = "what is missing"; desc = "Supply the reported input or rerun with --ask"; }
         ];
       }
@@ -453,10 +463,10 @@ let
             section = "How";
             items = [
               { action = "pmc.slice"; desc = "Host builds and project shells with builds on share this memory group, including their Gradle and Kotlin daemons"; }
-              { action = "their share"; desc = "Together they hold ${cfg.pmc.buildMemory} of RAM (services.project-manager.pmc.buildMemory); past it their memory goes to swap"; }
-              { action = "swap"; desc = "zram first, then the disk, never limited: builds slow down instead of taking your apps' RAM, and are never stopped for it"; }
+              { action = "their share"; desc = "Above ${cfg.pmc.buildMemory} of RAM (services.project-manager.pmc.buildMemory), the kernel throttles the group and reclaims memory"; }
+              { action = "swap"; desc = "The group defaults to 4 GiB of swap. The system Nix daemon has separate RAM, swap and CPU limits"; }
               { action = "daemons"; desc = "Host pmc also moves existing Gradle and Kotlin daemons into the group. Shell builds include the daemons they start"; }
-              { action = "--memory <size>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
+              { action = "--memory <size>"; desc = "On the host only, change the soft RAM threshold for pmc.slice during this run (12G, 75%, none)"; }
               { action = "project shell"; desc = "For Android, select android in pm shell skill on the host. For other device or system builds use pm shell config builds on. Stop and reopen to apply"; }
               { action = "no systemd"; desc = "A host login without a systemd user session warns and runs like any program"; }
               { action = "exit status"; desc = "The command's"; }
@@ -495,7 +505,7 @@ let
               { action = "--module <app>"; desc = "Select the app to build. pmc remembers your choice"; }
               { action = "--flavor <name>"; desc = "Select a product flavor or all. pmc remembers your choice"; }
               { action = "--ask"; desc = "Ask for missing choices. Otherwise pmc stops and says what to supply"; }
-              { action = "--memory <size|none>"; desc = "On the host only, change the memory share while this runs (12G, 75%, none for all they need)"; }
+              { action = "--memory <size|none>"; desc = "On the host only, change the soft RAM threshold for pmc.slice during this run (12G, 75%, none)"; }
             ];
           }
           {
@@ -535,7 +545,7 @@ let
             section = "Notes";
             items = [
               { action = "a project's script"; desc = "build-<kind>-<variant> in its scripts/ builds instead of pmc, with the version pmc settled (pmc publish)"; }
-              { action = "memory"; desc = "Never asked: builds share pmc.slice, ${cfg.pmc.buildMemory} of RAM (buildMemory); past it they slow down on swap, never stopped"; }
+              { action = "memory"; desc = "Build clients share a soft RAM threshold of ${cfg.pmc.buildMemory} (buildMemory) in pmc.slice"; }
               { action = "names"; desc = "<app>-v<versionName>, as GitHub releases and F-Droid expect; the git tag is v<versionName>"; }
               { action = "key first"; desc = "For a release the key is chosen before building, so a wrong password fails fast"; }
               { action = "outputs"; desc = "Gradle output metadata selects the ARM64 APK for the chosen flavor"; }
@@ -799,15 +809,13 @@ in
       default = "25%";
       example = "8G";
       description = ''
-        How much RAM all builds together may hold before they run on swap.
+        Soft RAM threshold for build clients in pmc.slice.
 
-        A percent of this machine's RAM, or a size (8G). Every build pmc
-        runs (its own, the project scripts', `pmc limited <command>`) and the
-        Gradle and Kotlin daemons they start share it, in the systemd slice
-        pmc.slice. Past it the kernel moves their memory to swap (zram first,
-        then the disk): builds slow down instead of taking RAM from your apps,
-        and are never stopped for it. `pmc build --memory 12G` gives them
-        more for one run.
+        Set a percentage of RAM or a size (8G). Above this threshold the
+        kernel throttles allocations and tries to reclaim memory. The group
+        includes pmc limited commands and their Gradle and Kotlin daemons.
+        The system Nix daemon has its own limits. pmc build --memory 12G
+        changes only the client threshold during the run.
       '';
     };
     pmc.fdroidRepo = lib.mkOption {
@@ -839,15 +847,14 @@ in
   config = {
     home.packages = [ (pmApp false) ] ++ lib.optional cfg.pmc.enable (pmcApp false);
 
-    # Where every build runs (pmc-script.nix, "memory: builds on swap"):
-    # together they hold their share of RAM, and the rest goes to swap.
     systemd.user.slices = lib.mkIf cfg.pmc.enable {
       pmc = {
-        Unit.Description = "pmc's builds: ${cfg.pmc.buildMemory} of RAM together, the rest on swap";
+        Unit.Description = "pmc build clients (soft RAM threshold ${cfg.pmc.buildMemory})";
         # The NixOS switch runs inside this slice. Restarting it would kill the switch.
         Unit.X-SwitchMethod = "keep-old";
         Slice = {
           MemoryHigh = cfg.pmc.buildMemory;
+          MemorySwapMax = lib.mkDefault "4G";
         };
       };
     };

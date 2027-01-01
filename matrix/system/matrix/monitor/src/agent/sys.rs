@@ -26,7 +26,7 @@ pub struct SysCollector {
     prev_net: HashMap<String, (u64, u64)>,
     prev_io: HashMap<String, (u64, u64, u64)>,
     prev_t: Option<Instant>,
-    temps: Option<Vec<PathBuf>>,
+    temps: Option<Sensors>,
 }
 
 fn read(p: &str) -> String {
@@ -48,7 +48,7 @@ impl SysCollector {
             netdev: read("/proc/net/dev"),
         };
         let mut s = self.parse(&texts);
-        s.temp = self.temp();
+        self.temps.get_or_insert_with(Sensors::discover).sample(&mut s);
         s.battery = battery();
         let addrs = crate::util::if_addrs();
         for n in s.nets.iter_mut() {
@@ -189,20 +189,45 @@ impl SysCollector {
         self.prev_net = seen;
         out
     }
+}
 
-    /// The hottest CPU sensor, in °C.
-    fn temp(&mut self) -> Option<f32> {
-        if self.temps.is_none() {
-            self.temps = Some(find_temps());
-        }
-        let files = self.temps.as_ref()?;
-        files
-            .iter()
-            .filter_map(|p| std::fs::read_to_string(p).ok()?.trim().parse::<f32>().ok())
-            .map(|m| if m > 1000.0 { m / 1000.0 } else { m })
-            .filter(|t| *t > 0.0 && *t < 150.0)
-            .fold(None, |acc: Option<f32>, t| Some(acc.map_or(t, |a| a.max(t))))
+#[derive(Default)]
+pub struct Sensors {
+    cpu: Vec<PathBuf>,
+    gpu: Vec<PathBuf>,
+    battery: Vec<PathBuf>,
+}
+
+impl Sensors {
+    pub fn discover() -> Self {
+        find_temps(std::path::Path::new("/sys/class"))
     }
+
+    pub fn sample(&self, s: &mut Sys) {
+        let hottest = |files: &[PathBuf], gpu: bool| {
+            files.iter().filter_map(|p| {
+                // Reading a sleeping discrete GPU can wake it on every poll.
+                if gpu && std::fs::read_to_string(p.parent()?.join("device/power/runtime_status"))
+                    .is_ok_and(|status| status.trim() == "suspended") {
+                    return None;
+                }
+                let m = std::fs::read_to_string(p).ok()?.trim().parse::<f32>().ok()?;
+                let t = if m > 1000.0 { m / 1000.0 } else { m };
+                (t > 0.0 && t < 150.0).then_some(t)
+            }).reduce(f32::max)
+        };
+        s.temp = hottest(&self.cpu, false);
+        s.gpu_temp = hottest(&self.gpu, true);
+        s.battery_temp = self.battery.iter()
+            .filter_map(|p| battery_celsius(&std::fs::read_to_string(p).ok()?))
+            .reduce(f32::max);
+    }
+}
+
+/// Linux power_supply and Android dumpsys battery use tenths of a degree.
+pub fn battery_celsius(value: &str) -> Option<f32> {
+    let c = value.trim().parse::<f32>().ok()? / 10.0;
+    (-50.0..100.0).contains(&c).then_some(c)
 }
 
 /// Tor and the VPN, from the state files their switches leave in /run/matrix
@@ -210,7 +235,12 @@ impl SysCollector {
 pub fn privacy() -> Option<crate::proto::Privacy> {
     let read = |p: &str| std::fs::read_to_string(p).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok());
     let tor = read("/run/matrix/tor.json");
-    let vpn = read("/run/matrix/vpn.json");
+    let path = std::path::Path::new("/run/matrix/proton.json");
+    let proton = read("/run/matrix/proton.json").filter(|v| {
+        v["state"] == "on" && std::path::Path::new("/sys/class/net/wg-proton").exists()
+            && path.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d.as_secs() <= 30)
+    });
+    let vpn = proton.or_else(|| read("/run/matrix/vpn.json"));
     let has = std::path::Path::new("/var/lib/matrix/tor").exists() || std::path::Path::new("/var/lib/matrix/openvpn").exists();
     if tor.is_none() && vpn.is_none() && !has {
         return None;
@@ -264,34 +294,50 @@ pub fn iface_kind(name: &str) -> &'static str {
     }
 }
 
-fn find_temps() -> Vec<PathBuf> {
-    let mut out = Vec::new();
+fn find_temps(class: &std::path::Path) -> Sensors {
+    let mut out = Sensors::default();
     const CPU: [&str; 8] = ["coretemp", "k10temp", "zenpower", "cpu_thermal", "soc_thermal", "x86_pkg_temp", "thinkpad", "acpitz"];
-    if let Ok(dir) = std::fs::read_dir("/sys/class/hwmon") {
+    if let Ok(dir) = std::fs::read_dir(class.join("hwmon")) {
         for e in dir.flatten() {
             let p = e.path();
             let name = std::fs::read_to_string(p.join("name")).unwrap_or_default();
-            if !CPU.contains(&name.trim()) {
+            let target = if CPU.contains(&name.trim()) {
+                &mut out.cpu
+            } else if matches!(name.trim(), "amdgpu" | "radeon" | "nouveau" | "nvidia" | "i915" | "xe") {
+                &mut out.gpu
+            } else {
                 continue;
-            }
+            };
             if let Ok(files) = std::fs::read_dir(&p) {
                 for f in files.flatten() {
                     let n = f.file_name().to_string_lossy().into_owned();
                     if n.starts_with("temp") && n.ends_with("_input") {
-                        out.push(f.path());
+                        target.push(f.path());
                     }
                 }
             }
         }
     }
-    if out.is_empty() {
-        if let Ok(dir) = std::fs::read_dir("/sys/class/thermal") {
-            for e in dir.flatten() {
-                let p = e.path();
-                let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default().to_ascii_lowercase();
-                if kind.contains("cpu") || kind.contains("x86_pkg") || kind.contains("soc") || kind.contains("tsens") {
-                    out.push(p.join("temp"));
+    let (need_cpu, need_gpu) = (out.cpu.is_empty(), out.gpu.is_empty());
+    if let Ok(dir) = std::fs::read_dir(class.join("thermal")) {
+        for e in dir.flatten() {
+            let p = e.path();
+            let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default().to_ascii_lowercase();
+            if kind.contains("gpu") {
+                if need_gpu {
+                    out.gpu.push(p.join("temp"));
                 }
+            } else if need_cpu && ["cpu", "x86_pkg", "soc", "tsens"].iter().any(|ty| kind.contains(ty)) {
+                out.cpu.push(p.join("temp"));
+            }
+        }
+    }
+    if let Ok(dir) = std::fs::read_dir(class.join("power_supply")) {
+        for e in dir.flatten() {
+            let p = e.path();
+            let field = |key| std::fs::read_to_string(p.join(key)).unwrap_or_default();
+            if field("type").trim() == "Battery" && field("scope").trim() != "Device" && field("present").trim() != "0" {
+                out.battery.push(p.join("temp"));
             }
         }
     }
@@ -391,6 +437,42 @@ fn unescape(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn temperatures_follow_available_sensors() {
+        use std::fs;
+        let root = std::env::temp_dir().join(format!("matrix-temperatures-{}-{}", std::process::id(), crate::util::now()));
+        fs::create_dir(&root).unwrap();
+        let write = |file: &str, data: &str| {
+            let p = root.join(file);
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, data).unwrap();
+        };
+        write("thermal/zone1/type", "gpu-tsens");
+        write("thermal/zone1/temp", "56000");
+        let mut s = Sys::default();
+        find_temps(&root).sample(&mut s);
+        assert_eq!((s.temp, s.gpu_temp), (None, Some(56.0)));
+        write("hwmon/a/name", "coretemp\n");
+        write("hwmon/a/temp1_input", "53250");
+        write("hwmon/a/temp2_input", "67500");
+        write("hwmon/a/temp3_input", "255000");
+        write("hwmon/b/name", "amdgpu");
+        write("hwmon/b/temp1_input", "71000");
+        write("power_supply/BAT0/type", "Battery");
+        write("power_supply/BAT0/temp", "312");
+        write("power_supply/mouse/type", "Battery");
+        write("power_supply/mouse/scope", "Device");
+        write("power_supply/mouse/temp", "888");
+        let sensors = find_temps(&root);
+        sensors.sample(&mut s);
+        assert_eq!((s.temp, s.gpu_temp, s.battery_temp), (Some(67.5), Some(71.0), Some(31.2)));
+        write("hwmon/b/device/power/runtime_status", "suspended");
+        write("power_supply/BAT0/temp", "unavailable");
+        sensors.sample(&mut s);
+        assert_eq!((s.gpu_temp, s.battery_temp), (None, None));
+        fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn only_whole_disks_count() {
