@@ -51,7 +51,7 @@ class HomeTest(unittest.TestCase):
         self.enterContext(patch.object(home.time, "sleep"))
 
     def install(self, tasks=b"tasks"):
-        home.install(tasks, (app / home.APPS).read_bytes(), (app / home.BLANK).read_bytes(),
+        home.install(tasks, (app / home.APPS).read_bytes(), (app / home.PANEL).read_bytes(),
                      (app / home.LAYOUT).read_bytes(),
                      (app / home.STYLE).read_bytes(), self.root)
 
@@ -71,13 +71,13 @@ class HomeTest(unittest.TestCase):
         self.assertEqual(inode, self.layout.stat().st_ino)
         self.assertEqual(widget.read_bytes(), b"second")
         self.assertEqual(sorted(p.name for p in self.widgets.glob("*.owl")),
-                         ["drawer.owl", "logos-apps.owl", "logos-blank.owl", "logos.owl"])
+                         ["drawer.owl", "logos-apps.owl", "logos-search.owl", "logos.owl"])
         home.restore(self.root)
         self.assertEqual(self.layout.read_bytes(), b"original")
         self.assertEqual(stock.read_bytes(), b"drawer")
         self.assertFalse(widget.exists())
         self.assertFalse((self.widgets / home.APPS).exists())
-        self.assertFalse((self.widgets / home.BLANK).exists())
+        self.assertFalse((self.widgets / home.PANEL).exists())
         for name in home.STOCK:
             self.assertEqual((self.widgets / name).read_text(), name)
 
@@ -86,8 +86,8 @@ class HomeTest(unittest.TestCase):
         (self.widgets / home.TASKS).write_bytes(b"old tasks tile")
         self.install()
         style = tomllib.loads(self.style.read_text())
-        self.assertEqual(style["home"], {"home-page": -1, "empty-page-left": False,
-                                         "empty-page-right": False, "columns": 6})
+        self.assertEqual(style["home"], {"home-page": 1, "empty-page-left": False,
+                                         "empty-page-right": True, "columns": 6})
         self.style.write_text(self.style.read_text().replace("size = 32", "size = 40"))
         self.install()
         home.restore(self.root)
@@ -100,7 +100,7 @@ class HomeTest(unittest.TestCase):
         original = b'version = 1\n# keep this comment\n[bar]\nsize = 22\n'
         self.style.write_bytes(original)
         self.install()
-        self.assertEqual(tomllib.loads(self.style.read_text())["home"]["home-page"], -1)
+        self.assertEqual(tomllib.loads(self.style.read_text())["home"]["home-page"], 1)
         home.restore(self.root)
         self.assertEqual(self.style.read_bytes(), original)
 
@@ -112,19 +112,40 @@ class HomeTest(unittest.TestCase):
         (self.widgets / home.APPS).write_bytes(b"old tile")
         self.install()
         self.assertEqual(tomllib.loads(self.style.read_text())["gestures"],
-                         {"swipe-up": "none", "swipe-down": "notifications"})
+                         {"swipe-up": home.PANEL, "swipe-down": "notifications"})
         self.style.write_text(self.style.read_text().replace("notifications", "quick-settings"))
         self.install()
         home.restore(self.root)
         self.assertEqual(tomllib.loads(self.style.read_text())["gestures"],
                          {"swipe-up": "OldDrawer.owl", "swipe-down": "quick-settings"})
 
-    def test_leave_an_existing_wallpaper_alone(self):
-        (self.widgets / home.BLANK).write_bytes(b"mine")
+    def test_upgrade_from_full_screen_preserves_the_original_gesture(self):
+        original = self.style.read_bytes() + b'[gestures]\nswipe-up = "Before.owl"\n'
+        (self.layout.parent / home.BACKUP).write_bytes(b"original layout")
+        (self.style.parent / home.STYLE_BACKUP).write_bytes(original)
+        (self.style.parent / home.FACE_BACKUP).write_bytes(original)
+        self.style.write_bytes(b'[home]\nhome-page = -1\n[gestures]\nswipe-up = "none"\n')
+        (self.widgets / home.APPS).write_text('face "Apps" {}')
+        blank = self.widgets / "logos-blank.owl"
+        blank.write_bytes(b"old wallpaper")
+        self.install()
+        self.install()
+        self.assertFalse(blank.exists())
+        self.assertEqual((self.widgets / ".removed/logos" / blank.name).read_bytes(), b"old wallpaper")
+        self.assertTrue((self.widgets / home.APPS).read_text().startswith('widget "Apps"'))
+        self.assertEqual((self.widgets / home.PANEL).read_bytes(), (app / home.PANEL).read_bytes())
+        self.assertEqual(tomllib.loads(self.style.read_text())["gestures"]["swipe-up"], home.PANEL)
+        home.restore(self.root)
+        self.assertEqual(tomllib.loads(self.style.read_text())["gestures"]["swipe-up"], "Before.owl")
+        self.assertFalse((self.widgets / home.PANEL).exists())
+        self.assertFalse(blank.exists())
+
+    def test_leave_an_existing_panel_alone(self):
+        (self.widgets / home.PANEL).write_bytes(b"mine")
         with self.assertRaises(FileExistsError):
             self.install()
         home.restore(self.root)
-        self.assertEqual((self.widgets / home.BLANK).read_bytes(), b"mine")
+        self.assertEqual((self.widgets / home.PANEL).read_bytes(), b"mine")
 
     def test_unmanaged_apps_widget_is_preserved_on_upgrade(self):
         (self.layout.parent / home.BACKUP).write_bytes(b"before tasks")
@@ -136,15 +157,18 @@ class HomeTest(unittest.TestCase):
 
     def test_tasks_face_left_of_apps(self):
         layout = tomllib.loads((app / "layout.toml").read_text())
-        left, page, right = layout["page"]
+        left, page = layout["page"]
         self.assertEqual(left, {"face": "logos.owl"})
-        self.assertEqual(page, {"face": home.APPS})
-        self.assertEqual(right, {"face": home.BLANK})
-        self.assertIn("page: -1", (app / home.APPS).read_text())
-        self.assertIn("page: 0", (app / home.BLANK).read_text())
+        self.assertEqual(page["tiles"], [{"widget": home.APPS, "w": 6, "h": 4, "x": 0, "y": 0}])
+        tile = (app / home.APPS).read_text()
+        self.assertTrue(tile.startswith('widget "Apps"'))
+        self.assertIn("page: 1", tile)
+        self.assertIn("size: 6x4", tile)
+        for action in ("Input", "android.calls", "post(", "@TOKEN@"):
+            self.assertNotIn(action, tile)
         widget = (app / "logos.owl").read_bytes()
         self.assertTrue(widget.startswith(b'face "Nextcloud Tasks"'))
-        self.assertIn(b"page: -2", widget)
+        self.assertIn(b"page: 0", widget)
         self.assertIn(b"screenInset", widget)
         self.assertNotIn(b"minSize:", widget)
         self.assertNotIn(b"cmd(", widget)
@@ -152,18 +176,25 @@ class HomeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             home.render(widget, b'bad "inject"')
 
-    def test_only_enter_can_request_a_call(self):
-        widget = (app / home.APPS).read_text()
-        self.assertTrue(widget.startswith('face "Apps"'))
-        for action in ('ask(', 'speech(', 'launcher(', 'run(', 'calls(', 'url(', ' persist'):
-            self.assertNotIn(action, widget)
-        self.assertIn("android.calls", widget)
-        self.assertIn('startsWith(lower(q), "call ")', widget)
-        self.assertIn("len(hits) == 1 ? hits[0] : null", widget)
-        self.assertIn("rank(drawer.apps", widget)
-        self.assertEqual(widget.count('"call ${tick} ${selected.target}"'), 1)
-        self.assertIn('"call ${tick} ${selected.target}"', widget.split("onSubmit:")[1])
-        self.assertIn('"check ${tick} ${selected.target}"', widget.split("onSubmit:")[0])
+    def test_swipe_up_search_and_direct_call(self):
+        panel = (app / home.PANEL).read_text()
+        self.assertTrue(panel.startswith('panel "Logos search"'))
+        self.assertIn("keyboard: true", panel)
+        for action in ('ask(', 'speech(', 'launcher(', 'run(', 'calls(', 'url(', ' persist', 'take(50)', 'chosen'):
+            self.assertNotIn(action, panel)
+        self.assertIn('startsWith(lower(query), "call ")', panel)
+        self.assertIn("android.calls", panel)
+        self.assertIn('needle == "" ? contacts', panel)
+        for offset in range(1000, 5000, 1000):
+            self.assertIn(f"drop(matches, {offset})", panel)
+        self.assertIn("rank(contacts, needle)", panel)
+        self.assertIn('let best = needle == "" ? null : matches[0]', panel)
+        self.assertIn("rank(drawer.apps", panel)
+        submit = panel.split("onSubmit:")[1].split("on query")[0]
+        self.assertIn('value == query && needle != "" && !pending', submit)
+        self.assertIn('"call ${tick} ${best.contact} ${number}"', submit)
+        self.assertNotIn("check ", submit)
+        self.assertIn('"call ${tick} ${person.contact} ${n}"', panel.split("onTap:")[1])
 
     def test_app_rows(self):
         widget = (app / home.APPS).read_text()
@@ -173,8 +204,8 @@ class HomeTest(unittest.TestCase):
         self.assertEqual([re.findall(r'id: "([^"]+)"', row) for row in rows], [
             ["com.aurora.store", "org.fdroid.fdroid", "com.machiav3lli.fdroid",
              "dev.nixup.manager", "io.github.muntashirakon.AppManager", "com.byarchitect.operator"],
-            ["com.byarchitect.dejavu", "com.byarchitect.linkstow", "im.vector.app", "io.element.android.x"],
-            ["com.onlyoffice.documents", "com.nextcloud.client", "app.rufin.rufin"],
+            ["com.byarchitect.dejavu", "im.vector.app", "io.element.android.x"],
+            ["com.onlyoffice.documents", "com.nextcloud.client", "app.rufin.rufin", "com.byarchitect.linkstow"],
         ])
 
     def test_no_symlink_writes(self):
@@ -213,7 +244,7 @@ class PairingTest(unittest.IsolatedAsyncioTestCase):
         other = Path(self.enterContext(tempfile.TemporaryDirectory()))
         _, token = bridge.pairing(state)
         _, tasks = bridge.pairing(other)
-        widget = home.render((app / home.APPS).read_bytes(), (state / "pair").read_bytes()).decode()
+        widget = home.render((app / home.PANEL).read_bytes(), (state / "pair").read_bytes()).decode()
         self.assertNotIn(tasks, widget)
         self.assertIn("Bearer " + token, widget)
         self.assertEqual(widget.count((state / "pair").read_text().split()[0]), 2)

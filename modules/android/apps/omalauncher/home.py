@@ -18,8 +18,9 @@ LAYOUT = "layout.toml"
 STYLE = "style.toml"
 STYLE_BACKUP = ".style.before-matrix"
 APPS = "logos-apps.owl"
-BLANK = "logos-blank.owl"
-SEARCH_BACKUP = ".style.before-search"
+PANEL = "logos-search.owl"
+SEARCH_BACKUP = ".style.before-drawer"
+FACE_BACKUP = ".style.before-search"
 TASKS = "logos.owl"
 PAGE_KEYS = ("home-page", "empty-page-left", "empty-page-right")
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
@@ -128,7 +129,7 @@ def page_style(current, source, gestures=None):
     return result
 
 
-def install(tasks, apps, blank, layout, page_settings, root=APP):
+def install(tasks, apps, panel, layout, page_settings, root=APP):
     with directory(root) as app, directory("files", app) as files, \
             directory("home", files) as home, directory("widgets", files) as widgets, \
             directory("style", files) as style:
@@ -140,8 +141,8 @@ def install(tasks, apps, blank, layout, page_settings, root=APP):
             raise ValueError("Unexpected Home configuration size")
         updated = page_style(current, page_settings, page_settings)
         first_search = read(style, SEARCH_BACKUP) is None
-        if first_search and read(widgets, BLANK) is not None:
-            raise FileExistsError("Refusing to overwrite an unmanaged wallpaper face")
+        if first_search and read(widgets, PANEL) is not None:
+            raise FileExistsError("Refusing to overwrite an unmanaged search panel")
         # Phones with the old tasks-only preset already have a layout backup.
         first_apps_install = read(style, STYLE_BACKUP) is None
         if first_apps_install and read(widgets, APPS) is not None:
@@ -152,17 +153,21 @@ def install(tasks, apps, blank, layout, page_settings, root=APP):
             publish(home, BACKUP, original)
         if first_apps_install:
             publish(style, STYLE_BACKUP, current)
+        # The full-screen preset already saved the user's original swipe-up.
+        previous = read(style, FACE_BACKUP)
         if first_search:
-            # On upgrades swipe-up may have changed since the first tile install.
-            publish(style, SEARCH_BACKUP, current)
-        publish(widgets, BLANK, blank)
+            publish(style, SEARCH_BACKUP, current if previous is None else previous)
+        publish(widgets, PANEL, panel)
         publish(widgets, APPS, apps)
         publish(widgets, TASKS, tasks)
         with archive(widgets) as saved:
             move(widgets, saved, STOCK)
+            if previous is not None:
+                move(widgets, saved, ("logos-blank.owl",))
+                os.unlink(FACE_BACKUP, dir_fd=style)
         publish(style, STYLE, updated)
         # Omalauncher debounces OWL changes for 200 ms. Let it register the
-        # new widget and the change from tile to face before reading the layout.
+        # new panel and the change from face to tile before reading the layout.
         if original != layout:
             time.sleep(1)
         publish(home, LAYOUT, layout)
@@ -184,8 +189,8 @@ def restore(root=APP):
                     before = page_style(current, before, search)
                 publish(style, STYLE, before)
                 if search is not None:
-                    if read(widgets, BLANK) is not None:
-                        os.unlink(BLANK, dir_fd=widgets)
+                    if read(widgets, PANEL) is not None:
+                        os.unlink(PANEL, dir_fd=widgets)
                     os.unlink(SEARCH_BACKUP, dir_fd=style)
                 if read(widgets, APPS) is not None:
                     os.unlink(APPS, dir_fd=widgets)
@@ -213,7 +218,7 @@ if __name__ == "__main__":
         sources = Path("/etc/omalauncher")
         template = (sources / "widgets" / TASKS).read_bytes()
         apps = (sources / "widgets" / APPS).read_bytes()
-        blank = (sources / "widgets" / BLANK).read_bytes()
+        panel = (sources / "widgets" / PANEL).read_bytes()
         layout = (sources / "home/layout.toml").read_bytes()
         page_settings = (sources / "style" / STYLE).read_bytes()
         while True:
@@ -223,7 +228,7 @@ if __name__ == "__main__":
                 with directory("/var/lib/logos-calls") as state:
                     calls = read(state, "pair")
                 if pair and calls:
-                    install(render(template, pair), render(apps, calls), blank, layout, page_settings)
+                    install(render(template, pair), apps, render(panel, calls), layout, page_settings)
                     break
             except FileNotFoundError:
                 pass  # Service startup, first unlock or first launch.

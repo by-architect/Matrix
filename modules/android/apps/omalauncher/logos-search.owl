@@ -1,0 +1,151 @@
+panel "Logos search" {
+  meta { owl: 29 }
+  keyboard: true
+  source drawer = android.drawer
+  source phone = android.calls
+  source tick = clock every 1s
+  state pending = false
+  state reply = 0
+  state notice = ""
+
+  // Keep the space after the command. It opens the entire phone book.
+  let calling = startsWith(lower(query), "call ")
+  let needle = trim(calling ? drop(query, 5) : query)
+  let apps = calling ? [] : needle == "" ? (drawer.apps ?? []) : rank(drawer.apps ?? [], needle)
+  let contacts = phone.contacts ?? []
+  let digits = replace(replace(replace(replace(replace(replace(needle, " ", ""), "+", ""), "-", ""), "(", ""), ")", ""), ".", "")
+  let numeric = calling && match(digits, "^[0-9]+$") != null
+
+  // A number search ranks individual numbers so Enter never picks a different
+  // number on the same contact. Exact matches come before prefixes and fragments.
+  let byNumber = !numeric ? [] : flatten(contacts.filter(p => p.dial.any(n => contains(n, digits))).map(p =>
+    p.dial.filter(n => contains(n, digits)).map(n =>
+      {contact: p.contact, name: p.name, dial: [n], plain: replace(n, "+", "")})), 1)
+    .sortBy(hit => hit.plain == digits ? 0 : startsWith(hit.plain, digits) ? 1 : 2)
+  let matches = !calling ? [] : needle == "" ? contacts : numeric ? byNumber : rank(contacts, needle)
+  let best = needle == "" ? null : matches[0]
+  let number = best.dial[0]
+  let canCall = phone.contactsGranted && phone.canCall && !pending
+  let ready = canCall && best != null && match(number, "^[+]?[0-9]{7,15}$") != null
+  let headers = {Authorization: "Bearer @TOKEN@"}
+
+  enter: calling ? (ready ? "Call" : "") : needle != "" && len(apps) > 0 ? "Open" : ""
+  onSubmit: {
+    if value == query && needle != "" && !pending {
+      if calling {
+        if ready {
+          pending = true
+          notice = "Calling…"
+          reply = 0
+          reply = post("https://127.0.0.1:18762/contact", "call ${tick} ${best.contact} ${number}", headers, pin: "@PIN@")
+        }
+      } else if len(apps) > 0 {
+        open(apps[0].key)
+      }
+    }
+  }
+
+  on query { if value != "" && !pending { notice = "" } }
+  on reply {
+    if value != 0 {
+      pending = false
+      let result = value.out.result ?? ""
+      if result == "started" {
+        notice = ""
+        close()
+      } else if result == "busy" {
+        notice = "Wait a few seconds before calling again."
+      } else if result == "expired" {
+        notice = "Request expired. Search again."
+      } else if result == "contact" || result == "database" {
+        notice = "Could not verify this saved number."
+      } else if result == "focus" {
+        notice = "Unlock the phone and return to Home."
+      } else if result == "permissions" {
+        notice = "Allow Contacts and Phone for Omalauncher."
+      } else {
+        notice = "Call unconfirmed. Check the phone before retrying."
+      }
+    }
+  }
+
+  component ContactRow(person) {
+    Column {
+      fill: width
+      gap: 2
+      for n in person.dial key n {
+        let highlighted = person.contact == best.contact && n == number
+        let valid = match(n, "^[+]?[0-9]{7,15}$") != null
+        Row {
+          fill: width
+          align: center
+          padding: 12
+          radius: 12
+          background: highlighted ? alpha(accent, 0.18) : transparent
+          onTap: {
+            if canCall && valid {
+              pending = true
+              notice = "Calling…"
+              reply = 0
+              reply = post("https://127.0.0.1:18762/contact", "call ${tick} ${person.contact} ${n}", headers, pin: "@PIN@")
+            }
+          }
+          Text { text: person.name; weight: 1; maxLines: 2 }
+          Text { text: n; color: valid ? accent : muted }
+        }
+      }
+    }
+  }
+
+  Column {
+    fill: true
+    padding: [12, 6]
+    gap: 8
+    if calling {
+      Column {
+        weight: 1
+        fill: width
+        lazy: true
+        reverse: true
+        // OWL limits each loop to 1,000. Android supplies up to 5,000 contacts.
+        for p in matches key "${p.contact} ${p.dial[0]}" { ContactRow { person: p } }
+        for p in drop(matches, 1000) key p.contact { ContactRow { person: p } }
+        for p in drop(matches, 2000) key p.contact { ContactRow { person: p } }
+        for p in drop(matches, 3000) key p.contact { ContactRow { person: p } }
+        for p in drop(matches, 4000) key p.contact { ContactRow { person: p } }
+      }
+      if !phone.contactsGranted || !phone.canCall {
+        Text { text: "Allow Contacts and Phone for Omalauncher."; color: red }
+      } else if len(matches) == 0 {
+        Text { text: "No matching contacts"; style: muted }
+      } else if needle == "" {
+        Text { text: "Tap a number to call or type a name"; style: muted }
+      } else if ready {
+        Text { text: "Enter calls ${best.name} · ${number}"; color: accent }
+      } else if !pending {
+        Text { text: "This number cannot be called."; color: red }
+      }
+    } else {
+      Grid {
+        weight: 1
+        lazy: true
+        columns: max(1, floor(((screenWidth ?? 400) - 24) / 76))
+        reverse: needle != ""
+        for item, i in apps key item.key {
+          Column {
+            fill: width
+            align: center
+            padding: 6
+            radius: 12
+            background: i == 0 && needle != "" ? alpha(accent, 0.18) : transparent
+            onTap: open(item.key)
+            Image { src: item.icon; size: 44; label: item.label }
+            Text { text: item.name; fontSize: 12; align: center; minLines: 2; maxLines: 2 }
+          }
+        }
+      }
+      if len(apps) == 0 { Text { text: "No matching apps"; style: muted } }
+    }
+    if notice != "" { Text { text: notice; style: small } }
+  }
+}

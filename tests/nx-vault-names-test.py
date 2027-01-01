@@ -692,7 +692,7 @@ class VaultNames(unittest.TestCase):
            assert phone.systemd.services.logos-calls.serviceConfig.DynamicUser;
            assert !(phone.systemd.services.logos-calls.serviceConfig ? LoadCredential);
            assert phone.systemd.services.logos-dial.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/dial.py";
-           assert phone.environment.etc."omalauncher/widgets/logos-blank.owl".text != "";
+           assert phone.environment.etc."omalauncher/widgets/logos-search.owl".text != "";
            assert lib.all (file: phone.environment.etc."logos-tasks/${file}.py".text != "") [ "dial" "calls" "pairing" ];
            assert phone.systemd.services.logos-home.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/home.py";
            assert !(lib.hasInfix "/private/sample" (builtins.toJSON phone.environment.etc));
