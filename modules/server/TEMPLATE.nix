@@ -12,6 +12,9 @@
 #   services.t3code.projectHosts = [ "workstation" ];
 # Include the local host name. The project image loads after activation
 # and on first use. Check it with journalctl -b -u matrix-project-shell-image.
+# Run `pm --pick` on the host to open a project in tmux. Add other project
+# hosts to the list to include their checkouts over SSH. New branch windows
+# run `pm shell codex resume --last` beside a host shell.
 #   services.t3code.skillPool = ../../matrix/skills;
 # This folder offers one public SKILL.md per skill. Run `pm shell skill` once
 # in the project to choose which ones Codex and Claude can edit. Stop and
