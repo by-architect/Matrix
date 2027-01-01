@@ -126,6 +126,18 @@ def wifi(known, hotspots):
     return links
 
 
+def autoconnect():
+    choice = STORE / "autoconnect"
+    if choice.exists():
+        return choice.read_text().strip() != "off"
+    return os.environ.get("MATRIX_PROTON_AUTOCONNECT", "on") != "off"
+
+
+def clear_guard():
+    # Idempotent even when the policy was already off at boot.
+    run("nft", "-f", "-", data="add table inet matrix_proton\ndelete table inet matrix_proton\n")
+
+
 def guard(links, tunnel=False):
     # Replace the entire table in one transaction. Trust leases expire if the
     # watcher stops. Default-deny wl* even before a new radio is enumerated.
@@ -172,26 +184,41 @@ def connected():
 
 def publish(state, mode, ready):
     write(STATE, json.dumps(dict(kind="wireguard", proton=True, name="Proton",
-          interface=DEVICE, state=state, mode=mode, ready=ready,
+          interface=DEVICE, state=state, mode=mode, ready=ready, autoconnect=autoconnect(),
           chain="this machine → Proton VPN → internet")), 0o644)
 
 
 def reconcile(action, name, directory, suffix, hotspots):
+    direct = RUN / "direct"
     if action == "remove":
         if LINK.exists() and ACTIVE.exists():
             run("wg-quick", "down", str(ACTIVE))
-        run("nft", "delete", "table", "inet", "matrix_proton")
-        for path in (STATE, ACTIVE, RUN / "manual", RUN / "paused"):
+        clear_guard()
+        for path in (STATE, ACTIVE, RUN / "manual", RUN / "paused", direct):
             path.unlink(missing_ok=True)
-        return
-    if action == "guard":
-        guard({})
         return
     manual = RUN / "manual"
     paused = RUN / "paused"
-    if action == "reset":
-        guard({}, LINK.exists() or manual.exists())
+    choice = STORE / "autoconnect"
+    if action in ("autoconnect-on", "autoconnect-off", "autoconnect-default"):
+        if action == "autoconnect-default":
+            choice.unlink(missing_ok=True)
+        else:
+            write(choice, action.removeprefix("autoconnect-") + "\n")
         paused.unlink(missing_ok=True)
+    auto = autoconnect()
+    if auto or action == "connect":
+        direct.unlink(missing_ok=True)
+    if auto and action.startswith("autoconnect-"):
+        # Restore the guard before querying NetworkManager, even if it fails.
+        guard({}, LINK.exists())
+    if action in ("guard", "reset"):
+        if auto or manual.exists():
+            guard({}, LINK.exists() or manual.exists())
+        if action == "reset":
+            paused.unlink(missing_ok=True)
+        return
+    if action == "check" and direct.exists():
         return
     if action in ("refresh", "connect"):
         refresh(name)
@@ -203,25 +230,32 @@ def reconcile(action, name, directory, suffix, hotspots):
         manual.unlink(missing_ok=True)
         paused.touch()
 
-    links = wifi(trusted(directory, suffix), hotspots)
+    links = wifi(trusted(directory, suffix), hotspots) if auto else {}
     required = False in links.values()
     if not required:
         paused.unlink(missing_ok=True)
-    mode = "manual" if manual.exists() else "auto"
+    mode = "manual" if manual.exists() else ("auto" if auto else "direct")
     want = manual.exists() or (required and not paused.exists())
-    guard(links, want and ready)
+    if auto or want:
+        guard(links, want and ready)
     exists = LINK.exists()
     if exists and not ACTIVE.exists():
         raise ValueError("Unmanaged interface")
     if exists and (not want or not ready or ACTIVE.read_bytes() != PROFILE.read_bytes()):
         run("wg-quick", "down", str(ACTIVE))
         exists = False
+    if not auto and not want:
+        # Tear the tunnel down first. A manual session retains its own guard.
+        if not direct.exists():
+            clear_guard()
     if not want or not ready:
         ACTIVE.unlink(missing_ok=True)
     if action == "connect" and not ready:
         raise ValueError("Missing profile")
     if not want:
         publish("blocked" if required else "off", mode, ready)
+        if not auto:
+            direct.touch()
         return
     if not ready:
         publish("missing", mode, False)

@@ -11,6 +11,10 @@ printer.mkApp (help // {
   text = ''
     if help_wanted "$@"; then help_output "$@"; exit 0; fi
 
+    auto_status() {
+      jq -r '"Auto-connect  " + (if .autoconnect == true then "on" elif .autoconnect == false then "off" else "unknown" end)' <<< "$1"
+    }
+
     status() {
       local state
       state="$(cat "$STATE" 2>/dev/null || echo '{"proton":true,"state":"unknown","ready":false}')"
@@ -22,12 +26,18 @@ printer.mkApp (help // {
         local other
         other="$("$OPENVPN" status --json)"
         if jq -e '.state != "off"' <<< "$other" >/dev/null; then
-          if [ "''${1:-}" = --json ]; then jq '.proton = true' <<< "$other"; else "$OPENVPN" status; fi
+          if [ "''${1:-}" = --json ]; then
+            jq --argjson policy "$state" '.proton = true | .autoconnect = $policy.autoconnect' <<< "$other"
+          else
+            "$OPENVPN" status
+            auto_status "$state"
+          fi
           return
         fi
       fi
       if [ "''${1:-}" = --json ]; then jq . <<< "$state"; return; fi
       jq -r '"Proton VPN  " + .state + "  " + (.mode // "")' <<< "$state"
+      auto_status "$state"
       if ! jq -e '.ready' <<< "$state" >/dev/null; then
         warn "No usable Proton WireGuard profile. Check the vault item and run matrix vault pull."
       fi
@@ -42,6 +52,14 @@ printer.mkApp (help // {
 
     case "''${1:-}" in
       ""|status) status "''${2:-}" ;;
+      autoconnect)
+        case "''${2:-}" in
+          on|off|default)
+            systemctl start "matrix-proton-autoconnect-$2.service"
+            status ;;
+          ""|status) status ;;
+          *) fail "Use autoconnect on, off or default."; exit 1 ;;
+        esac ;;
       connect|proton)
         systemctl start matrix-proton-connect.service || {
           status
@@ -55,7 +73,7 @@ printer.mkApp (help // {
         status ;;
       *)
         if [ -n "$OPENVPN" ]; then exec "$OPENVPN" "$@"; fi
-        fail "Use connect, disconnect or status."
+        fail "Use connect, disconnect, autoconnect or status."
         exit 1 ;;
     esac
   '';

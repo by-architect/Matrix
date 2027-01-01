@@ -417,7 +417,8 @@ let
       section = "Proton VPN";
       items = [
         { action = "connect"; desc = "Use Proton even on a trusted network until disconnect or reboot"; }
-        { action = "disconnect"; desc = "Stop the VPN. Untrusted Wi-Fi stays blocked until reconnect or a network change"; }
+        { action = "disconnect"; desc = "Stop the VPN. With auto-connect on, direct access on untrusted Wi-Fi stays blocked"; }
+        { action = "autoconnect on|off|default"; desc = "Protect untrusted Wi-Fi, allow direct traffic, or restore the host default"; }
         { action = "status [--json]"; desc = "Show profile availability and connection state"; }
       ];
     }] ++ lib.optionals vpnEnabled config.programs.matrix-vpn.help.help;
@@ -505,7 +506,7 @@ let
           { action = "knock"; desc = "Who was turned away by the firewall or the tailnet's rules, and at which ports"; }
           { action = "sessions"; desc = "Who is logged in to this host right now, and from where"; }
           { action = "sudo"; desc = "What was run as root, and what sudo refused"; }
-          { action = "vpn <command>"; desc = if cfg.protonProfile != null then "Proton VPN connect, disconnect and status" else "OpenVPN: up <file.ovpn>, down, status and the rest"; }
+          { action = "vpn <command>"; desc = if cfg.protonProfile != null then "Proton VPN connect, disconnect, autoconnect and status" else "OpenVPN: up <file.ovpn>, down, status and the rest"; }
           { action = "tor <command>"; desc = "Tor for everything: on, off, first, last, status and the rest"; }
         ];
       }
