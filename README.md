@@ -280,6 +280,8 @@ The `securityUpdates` field reports whether automatic security updates are pause
 
 Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
 
+Run `matrix monitor --caffeine --host logos --json` to follow one device. Matrix checks DMS idle inhibition on desktops and the screen timeout on Android every eight seconds. It reads the current device locally and uses one SSH connection for a permitted remote device. Each JSON line contains `host` and `caffeine` (`true`, `false` or `null` when unavailable). Clear the indicator when the stream ends. Add `--demo` for one offline sample.
+
 #### File activity across machines
 
 Run `matrix monitor --tab files --json` to follow FCT on this machine and permitted NixOS hosts over Matrix's SSH connections. Use `matrix monitor --tab files --json --demo` for an offline preview. The local `--bar` stream remains independent.

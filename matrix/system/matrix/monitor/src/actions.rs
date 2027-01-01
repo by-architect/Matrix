@@ -734,6 +734,10 @@ pub fn android(id: &str) -> Option<&'static Def> {
     ANDROID.iter().find(|d| d.id == id)
 }
 
+pub fn android_caffeine(timeout: &str) -> Option<bool> {
+    timeout.trim().parse::<u64>().ok().map(|t| t >= 86_400_000)
+}
+
 /// Where a phone's switches are, from what android.sh's "state" said (the
 /// settings behind them and a few more, as key=value), and what it has.
 pub fn android_now(kv: &HashMap<String, String>) -> (HashMap<String, String>, HashSet<String>) {
@@ -772,7 +776,7 @@ pub fn android_now(kv: &HashMap<String, String>) -> (HashMap<String, String>, Ha
         "" => None,
         _ => Some("auto"),
     });
-    put("caffeine", onoff(num("screen_off_timeout").map(|t| t >= 86_400_000)));
+    put("caffeine", onoff(android_caffeine(get("screen_off_timeout"))));
     put("adb-network", onoff(kv.contains_key("adb_tcp_port").then(|| num("adb_tcp_port").unwrap_or(0) > 0)));
     put("hotspot", onoff(num("hotspot").map(|n| n > 0)));
     let saver = get("data_saver").to_lowercase();
