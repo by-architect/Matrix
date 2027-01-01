@@ -71,6 +71,9 @@
   # android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
   # Stage a face in Nixup's /etc/omalauncher without changing the app's layout.
   # programs.omalauncher.files."widgets/clock.owl" = builtins.readFile ./clock.owl;
+  # For both launchers and a sample clock, use this single import instead.
+  # imports = [ ../modules/android/apps/omalauncher/logos.nix ];
+  # On a migrated phone, select it with matrix config PHONE omalauncher/logos.
 
   # Apps from their developers' own releases (GitHub, GitLab, Codeberg, Forgejo), as Obtainium does.
   android.packages.obtainium = [

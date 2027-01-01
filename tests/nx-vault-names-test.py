@@ -600,6 +600,48 @@ class VaultNames(unittest.TestCase):
         self.assertEqual(code, int(fail), self.message)
         self.assertNotIn("hidden sample", self.message)
 
+    def test_launcher_and_helper_on_already_migrated_hosts(self):
+        for name, system in (("nebuchadnezzar", "nixos"), ("logos", "android")):
+            modules = {} if system == "nixos" else {
+                "modules/android/apps/kvaesitso": {"enabled": True, "options": {}}
+            }
+            doc = {"version": 2, "hostNix": "{ ... }: { }", "host": {}, "user": {"name": "example"},
+                   "machine": {"system": system, "architecture": "aarch64" if modules else "x86_64"},
+                   "modules": modules}
+            self.add("host-" + name, fields=self.fields(user="example", settings=json.dumps(doc)))
+        self.cli("pull")
+        helper = {"enabled": True, "options": {"matrix": {"systemHelper": {"androidUi": ["logos"]}}}}
+        self.config("nebuchadnezzar", "system-helper", stdin=json.dumps(helper))
+        self.config("logos", "omalauncher/logos", stdin='{"enabled":true,"options":{}}')
+        writes = list(self.writes)
+        for name in ("nebuchadnezzar", "logos"):
+            with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST=name, MATRIX_CONFIG_REPO=str(ROOT)):
+                self.cli("pull")
+                self.cli("pull")
+        self.assertEqual(self.writes, writes)
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          module = hostName: system: import ./matrix/helpers/configured-host.nix {
+            inherit lib hostName system;
+          };
+          laptop = module "nebuchadnezzar" "nixos" {};
+          old = "de.mm20.launcher2.release";
+          phone = (lib.evalModules {
+            specialArgs.pkgs.fdroid.de.mm20.launcher2.release = old;
+            modules = [ (module "logos" "android") {
+              options.matrix.machine = lib.mkOption { type = lib.types.attrs; };
+              options.environment.etc = lib.mkOption { type = lib.types.attrs; };
+              options.android = lib.mkOption { type = lib.types.attrsOf lib.types.anything; };
+            } ];
+          }).config;
+        in assert laptop.matrix.systemHelper.androidUi == [ "logos" ];
+           assert phone.android.packages.fdroid == [ old ];
+           assert phone.android.apps.${old}.defaultFor == [];
+           assert phone.android.apps."dev.omalauncher".defaultFor == [ "home" ];
+           assert phone.environment.etc."omalauncher/widgets/logos.owl".text != "";
+           "ok" """
+        self.assertEqual(evaluate(expr, self.cache), "ok")
+
     def test_config_pick_selects_only_compatible_paths_and_can_cancel(self):
         self.add("host-nebuchadnezzar", fields=self.fields(user="example", password="hidden sample"))
         run = subprocess.run

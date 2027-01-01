@@ -548,7 +548,7 @@ Insert `adb` after the phone name to use the builder's existing ADB server on lo
 
 The same fixed checks work over either connection. Nixup logs return the last 350 lines for selected services. The phone must already permit `su` for the selected login to read protected information. See the [command guide](matrix/shell-skills/system-helper/SKILL.md#read-only-android-diagnostics) for allowed checks, manual SSH and ADB equivalents and Linux kernel diagnostics. Keep private logs out of shared reports.
 
-**Android screenshots and launcher checks** are off by default. The computer hosting the config shell must list the phone in `matrix.systemHelper.androidUi`, and the usual access rules still apply. Nebuchadnezzar enables these checks for Logos. Rebuild the computer and reopen the config shell after changing this list.
+**Android screenshots and launcher checks** are off by default. The computer hosting the config shell must list the phone in `matrix.systemHelper.androidUi`, and the usual access rules still apply. On a migrated computer, run `matrix config nebuchadnezzar system-helper` and include `"logos"` in `options.matrix.systemHelper.androidUi`. Keep the module enabled. Rebuild the computer and reopen the config shell after changing this list.
 
 ```sh
 system-helper --host logos launcher
@@ -2260,7 +2260,9 @@ Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.co
 Nixup installs stable GitHub releases and checks the developer's signing certificate.
 Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
 
-Edit [Logos's launcher files](hosts/logos/omalauncher.nix) to prepare an OWL face or TOML settings.
+For an already migrated phone, run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. This selects the [Logos launcher module](modules/android/apps/omalauncher/logos.nix) with both apps and the fallback rule in one place. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
+
+Edit the launcher module to prepare an OWL face or TOML settings.
 Each key under `programs.omalauncher.files` is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
 
 ```nix

@@ -87,8 +87,7 @@ in
     # ../../modules/android/apps/zorinconnect
     ../../modules/android/apps/disky
     ../../modules/android/apps/calendula
-    ../../modules/android/apps/kvaesitso
-    ../../modules/android/apps/omalauncher
+    ../../modules/android/apps/omalauncher/logos.nix  # Omalauncher with Kvaesitso as a fallback
     ../../modules/android/apps/aves-libre
     ../../modules/android/apps/chatlaunch
     ../../modules/android/apps/etchdroid
@@ -208,9 +207,6 @@ in
     ../../modules/android/services/mpd             # MPD, in place of the MPD app (settings in section 5)
   ];
 
-  # Keep Kvaesitso installed as a fallback while Omalauncher handles Home.
-  android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
-
   # ── Secrets, from the vault ─────────────────────────────────────────────
   # Every secret this phone's modules take, set straight from the vault: nx-vault fetches it before every
   # build, on the machine that builds this phone. (The app backups' password and the calendars' login are read
@@ -249,8 +245,7 @@ in
   # build after installs it and brings its data back from the backup.
 
   # ==== 2. App settings ========================================================================
-  # Stage the launcher sources in Nixup without selecting a layout.
-  programs.omalauncher.files = import ./omalauncher.nix;
+  # Each app's settings live in its module above.
 
   # ==== 3. System settings =====================================================================
   # Android's own settings; a phone without what one needs is told while building, and skipped.
