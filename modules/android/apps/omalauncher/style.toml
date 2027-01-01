@@ -1,7 +1,8 @@
 [home]
-home-page = 1
+home-page = -1
 empty-page-left = false
-empty-page-right = true
+empty-page-right = false
+recent-apps = false
 
 [gestures]
-swipe-up = "logos-search.owl"
+swipe-up = "none"

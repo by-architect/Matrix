@@ -1,6 +1,12 @@
-panel "Logos search" {
+face "Search" {
   meta { owl: 29 }
-  keyboard: true
+  page: 0
+  background: alpha(background, 0.93)
+  padding: 16
+  fps: 10
+  state queryText = ""
+  state lastSeen = 0
+  state dwell = 0
   source drawer = android.drawer
   source phone = android.calls
   source tick = clock every 1s
@@ -9,8 +15,8 @@ panel "Logos search" {
   state notice = ""
 
   // Keep the space after the command. It opens the entire phone book.
-  let calling = startsWith(lower(query), "call ")
-  let needle = trim(calling ? drop(query, 5) : query)
+  let calling = startsWith(lower(queryText), "call ")
+  let needle = trim(calling ? drop(queryText, 5) : queryText)
   let apps = calling ? [] : needle == "" ? (drawer.apps ?? []) : rank(drawer.apps ?? [], needle)
   let contacts = phone.contacts ?? []
   let digits = replace(replace(replace(replace(replace(replace(needle, " ", ""), "+", ""), "-", ""), "(", ""), ")", ""), ".", "")
@@ -29,28 +35,28 @@ panel "Logos search" {
   let ready = canCall && best != null && match(number, "^[+]?[0-9]{7,15}$") != null
   let headers = {Authorization: "Bearer @TOKEN@"}
 
-  enter: calling ? (ready ? "Call" : "") : needle != "" && len(apps) > 0 ? "Open" : ""
-  onSubmit: {
-    if value == query && needle != "" && !pending {
-      if calling {
-        if ready {
-          pending = true
-          notice = "Calling…"
-          reply = 0
-          reply = post("https://127.0.0.1:18762/contact", "call ${tick} ${best.contact} ${number}", headers, pin: "@PIN@")
-        }
-      } else if len(apps) > 0 {
-        open(apps[0].key)
+  // A face and its neighbours run sources, but only a visible page draws
+  // frames. Wait through a short swipe before opening the focusable screen.
+  // Its own frames keep the latch set, so Back can dismiss it.
+  every frame {
+    if tick - lastSeen > 1 { dwell = 0 }
+    lastSeen = tick
+    if dwell < 0.4 {
+      dwell = dwell + dt
+      if dwell >= 0.4 {
+        queryText = ""
+        notice = ""
+        screen()
       }
     }
   }
 
-  on query { if value != "" && !pending { notice = "" } }
   on reply {
     if value != 0 {
       pending = false
       let result = value.out.result ?? ""
       if result == "started" {
+        queryText = ""
         notice = ""
         close()
       } else if result == "busy" {
@@ -59,8 +65,16 @@ panel "Logos search" {
         notice = "Request expired. Search again."
       } else if result == "contact" || result == "database" {
         notice = "Could not verify this saved number."
+      } else if result == "locked" {
+        notice = "Unlock the phone before calling."
       } else if result == "focus" {
-        notice = "Unlock the phone and return to Home."
+        notice = "Omalauncher needs to be in front."
+      } else if result == "unknown" {
+        notice = "Android did not report the active app or lock state."
+      } else if result == "ready" {
+        notice = "Ready. No call placed."
+      } else if result == "unavailable" {
+        notice = "No phone app handles calls."
       } else if result == "permissions" {
         notice = "Allow Contacts and Phone for Omalauncher."
       } else {
@@ -97,55 +111,114 @@ panel "Logos search" {
     }
   }
 
+  // Omalauncher only honours Input.focus inside a screen. Keep an entry
+  // point here for reopening it immediately after dismissing the keyboard.
   Column {
     fill: true
-    padding: [12, 6]
-    gap: 8
-    if calling {
-      Column {
-        weight: 1
-        fill: width
-        lazy: true
-        reverse: true
-        // OWL limits each loop to 1,000. Android supplies up to 5,000 contacts.
-        for p in matches key "${p.contact} ${p.dial[0]}" { ContactRow { person: p } }
-        for p in drop(matches, 1000) key p.contact { ContactRow { person: p } }
-        for p in drop(matches, 2000) key p.contact { ContactRow { person: p } }
-        for p in drop(matches, 3000) key p.contact { ContactRow { person: p } }
-        for p in drop(matches, 4000) key p.contact { ContactRow { person: p } }
-      }
-      if !phone.contactsGranted || !phone.canCall {
-        Text { text: "Allow Contacts and Phone for Omalauncher."; color: red }
-      } else if len(matches) == 0 {
-        Text { text: "No matching contacts"; style: muted }
-      } else if needle == "" {
-        Text { text: "Tap a number to call or type a name"; style: muted }
-      } else if ready {
-        Text { text: "Enter calls ${best.name} · ${number}"; color: accent }
-      } else if !pending {
-        Text { text: "This number cannot be called."; color: red }
-      }
-    } else {
-      Grid {
-        weight: 1
-        lazy: true
-        columns: max(1, floor(((screenWidth ?? 400) - 24) / 76))
-        reverse: needle != ""
-        for item, i in apps key item.key {
-          Column {
-            fill: width
+    justify: center
+    align: center
+    onTap: { dwell = 1; queryText = ""; notice = ""; screen() }
+    Button {
+      text: "Search apps and contacts"
+      onTap: { dwell = 1; queryText = ""; notice = ""; screen() }
+    }
+  }
+
+  screen {
+    title: "Search"
+    Column {
+      fill: true
+      padding: [12, 6]
+      gap: 8
+      if calling {
+        Column {
+          weight: 1
+          fill: width
+          lazy: true
+          reverse: true
+          // OWL limits each loop to 1,000. Android supplies up to 5,000 contacts.
+          for p in matches key "${p.contact} ${p.dial[0]}" { ContactRow { person: p } }
+          for p in drop(matches, 1000) key p.contact { ContactRow { person: p } }
+          for p in drop(matches, 2000) key p.contact { ContactRow { person: p } }
+          for p in drop(matches, 3000) key p.contact { ContactRow { person: p } }
+          for p in drop(matches, 4000) key p.contact { ContactRow { person: p } }
+        }
+        if !phone.contactsGranted || !phone.canCall {
+          Text { text: "Allow Contacts and Phone for Omalauncher."; color: red }
+        } else if len(matches) == 0 {
+          Text { text: "No matching contacts"; style: muted }
+        } else if needle == "" {
+          Text { text: "Tap a number to call or type a name"; style: muted }
+        } else if ready {
+          Row {
             align: center
-            padding: 6
-            radius: 12
-            background: i == 0 && needle != "" ? alpha(accent, 0.18) : transparent
-            onTap: open(item.key)
-            Image { src: item.icon; size: 44; label: item.label }
-            Text { text: item.name; fontSize: 12; align: center; minLines: 2; maxLines: 2 }
+            Text { text: "Enter calls ${best.name} · ${number}"; color: accent; weight: 1 }
+            Button {
+              text: "Test only"
+              onTap: {
+                if ready {
+                  pending = true
+                  notice = "Checking…"
+                  reply = 0
+                  reply = post("https://127.0.0.1:18762/contact", "check ${tick} ${best.contact} ${number}", headers, pin: "@PIN@")
+                }
+              }
+            }
+          }
+        } else if !pending {
+          Text { text: "This number cannot be called."; color: red }
+        }
+      } else {
+        Grid {
+          weight: 1
+          lazy: true
+          columns: max(1, floor(((screenWidth ?? 400) - 24) / 76))
+          reverse: needle != ""
+          for item, i in apps key item.key {
+            Column {
+              fill: width
+              align: center
+              padding: 6
+              radius: 12
+              background: i == 0 && needle != "" ? alpha(accent, 0.18) : transparent
+              onTap: { open(item.key); queryText = ""; close() }
+              Image { src: item.icon; size: 44; label: item.label }
+              Text { text: item.name; fontSize: 12; align: center; minLines: 2; maxLines: 2 }
+            }
           }
         }
+        if len(apps) == 0 { Text { text: "No matching apps"; style: muted } }
       }
-      if len(apps) == 0 { Text { text: "No matching apps"; style: muted } }
+      if notice != "" { Text { text: notice; style: small } }
+      Row {
+        align: center
+        Input {
+          weight: 1
+          text: queryText
+          placeholder: "Search apps or call …"
+          focus: true
+          onChange: { queryText = value; if !pending { notice = "" } }
+          onSubmit: {
+            if value == queryText && needle != "" && !pending {
+              if calling {
+                if ready {
+                  pending = true
+                  notice = "Calling…"
+                  reply = 0
+                  reply = post("https://127.0.0.1:18762/contact", "call ${tick} ${best.contact} ${number}", headers, pin: "@PIN@")
+                }
+              } else if len(apps) > 0 {
+                open(apps[0].key)
+                queryText = ""
+                close()
+              }
+            }
+          }
+        }
+        if queryText != "" {
+          Text { text: "Clear"; color: accent; padding: 8; onTap: { queryText = ""; notice = "" } }
+        }
+      }
     }
-    if notice != "" { Text { text: notice; style: small } }
   }
 }

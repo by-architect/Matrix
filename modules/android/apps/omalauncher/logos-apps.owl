@@ -1,10 +1,7 @@
-widget "Apps" {
+face "Apps" {
   meta { owl: 24 }
-  page: 1
-  order: 1
-  size: 6x4
-  minSize: 6x4
-  padding: 8
+  page: -1
+  padding: 0
 
   // Separate grids keep each row aligned to the same six columns.
   let groups = [
@@ -29,21 +26,34 @@ widget "Apps" {
     ]
   ]
 
+  // Match the old six-by-four widget at the top, leaving the wallpaper exposed.
   Column {
     fill: true
-    justify: spaceAround
-    for group in groups {
-      Grid {
-        columns: 6
-        gap: 4
-        for entry in group key entry.id {
-          Column {
-            fill: width
-            align: center
-            gap: 5
-            onTap: androidApp(entry.id)
-            Image { src: "app:${entry.id}"; size: 42; label: entry.title }
-            Text { text: entry.title; fontSize: 11; align: center; minLines: 2; maxLines: 2 }
+    padding: gapsOut
+    scroll: true
+    Column {
+      fill: width
+      height: max(280, ((tileWidth ?? 432) - 2 * gapsOut + gapsIn) * 4 / 6 - gapsIn)
+      padding: 8
+      radius: 12 * corners
+      border: borderWidth
+      borderColor: border
+      background: alpha(background, tileOpacity)
+      frost: tileFrost
+      justify: spaceAround
+      for group in groups {
+        Grid {
+          columns: 6
+          gap: 4
+          for entry in group key entry.id {
+            Column {
+              fill: width
+              align: center
+              gap: 5
+              onTap: androidApp(entry.id)
+              Image { src: "app:${entry.id}"; size: 42; label: entry.title }
+              Text { text: entry.title; fontSize: 11; align: center; minLines: 2; maxLines: 2 }
+            }
           }
         }
       }

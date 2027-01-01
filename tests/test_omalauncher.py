@@ -51,7 +51,7 @@ class HomeTest(unittest.TestCase):
         self.enterContext(patch.object(home.time, "sleep"))
 
     def install(self, tasks=b"tasks"):
-        home.install(tasks, (app / home.APPS).read_bytes(), (app / home.PANEL).read_bytes(),
+        home.install(tasks, (app / home.APPS).read_bytes(), (app / home.SEARCH).read_bytes(),
                      (app / home.LAYOUT).read_bytes(),
                      (app / home.STYLE).read_bytes(), self.root)
 
@@ -77,7 +77,7 @@ class HomeTest(unittest.TestCase):
         self.assertEqual(stock.read_bytes(), b"drawer")
         self.assertFalse(widget.exists())
         self.assertFalse((self.widgets / home.APPS).exists())
-        self.assertFalse((self.widgets / home.PANEL).exists())
+        self.assertFalse((self.widgets / home.SEARCH).exists())
         for name in home.STOCK:
             self.assertEqual((self.widgets / name).read_text(), name)
 
@@ -86,8 +86,8 @@ class HomeTest(unittest.TestCase):
         (self.widgets / home.TASKS).write_bytes(b"old tasks tile")
         self.install()
         style = tomllib.loads(self.style.read_text())
-        self.assertEqual(style["home"], {"home-page": 1, "empty-page-left": False,
-                                         "empty-page-right": True, "columns": 6})
+        self.assertEqual(style["home"], {"home-page": -1, "empty-page-left": False,
+                                         "empty-page-right": False, "recent-apps": False, "columns": 6})
         self.style.write_text(self.style.read_text().replace("size = 32", "size = 40"))
         self.install()
         home.restore(self.root)
@@ -100,7 +100,7 @@ class HomeTest(unittest.TestCase):
         original = b'version = 1\n# keep this comment\n[bar]\nsize = 22\n'
         self.style.write_bytes(original)
         self.install()
-        self.assertEqual(tomllib.loads(self.style.read_text())["home"]["home-page"], 1)
+        self.assertEqual(tomllib.loads(self.style.read_text())["home"]["home-page"], -1)
         home.restore(self.root)
         self.assertEqual(self.style.read_bytes(), original)
 
@@ -112,7 +112,7 @@ class HomeTest(unittest.TestCase):
         (self.widgets / home.APPS).write_bytes(b"old tile")
         self.install()
         self.assertEqual(tomllib.loads(self.style.read_text())["gestures"],
-                         {"swipe-up": home.PANEL, "swipe-down": "notifications"})
+                         {"swipe-up": "none", "swipe-down": "notifications"})
         self.style.write_text(self.style.read_text().replace("notifications", "quick-settings"))
         self.install()
         home.restore(self.root)
@@ -132,20 +132,42 @@ class HomeTest(unittest.TestCase):
         self.install()
         self.assertFalse(blank.exists())
         self.assertEqual((self.widgets / ".removed/logos" / blank.name).read_bytes(), b"old wallpaper")
-        self.assertTrue((self.widgets / home.APPS).read_text().startswith('widget "Apps"'))
-        self.assertEqual((self.widgets / home.PANEL).read_bytes(), (app / home.PANEL).read_bytes())
-        self.assertEqual(tomllib.loads(self.style.read_text())["gestures"]["swipe-up"], home.PANEL)
+        self.assertTrue((self.widgets / home.APPS).read_text().startswith('face "Apps"'))
+        self.assertEqual((self.widgets / home.SEARCH).read_bytes(), (app / home.SEARCH).read_bytes())
+        self.assertEqual(tomllib.loads(self.style.read_text())["gestures"]["swipe-up"], "none")
         home.restore(self.root)
         self.assertEqual(tomllib.loads(self.style.read_text())["gestures"]["swipe-up"], "Before.owl")
-        self.assertFalse((self.widgets / home.PANEL).exists())
+        self.assertFalse((self.widgets / home.SEARCH).exists())
         self.assertFalse(blank.exists())
 
-    def test_leave_an_existing_panel_alone(self):
-        (self.widgets / home.PANEL).write_bytes(b"mine")
+    def test_upgrade_from_swipe_up_search_and_restore_recents(self):
+        original = self.style.read_bytes() + b'[gestures]\nswipe-up = "drawer.owl"\n'
+        (self.layout.parent / home.BACKUP).write_bytes(b"original layout")
+        (self.style.parent / home.STYLE_BACKUP).write_bytes(original)
+        (self.style.parent / home.SEARCH_BACKUP).write_bytes(original)
+        self.style.write_text('[home]\nhome-page = 1\nempty-page-right = true\nrecent-apps = true\n'
+                              '[gestures]\nswipe-up = "logos-search.owl"\nswipe-down = "notifications"\n')
+        (self.widgets / home.APPS).write_text('widget "Apps" {}')
+        (self.widgets / home.SEARCH).write_text('panel "Logos search" {}')
+        self.install()
+        self.install()
+        style = tomllib.loads(self.style.read_text())
+        self.assertFalse(style["home"]["recent-apps"])
+        self.assertEqual(style["gestures"]["swipe-up"], "none")
+        for name in (home.APPS, home.SEARCH):
+            self.assertTrue((self.widgets / name).read_text().startswith("face "))
+        home.restore(self.root)
+        style = tomllib.loads(self.style.read_text())
+        self.assertEqual(style["home"], {"home-page": 0, "recent-apps": True})
+        self.assertEqual(style["gestures"], {"swipe-up": "drawer.owl", "swipe-down": "notifications"})
+        self.assertFalse((self.style.parent / home.RECENTS_BACKUP).exists())
+
+    def test_leave_an_existing_search_file_alone(self):
+        (self.widgets / home.SEARCH).write_bytes(b"mine")
         with self.assertRaises(FileExistsError):
             self.install()
         home.restore(self.root)
-        self.assertEqual((self.widgets / home.PANEL).read_bytes(), b"mine")
+        self.assertEqual((self.widgets / home.SEARCH).read_bytes(), b"mine")
 
     def test_unmanaged_apps_widget_is_preserved_on_upgrade(self):
         (self.layout.parent / home.BACKUP).write_bytes(b"before tasks")
@@ -157,18 +179,21 @@ class HomeTest(unittest.TestCase):
 
     def test_tasks_face_left_of_apps(self):
         layout = tomllib.loads((app / "layout.toml").read_text())
-        left, page = layout["page"]
-        self.assertEqual(left, {"face": "logos.owl"})
-        self.assertEqual(page["tiles"], [{"widget": home.APPS, "w": 6, "h": 4, "x": 0, "y": 0}])
+        self.assertEqual(layout["page"], [{"face": f} for f in (home.TASKS, home.APPS, home.SEARCH)])
+        style = tomllib.loads((app / home.STYLE).read_text())
+        self.assertEqual(style["home"]["home-page"], -1)
+        self.assertFalse(style["home"]["recent-apps"])
+        self.assertEqual(style["gestures"]["swipe-up"], "none")
         tile = (app / home.APPS).read_text()
-        self.assertTrue(tile.startswith('widget "Apps"'))
-        self.assertIn("page: 1", tile)
-        self.assertIn("size: 6x4", tile)
+        self.assertTrue(tile.startswith('face "Apps"'))
+        self.assertIn("page: -1", tile)
+        self.assertIn("tileOpacity", tile)
+        self.assertIn("4 / 6", tile)
         for action in ("Input", "android.calls", "post(", "@TOKEN@"):
             self.assertNotIn(action, tile)
         widget = (app / "logos.owl").read_bytes()
         self.assertTrue(widget.startswith(b'face "Nextcloud Tasks"'))
-        self.assertIn(b"page: 0", widget)
+        self.assertIn(b"page: -2", widget)
         self.assertIn(b"screenInset", widget)
         self.assertNotIn(b"minSize:", widget)
         self.assertNotIn(b"cmd(", widget)
@@ -176,13 +201,18 @@ class HomeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             home.render(widget, b'bad "inject"')
 
-    def test_swipe_up_search_and_direct_call(self):
-        panel = (app / home.PANEL).read_text()
-        self.assertTrue(panel.startswith('panel "Logos search"'))
-        self.assertIn("keyboard: true", panel)
+    def test_right_page_focus_and_direct_call(self):
+        panel = (app / home.SEARCH).read_text()
+        self.assertTrue(panel.startswith('face "Search"'))
+        self.assertIn("page: 0", panel)
+        frame = panel.split("every frame {")[1].split("on reply")[0]
+        self.assertIn("screen()", frame)
+        self.assertNotIn("post(", frame)
+        self.assertNotIn("focus:", panel.split("  screen {")[0])
+        self.assertIn("focus: true", panel.split("  screen {")[1])
         for action in ('ask(', 'speech(', 'launcher(', 'run(', 'calls(', 'url(', ' persist', 'take(50)', 'chosen'):
             self.assertNotIn(action, panel)
-        self.assertIn('startsWith(lower(query), "call ")', panel)
+        self.assertIn('startsWith(lower(queryText), "call ")', panel)
         self.assertIn("android.calls", panel)
         self.assertIn('needle == "" ? contacts', panel)
         for offset in range(1000, 5000, 1000):
@@ -190,11 +220,15 @@ class HomeTest(unittest.TestCase):
         self.assertIn("rank(contacts, needle)", panel)
         self.assertIn('let best = needle == "" ? null : matches[0]', panel)
         self.assertIn("rank(drawer.apps", panel)
-        submit = panel.split("onSubmit:")[1].split("on query")[0]
-        self.assertIn('value == query && needle != "" && !pending', submit)
+        submit = panel.split("onSubmit:")[1]
+        self.assertIn('value == queryText && needle != "" && !pending', submit)
         self.assertIn('"call ${tick} ${best.contact} ${number}"', submit)
         self.assertNotIn("check ", submit)
         self.assertIn('"call ${tick} ${person.contact} ${n}"', panel.split("onTap:")[1])
+        check = panel.split('text: "Test only"')[1].split("onSubmit:")[0]
+        self.assertIn('"check ${tick} ${best.contact} ${number}"', check)
+        self.assertNotIn('"call ', check)
+        self.assertIn('notice = "Ready. No call placed."', panel)
 
     def test_app_rows(self):
         widget = (app / home.APPS).read_text()
@@ -244,10 +278,10 @@ class PairingTest(unittest.IsolatedAsyncioTestCase):
         other = Path(self.enterContext(tempfile.TemporaryDirectory()))
         _, token = bridge.pairing(state)
         _, tasks = bridge.pairing(other)
-        widget = home.render((app / home.PANEL).read_bytes(), (state / "pair").read_bytes()).decode()
+        widget = home.render((app / home.SEARCH).read_bytes(), (state / "pair").read_bytes()).decode()
         self.assertNotIn(tasks, widget)
         self.assertIn("Bearer " + token, widget)
-        self.assertEqual(widget.count((state / "pair").read_text().split()[0]), 2)
+        self.assertEqual(widget.count((state / "pair").read_text().split()[0]), 3)
 
 
 class DialTest(unittest.TestCase):
@@ -267,8 +301,9 @@ class DialTest(unittest.TestCase):
               (1, 1, '*21*2025550123#'), (2, 1, '+12025550123'), (1, 2, '2025550123');
         """)
         db.close()
-        self.window = ("KeyguardServiceDelegate\n    showing=false\n"
-                       "mCurrentFocus=Window{abc u0 dev.omalauncher/dev.omalauncher.MainActivity}\n")
+        self.activity = ("  topResumedActivity=ActivityRecord{abc u0 dev.omalauncher/.MainActivity t25}\n"
+                         "  KeyguardShowing=false AodShowing=false at display=0\n")
+        self.policy = ""
         self.package = ("    User 0: installed=true\n"
                         "      android.permission.READ_CONTACTS: granted=true\n"
                         "      android.permission.CALL_PHONE: granted=true\n")
@@ -283,8 +318,10 @@ class DialTest(unittest.TestCase):
     def run_command(self, args, **options):
         self.assertNotIn("shell", options)
         self.assertTrue(options["capture_output"])
-        if args == ("/system/bin/dumpsys", "window"):
-            output = self.window
+        if args == ("/system/bin/dumpsys", "activity", "activities"):
+            output = self.activity
+        elif args == ("/system/bin/dumpsys", "window", "policy"):
+            output = self.policy
         elif args == ("/system/bin/dumpsys", "package", "dev.omalauncher"):
             output = self.package
         else:
@@ -318,16 +355,54 @@ class DialTest(unittest.TestCase):
         self.assertEqual(self.commands, [])
 
     def test_unlocked_launcher_and_both_permissions_required(self):
-        window = self.window
-        for self.window in ("", window.replace("false", "true"), window.replace("u0", "u10"),
-                            window.replace("omalauncher", "other"), window + "mShowingLockscreen=true"):
-            self.assertEqual(self.dialer.handle(self.request), b"focus")
-        self.window = window
+        activity = self.activity
+        for self.activity, status in [
+            ("", b"unknown"),
+            (activity.replace("Showing=false", "Showing=true"), b"locked"),
+            (activity.replace("AodShowing=false", "AodShowing=true"), b"locked"),
+            (activity.replace("display=0", "display=1"), b"unknown"),
+            (activity.replace("u0", "u10"), b"focus"),
+            (activity.replace("omalauncher", "other"), b"focus"),
+            (activity + "mShowingLockscreen=true", b"locked"),
+            (activity.replace("topResumedActivity", "lastPausedActivity"), b"unknown"),
+        ]:
+            with self.subTest(report=self.activity):
+                self.assertEqual(self.dialer.handle(self.request), status)
+        self.activity = activity
         package = self.package
         for self.package in ("", package.replace("granted=true", "granted=false"),
                              package.replace("READ_CONTACTS", "READ_CALL_LOG"),
                              package.replace("User 0:", "User 1:")):
             self.assertEqual(self.dialer.handle(self.request), b"permissions")
+        self.assertEqual(self.commands, [])
+
+    def test_activity_and_window_policy_formats(self):
+        self.activity = "  mResumedActivity: ActivityRecord{abc u0 dev.omalauncher/dev.omalauncher.MainActivity t32}\n"
+        self.policy = "  KeyguardServiceDelegate:\n    enabled=true\n    showing=false\n"
+        self.assertEqual(dial.foreground(), b"ready")
+        self.policy = self.policy.replace("showing=false", "showing=true")
+        self.assertEqual(dial.foreground(), b"locked")
+        self.activity += "  mKeyguardShowing=true\n  mAodShowing=false\n"
+        self.policy = "  KeyguardServiceDelegate\n    showing=false\n"
+        self.assertEqual(dial.foreground(), b"locked")
+        self.assertEqual(self.commands, [])
+
+    def test_logos_keyguard_and_top_resumed_activity(self):
+        display = ("   KeyguardShowing=false AodShowing=false KeyguardGoingAway=false "
+                   "DismissalRequested=false  Occluded=false DismissingKeyguardActivity=null "
+                   "TurnScreenOnActivity=null at display=")
+        report = ("    isKeyguardShowing=false\n    isKeyguardShowing=false\n    mKeyguardShowing=false\n"
+                  + display + "0\n" + display + "2\n"
+                  "      topResumedActivity=ActivityRecord{123456789 u0 dev.omalauncher/.MainActivity t1234}\n")
+        self.activity = report
+        self.assertEqual(dial.foreground(), b"ready")
+        self.activity = report.replace(display + "2", display.replace("Showing=false", "Showing=true") + "2")
+        self.assertEqual(dial.foreground(), b"ready")
+        for flag in ("KeyguardShowing", "AodShowing", "KeyguardGoingAway"):
+            self.activity = report.replace(display + "0", display.replace(flag + "=false", flag + "=true") + "0")
+            self.assertEqual(self.dialer.handle(self.request), b"locked")
+        self.activity = report + "  topResumedActivity=ActivityRecord{abc u0 other/.MainActivity t25}\n"
+        self.assertEqual(self.dialer.handle(self.request), b"unknown")
         self.assertEqual(self.commands, [])
 
     def test_socket_check_and_missing_database(self):

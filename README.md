@@ -2459,19 +2459,21 @@ The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets
 
 ### Home search on Logos
 
-With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right to see Nextcloud Tasks full screen on the left. The right page is empty. The pages run without Arch.
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right for Nextcloud Tasks on the left or swipe left for [Search](modules/android/apps/omalauncher/logos-search.owl) on the right. All three pages run without Arch.
 
-The [Apps widget](modules/android/apps/omalauncher/logos-apps.owl) occupies six columns and four rows on the Home grid. Its shortcuts appear in three lines.
+The [Apps card](modules/android/apps/omalauncher/logos-apps.owl) sits at the top of Home with wallpaper below. Omalauncher 2.5 puts the native prompt bar on every page of tiles. The preset uses a fixed card on a custom page to hide that bar, the agent and microphone buttons, and recent apps. The card keeps the three shortcut rows and cannot be dragged or resized.
 
 1. Aurora Store, F-Droid, Neo Store, Nixup, App Manager, Operator
 2. Dejavu, Element, Element X
 3. Documents (ONLYOFFICE), Nextcloud, Rufin, Linkstow
 
-Swipe up to open [search](modules/android/apps/omalauncher/logos-search.owl) with the keyboard ready. Type an app name and press Enter to open the highlighted match. Omalauncher 2.5 draws the agent and microphone icons in the native bar. The preset denies microphone and call log access, and search never forwards text to an agent.
+Search opens a full-screen view and requests keyboard focus after a short pause on the right page. Back or ✕ closes the view. If you return quickly, tap **Search apps and contacts** to reopen it. Type an app name and press Enter to open the highlighted match. Swipe-up search is disabled. The preset denies microphone and call log access.
 
 Type `call ` with a trailing space to browse all phone contacts supplied by Omalauncher (up to 5,000). Enter alone at this point does nothing. Continue typing a name or digits to highlight the closest match. **Enter or the keyboard's Send key immediately calls the highlighted number, even if several contacts match.** For a name with multiple numbers, the first saved number is highlighted. Tap any displayed number to call it directly.
 
-Omalauncher 2.5 allows its own direct call action only on a tap or long press. For Enter, Nixup runs `logos-calls` as a separate user on `127.0.0.1:18762` with its own HTTPS pairing. Search stays on the phone. The drawer sends the chosen contact ID and number to this local service when you press Enter or tap a number. The root worker `logos-dial` accepts requests over a local Unix socket from that service's UID. It checks the launcher's Contacts and Phone grants and checks user 0's contacts database read-only before requesting Android's `ACTION_CALL`. It rejects stale requests, service codes and numbers outside 7–15 digits. Calls have an eight-second cooldown and never retry automatically. Android may still ask which SIM to use.
+To check a match without dialing, tap **Test only**. A successful check says **Ready. No call placed.** It verifies the saved number, permissions, lock state, foreground app and availability of a call handler. This check is optional.
+
+Omalauncher 2.5 allows its own direct call action only on a tap or long press. For Enter, Nixup runs `logos-calls` as a separate user on `127.0.0.1:18762` with its own HTTPS pairing. Search stays on the phone. Only a call or test sends the selected contact ID and number to this local service. The root worker `logos-dial` accepts requests over a local Unix socket from that service's UID. It checks the launcher's Contacts and Phone grants and reads user 0's contacts database. Android must report the phone unlocked and Omalauncher in front before the worker requests `ACTION_CALL`. It rejects stale requests, service codes and numbers outside 7–15 digits. Calls have an eight-second cooldown and never retry automatically. Android may still ask which SIM to use.
 
 ### Nextcloud tasks on Logos
 
