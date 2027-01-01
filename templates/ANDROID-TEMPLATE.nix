@@ -71,7 +71,16 @@
   # android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
   # Stage a face in Nixup's /etc/omalauncher without changing the app's layout.
   # programs.omalauncher.files."widgets/clock.owl" = builtins.readFile ./clock.owl;
-  # Home scrolls through Apps, shortcuts, media and extra OWL cards.
+  # Logos Home scrolls through apps, shortcuts, prayer times, weather, media
+  # and extra OWL cards. Both city cards default to Istanbul without GPS.
+  # Use public coordinates. The profile stores them and the phone sends
+  # them to Open-Meteo and AlAdhan (Turkish Diyanet method 13).
+  # programs.omalauncher.homeLocation = {
+  #   name = "Ankara";
+  #   latitude = 39.93;
+  #   longitude = 32.86;
+  #   timeZone = "Europe/Istanbul";
+  # };
   # Lock follows Android's lock delay. Caffeine restores the previous timeout.
   # Tap Airplane twice to turn it on. WhatsApp and Aves Libre use installed apps.
   # Swipe right for Calendar and Tasks, right again for Matrix or left from

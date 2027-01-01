@@ -13,6 +13,23 @@ face "Apps" {
   let visibleNow = seen > 0 && tick - seen < 3
   let headers = {Authorization: "Bearer @HUB_TOKEN@"}
   let card = alpha(surface, 0.88)
+
+  // Both cards follow the configured city even when the phone travels.
+  source dayFeed = http(visibleNow ? "https://127.0.0.1:18763/today" : null, headers, pin: "@HUB_PIN@") every 5m timeout 9s json status
+  state dayInfo = null
+  on dayFeed first { if value.ok { dayInfo = value.out } }
+  let cityZone = dayInfo.zone ?? "UTC"
+  let cityDay = fmtTime(tick, "yyyy-MM-dd", cityZone, "en")
+  on cityDay { if visibleNow { refresh() } }
+  let schedules = dayInfo.days ?? []
+  let schedule = schedules.find(d => d.start <= tick && tick < d.end)
+  let nextDay = schedules.find(d => d.start == schedule.end)
+  let nextPrayer = schedule == null ? null : (schedule.times.find(t => t.prayer && t.at > tick) ?? nextDay.times[0])
+  let tomorrow = nextPrayer != null && nextPrayer.at >= schedule.end
+  let weather = dayInfo.weather
+  let hasWeather = weather != null && tick >= weather.at && tick - weather.at < 21600 && fmtTime(weather.at, "yyyy-MM-dd", cityZone, "en") == cityDay
+  let cachedWeather = !dayFeed.ok || tick - weather.at >= 1800
+
   source awake = http(visibleNow ? "https://127.0.0.1:18763/awake" : null, headers, pin: "@HUB_PIN@") every 30s json status
   state changing = false
   state quickReply = 0
@@ -64,6 +81,107 @@ face "Apps" {
         }
       }
       Image { src: "pixel:${verb}"; size: 23; tint: main ? background : foreground; label: verb }
+    }
+  }
+
+  component Prayers() {
+    Column {
+      fill: width
+      padding: 14
+      gap: 10
+      radius: 18
+      background: card
+      Row {
+        align: center
+        Text { text: "Prayer times"; fontSize: 19; bold: true; weight: 1 }
+        if dayInfo != null {
+          Text { text: "${dayInfo.city} · ${fmtTime(tick, "d MMM", cityZone)}"; style: muted; maxLines: 1 }
+        }
+      }
+      if schedule != null {
+        if nextPrayer != null {
+          Row {
+            align: center
+            Text { text: "${tomorrow ? "Tomorrow" : "Next"} · ${nextPrayer.name}  ${fmtTime(nextPrayer.at, "HH:mm", cityZone, "en")}"; weight: 1; color: accent; bold: true }
+            Text { text: "in ${fmtDuration(nextPrayer.at - tick)}"; color: accent; background: alpha(accent, 0.12); padding: [10, 6]; radius: 12 }
+          }
+        } else {
+          Text { text: "Tomorrow’s Fajr unavailable · retry"; color: yellow; onTap: refresh() }
+        }
+        Grid {
+          columns: (tileWidth ?? 432) < 420 ? 3 : 6
+          gap: 4
+          for slot in schedule.times key slot.name {
+            let highlight = slot.at == nextPrayer.at
+            Column {
+              align: center
+              fill: width
+              gap: 4
+              padding: [0, 9]
+              radius: 11
+              background: highlight ? accent : alpha(foreground, 0.045)
+              Text { text: slot.name; fontSize: 12; color: highlight ? background : muted; maxLines: 1 }
+              Text { text: fmtTime(slot.at, "HH:mm", cityZone, "en"); fontSize: 14; bold: slot.prayer; color: highlight ? background : slot.prayer ? foreground : muted }
+            }
+          }
+        }
+      } else {
+        Text { text: dayFeed == null ? "Loading times…" : "Prayer times unavailable · retry"; style: muted; onTap: refresh() }
+      }
+    }
+  }
+
+  component Weather() {
+    Column {
+      fill: width
+      padding: 14
+      gap: 12
+      radius: 18
+      background: card
+      if hasWeather {
+        Row {
+          fill: width
+          align: center
+          gap: 12
+          onTap: androidApp("org.breezyweather")
+          Box {
+            size: 54
+            radius: 15
+            align: center
+            background: alpha(accent, 0.12)
+            Image { src: "pixel:${weather.icon}"; size: 34; tint: accent; label: weather.sky }
+          }
+          Column {
+            weight: 1
+            gap: 4
+            Text { text: dayInfo.city; fontSize: 19; bold: true; maxLines: 1 }
+            Text { text: "${weather.sky} · Feels like ${weather.feels}°"; style: muted; maxLines: 2 }
+          }
+          Column {
+            align: end
+            gap: 2
+            Text { text: "${weather.temperature}°C"; fontSize: 26; bold: true }
+            Text { text: "↑ ${weather.high}°  ↓ ${weather.low}°"; style: muted }
+          }
+        }
+        Row {
+          fill: width
+          gap: 10
+          justify: spaceBetween
+          wrap: true
+          if weather.rain != null { Text { text: "Rain ${weather.rain}%"; fontSize: 13 } }
+          Text { text: "Humidity ${weather.humidity}%"; fontSize: 13 }
+          Text { text: "Wind ${weather.wind} km/h"; fontSize: 13 }
+        }
+        Row {
+          align: center
+          Text { text: "Open-Meteo"; style: small; color: muted; weight: 1; onTap: url("https://open-meteo.com/") }
+          Text { text: "${cachedWeather ? "Cached" : "Updated"} ${fmtTime(weather.at, "HH:mm", cityZone, "en")}  ↻"; color: cachedWeather ? yellow : accent; fontSize: 12; onTap: refresh() }
+        }
+      } else {
+        Text { text: "Weather"; fontSize: 19; bold: true }
+        Text { text: dayFeed == null ? "Loading weather…" : "Weather unavailable · retry"; style: muted; onTap: refresh() }
+      }
     }
   }
 
@@ -182,6 +300,8 @@ face "Apps" {
         Text { text: quickNotice; color: yellow; onTap: { quickNotice = ""; refresh() } }
       }
     }
+    Prayers {}
+    Weather {}
     Column {
       fill: width
       padding: 14

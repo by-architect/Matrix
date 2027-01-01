@@ -2539,7 +2539,7 @@ With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configure
 | --- | --- |
 | Swipe right twice | [Matrix](modules/android/apps/omalauncher/logos-matrix.owl) device status and controls |
 | Swipe right once | [Nextcloud](modules/android/apps/omalauncher/logos.owl) calendar and tasks |
-| Press Home | [Apps, shortcuts and media](modules/android/apps/omalauncher/logos-apps.owl) |
+| Press Home | [Apps, shortcuts, prayer times, weather and media](modules/android/apps/omalauncher/logos-apps.owl) |
 | Swipe left | [Fullscreen Search](modules/android/apps/omalauncher/logos-search.owl) with the keyboard |
 
 Pull down at the top of a list or page to open Android notifications. On the Nextcloud page, the calendar and task lists scroll independently. Home scrolls vertically. Its top card keeps three rows of apps, with no native prompt bar, agent, microphone or recent apps.
@@ -2555,7 +2555,13 @@ The next card has four shortcuts.
 - **Airplane** asks for a second tap within six seconds before enabling airplane mode. It can disconnect calls, wireless ADB and SSH. Tap once to switch it off.
 - **WhatsApp** opens the installed app. Both WhatsApp and Aves Libre use the phone's existing packages.
 
-Tap a player below the apps to switch sessions. Tap the artwork to open the player. The playback buttons target the selected session. Android identifies sessions by tag, so the switcher skips ambiguous tags. For artwork and seeking on the active player, grant Omalauncher notification access from the media card. This permission also lets the launcher read notifications. Seeking depends on the player.
+Below the shortcuts, **Prayer times** counts down to the next prayer. Sunrise is shown for reference. After Isha the countdown switches to tomorrow’s Fajr. The phone saves today’s and tomorrow’s schedules for offline use. AlAdhan uses the Turkish Diyanet calculation (method 13), which can differ from the published timetable.
+
+**Weather** shows current conditions, the day’s high and low, rain chance, humidity and wind. Tap the temperature to open Breezy Weather. While Home is visible, the phone checks Open-Meteo when the reading is at least 30 minutes old. If updates fail, the card labels the reading **Cached** and drops it after six hours or at local midnight, whichever comes first.
+
+Both cards follow **Istanbul** by default, even when you travel. To change cities, edit `programs.omalauncher.homeLocation` in `matrix config logos omalauncher/logos`. Set the name, latitude, longitude and IANA time zone together. Use public city coordinates. Nixup stores them in the system profile and sends them and the time zone to Open-Meteo and AlAdhan. The cards do not request GPS access.
+
+Tap a player below the weather to switch sessions. Tap the artwork to open the player. The playback buttons target the selected session. Android identifies sessions by tag, so the switcher skips ambiguous tags. For artwork and seeking on the active player, grant Omalauncher notification access from the media card. This permission also lets the launcher read notifications. Seeking depends on the player.
 
 Use `programs.omalauncher.homeCards` in `matrix config logos omalauncher/logos` to add OWL nodes below the player, in order. They share the Home page and its permissions. Use trusted snippets without a face wrapper. For example, this Nix setting adds a date card.
 

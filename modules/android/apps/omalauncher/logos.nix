@@ -29,6 +29,22 @@ in
 {
   imports = [ ./. ../kvaesitso ../linkstow ../rufin ];
 
+  options.programs.omalauncher.homeLocation = lib.mkOption {
+    type = lib.types.submodule {
+      options = {
+        name = lib.mkOption { type = lib.types.nonEmptyStr; description = "City label on Home."; };
+        latitude = lib.mkOption { type = lib.types.numbers.between (-90) 90; description = "City latitude in degrees."; };
+        longitude = lib.mkOption { type = lib.types.numbers.between (-180) 180; description = "City longitude in degrees."; };
+        timeZone = lib.mkOption { type = lib.types.nonEmptyStr; description = "IANA time zone for both cards."; };
+      };
+    };
+    default = { name = "Istanbul"; latitude = 41.01; longitude = 28.98; timeZone = "Europe/Istanbul"; };
+    description = ''
+      City for Home weather and prayer times. Use public city coordinates.
+      They go into the system profile and to Open-Meteo and AlAdhan.
+    '';
+  };
+
   options.programs.omalauncher.homeCards = lib.mkOption {
     type = lib.types.listOf lib.types.lines;
     default = [ ];
@@ -89,6 +105,11 @@ in
         "logos-tasks/known_hosts".text = "# Trusted Matrix peers\n" + lib.concatMapStrings
           (name: lib.concatMapStrings (key: "${name} ${key}\n") network.hostKeys.${name}) (lib.attrNames peers);
         "logos-tasks/hub.py".text = bootstrap + builtins.readFile ./hub.py;
+        "logos-tasks/today.py".text = builtins.readFile ./today.py;
+        "logos-tasks/today.json".text = builtins.toJSON {
+          location = config.programs.omalauncher.homeLocation;
+          zones = "${pkgs.tzdata}/share/zoneinfo";
+        };
         "logos-tasks/catalog.py".text = builtins.readFile ./catalog.py;
         "logos-tasks/local.py".text = builtins.readFile ./local.py;
         "logos-tasks/control.py".text = bootstrap + builtins.readFile ./control.py;
@@ -149,9 +170,9 @@ in
       };
 
       logos-hub = {
-        description = "Paired launcher requests and public app search";
+        description = "Paired launcher requests, weather, prayer times and app search";
         wantedBy = [ "multi-user.target" ];
-        restartTriggers = changes [ "hub.py" "catalog.py" "pairing.py" "local.py" "dial.py" "peers.json" ];
+        restartTriggers = changes [ "hub.py" "today.py" "today.json" "catalog.py" "pairing.py" "local.py" "dial.py" "peers.json" ];
         serviceConfig = {
           DynamicUser = true;
           StateDirectory = "logos-hub";

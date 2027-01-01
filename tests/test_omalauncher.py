@@ -1,6 +1,7 @@
 """Offline Home widget checks with Nextcloud's real iCalendar code."""
 
 import asyncio
+from datetime import datetime, timedelta
 import json
 from hashlib import sha256
 from pathlib import Path
@@ -15,6 +16,7 @@ import tempfile
 import threading
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+from zoneinfo import ZoneInfo
 
 modules = Path(__file__).resolve().parents[1] / "modules"
 sys.path[:0] = [str(modules / "android/apps/omalauncher"), str(modules / "server/nextcloud")]
@@ -33,6 +35,7 @@ try:
     import agenda
     import catalog
     import hub
+    import today
     import shell
 finally:
     if isinstance(previous_http, Mock):
@@ -223,7 +226,7 @@ class HomeTest(unittest.TestCase):
         self.assertTrue(tile.startswith('face "Apps"'))
         self.assertIn("page: -1", tile)
         self.assertIn("let card = alpha(surface, 0.88)", tile)
-        self.assertEqual(tile.count("background: card"), 3)
+        self.assertEqual(tile.count("background: card"), 5)
         for action in ("Input", "android.calls", "18762", "@TOKEN@", "18761/agenda"):
             self.assertNotIn(action, tile)
         for part in ("android.media", "scroll: true", "18763/players", "18763/media", "selected = p.id"):
@@ -784,9 +787,10 @@ for line in sys.stdin:
     async def test_distinct_clients_do_not_authorize_each_other(self):
         secret = "a" * 64
         pair = (("b" * 64) + " " + secret).encode()
+        daily = AsyncMock()
         with patch.object(hub, "CONFIG") as config:
             config.read_text.return_value = json.dumps(self.config)
-            handle = hub.endpoint(secret)
+            handle = hub.endpoint(secret, daily)
         with patch.object(hub, "web") as web, patch.object(hub, "ask", return_value={}) as ask:
             web.HTTPForbidden = PermissionError
             web.HTTPBadRequest = ValueError
@@ -803,10 +807,21 @@ for line in sys.stdin:
                         await handle(request)
                 else:
                     await handle(request)
+                request.match_info["op"] = "today"
+                if role == "apps":
+                    await handle(request)
+                    request.method = "POST"
+                    with self.assertRaises(ValueError):
+                        await handle(request)
+                    request.method = "GET"
+                else:
+                    with self.assertRaises(PermissionError):
+                        await handle(request)
                 request.match_info["op"] = "confirm"
                 with self.assertRaises((PermissionError, ValueError)):
                     await handle(request)
             ask.assert_called_once_with(local.CONTROL, 0, {"op": "status"})
+            daily.read.assert_awaited_once_with()
 
     async def test_paired_search_hands_one_selection_to_the_foreground_terminal(self):
         worker = control.Control()
@@ -824,7 +839,7 @@ for line in sys.stdin:
         self.enterContext(patch.object(dial, "android", return_value=top % "dev.omalauncher/.OwlAppActivity"))
         start = self.enterContext(patch.object(launch, "android"))
         self.enterContext(patch.object(hub, "ask", side_effect=lambda addr, uid, data: worker.handle(data)))
-        handle = hub.endpoint(secret)
+        handle = hub.endpoint(secret, Mock())
         for op, role in (("terminal", "search"), ("quick", "apps")):
             req = SimpleNamespace(method="POST", headers={}, match_info={"op": op}, json=AsyncMock())
             for other in {"apps", "matrix", "search"} - {role}:
@@ -1021,6 +1036,144 @@ class CatalogTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('mode == "app" && len(found) > 0', widget)
         self.assertIn("sessions.out.host == target.name", widget)
         self.assertIn("https://www.youtube.com/results?search_query=${enc(needle)}", widget)
+
+
+class TodayTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "today.json"
+        self.zone = ZoneInfo("Europe/Istanbul")
+        self.now = datetime(2027, 1, 31, 23, 46, tzinfo=self.zone)
+        self.location = dict(name="Istanbul", latitude=41.01, longitude=28.98, timeZone=self.zone.key)
+        self.feed = today.Today(self.location, self.path)
+
+    def prayers(self, day):
+        return {"date": {"gregorian": {"date": day.strftime("%d-%m-%Y")}},
+                "meta": {"timezone": self.zone.key, "method": {"id": 13}},
+                "timings": dict(Fajr="06:00", Sunrise="07:31", Dhuhr="13:05", Asr="15:36",
+                                Maghrib="18:20", Isha="19:55 (TRT)", Imsak="05:50")}
+
+    def weather(self):
+        return {"current": dict(time="2027-01-31T23:45", weather_code=2, is_day=0, temperature_2m=4.2,
+                                apparent_temperature=-0.9, relative_humidity_2m=68, wind_speed_10m=15.2),
+                "daily": dict(time=["2027-01-31"], temperature_2m_max=[10.1], temperature_2m_min=[2.3],
+                              precipitation_probability_max=[0])}
+
+    async def test_public_requests_only_contain_the_configured_city_and_forecast_fields(self):
+        responses = iter([self.weather(), dict(data=self.prayers(self.now.date()))])
+
+        async def chunks(size):
+            raw = json.dumps(next(responses)).encode()
+            yield raw[:10]
+            yield raw[10:]
+
+        with patch.object(today, "aiohttp") as http:
+            client = Mock()
+            http.ClientSession.return_value.__aenter__ = AsyncMock(return_value=client)
+            http.ClientSession.return_value.__aexit__ = AsyncMock(return_value=False)
+            response = SimpleNamespace(status=200, content=SimpleNamespace(iter_chunked=chunks))
+            client.get.return_value.__aenter__ = AsyncMock(return_value=response)
+            client.get.return_value.__aexit__ = AsyncMock(return_value=False)
+            weather = await today.fetch(self.location, self.zone, self.now.date(), True)
+            prayers = await today.fetch(self.location, self.zone, self.now.date(), False)
+        self.assertEqual((weather["temperature"], weather["feels"], weather["rain"]), (4, -1, 0))
+        self.assertEqual(weather["icon"], "partly-night")
+        self.assertEqual(len(prayers["times"]), 6)
+        forecast, times = client.get.call_args_list
+        self.assertEqual(forecast.args[0], "https://api.open-meteo.com/v1/forecast")
+        self.assertEqual(forecast.kwargs["params"]["timezone"], self.zone.key)
+        self.assertEqual(times.args[0], "https://api.aladhan.com/v1/timings/31-01-2027")
+        self.assertEqual(times.kwargs["params"], dict(latitude=41.01, longitude=28.98, method=13,
+                                                     timezonestring=self.zone.key))
+        for call in (forecast, times):
+            self.assertFalse(call.kwargs["allow_redirects"])
+            self.assertNotIn("headers", call.kwargs)
+
+    def test_unverified_schedule_and_wrong_day_weather_are_rejected(self):
+        day = self.now.date()
+        for section, field, value in (("date", "gregorian", {"date": "01-02-2027"}),
+                                      ("meta", "method", {"id": 1}), ("meta", "timezone", "UTC"),
+                                      ("timings", "Fajr", "24:00"), ("timings", "Asr", "10:00"),
+                                      ("timings", "Isha", "missing")):
+            data = self.prayers(day)
+            data[section][field] = value
+            with self.assertRaises(ValueError):
+                today.schedule(data, day, self.zone)
+        with self.assertRaises(ValueError):
+            today.forecast(self.weather(), day + timedelta(days=1), self.zone)
+        shifted = self.weather()
+        shifted["current"]["time"] = "2027-01-31T23:45Z"  # already February in Istanbul
+        with self.assertRaises(ValueError):
+            today.forecast(shifted, day, self.zone)
+
+    async def test_next_prayer_excludes_sunrise_and_rolls_over_offline(self):
+        async def sample(location, zone, day, weather):
+            if weather:
+                raise OSError()
+            return today.schedule(self.prayers(day), day, zone)
+
+        with patch.object(today, "fetch", side_effect=sample) as fetch:
+            data = await self.feed.read(self.now)
+            self.assertIsNone(data["weather"])
+            self.assertEqual(fetch.await_count, 3)
+            self.assertEqual(await self.feed.read(self.now), data)
+            self.assertEqual(fetch.await_count, 3)
+        first, second = data["days"]
+        self.assertEqual(first["end"], second["start"])
+        self.assertEqual([t["name"] for t in first["times"] if t["prayer"]],
+                         ["Fajr", "Dhuhr", "Asr", "Maghrib", "Isha"])
+        self.assertEqual(first["times"][0]["at"], self.now.replace(hour=6, minute=0).timestamp())
+        self.assertEqual(second["times"][0]["at"] - self.now.timestamp(), 6 * 3600 + 14 * 60)
+        with patch.object(today, "fetch", side_effect=OSError()):
+            fresh = today.Today(self.location, self.path)
+            result = await fresh.read(self.now + timedelta(minutes=15))
+            self.assertEqual(result["days"], [second])
+            self.assertEqual((await fresh.read(self.now + timedelta(days=2)))["days"], [])
+        face = (app / home.APPS).read_text()
+        self.assertIn("t.prayer && t.at > tick", face)
+        self.assertIn("?? nextDay.times[0]", face)
+        self.assertIn("d.start <= tick && tick < d.end", face)
+        self.assertNotIn("android.location", face)
+        self.assertIn("18763/today", face)
+        self.assertLess(face.index("Prayers {}"), face.index("Weather {}"))
+        self.assertLess(face.index("Weather {}"), face.index("activeMedia.art"))
+
+    async def test_weather_cache_is_bounded_and_scoped_to_location(self):
+        now = self.now.replace(hour=9, minute=0)
+        data = self.weather()
+        data["current"]["time"] = "2027-01-31T09:00"
+        data["daily"]["precipitation_probability_max"] = [None]
+        good = today.forecast(data, now.date(), self.zone)
+        self.assertIsNone(good["rain"])
+        with patch.object(today, "fetch", side_effect=[OSError(), OSError(), good]):
+            result = await self.feed.read(now)
+        self.assertEqual(result["days"], [])
+        self.assertEqual(result["weather"], good)
+        with patch.object(today, "fetch", side_effect=OSError()) as fetch:
+            restarted = today.Today(self.location, self.path)
+            self.assertEqual((await restarted.read(now + timedelta(minutes=29)))["weather"], good)
+            self.assertEqual(fetch.await_count, 2)  # only the two missing schedules
+            self.assertEqual((await restarted.read(now + timedelta(minutes=30)))["weather"], good)
+            self.assertTrue(fetch.await_args.args[-1])
+            other = today.Today(dict(self.location, latitude=40.0), self.path)
+            self.assertIsNone((await other.read(now + timedelta(minutes=30)))["weather"])
+            self.assertIsNone((await restarted.read(now + timedelta(hours=6)))["weather"])
+
+    async def test_bad_weather_cannot_replace_a_valid_reading_or_survive_midnight(self):
+        now = self.now.replace(hour=22, minute=45)
+        data = self.weather()
+        data["current"]["time"] = now.strftime("%Y-%m-%dT%H:%M")
+        good = today.forecast(data, now.date(), self.zone)
+        self.path.write_text(json.dumps(dict(location=self.location, cache={"weather": {"at": "invalid"}})))
+        feed = today.Today(self.location, self.path)
+        with patch.object(today, "fetch", side_effect=[OSError(), OSError(), good]):
+            self.assertEqual((await feed.read(now))["weather"], good)
+        for elapsed, offset in ((30, -900), (45, 3600)):
+            invalid = dict(good, at=good["at"] + offset)
+            with patch.object(today, "fetch", side_effect=[OSError(), OSError(), invalid]) as fetch:
+                self.assertEqual((await feed.read(now + timedelta(minutes=elapsed)))["weather"], good)
+                self.assertEqual(fetch.await_count, 3)
+        with patch.object(today, "fetch", side_effect=OSError()):
+            self.assertIsNone((await feed.read(now + timedelta(minutes=75)))["weather"])
 
 
 class AgendaTest(unittest.IsolatedAsyncioTestCase):
