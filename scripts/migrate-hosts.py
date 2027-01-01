@@ -221,6 +221,111 @@ def migrate_source(vault, repo, host, doc, opened):
     return doc.add_field("hostNix", json.dumps(source, ensure_ascii=False)).add_field("version", "2")
 
 
+# These settings were already in Vaultwarden, but the original import left
+# their values behind Nix expressions. Only copy the known service lists.
+# In particular, never evaluate main/host or serialize an entire vault item.
+SERVICE_LISTS = {
+    "modules/server/synapse/github.nix": ("services.synapse.bridges.github", "bridges.github", {
+        "repos": "repos", "follow": "follow", "issueCommentOwners": "githubOwners",
+    }),
+    "modules/server/karakeep/rss.nix": ("services.karakeep.rss", "rss", {
+        "lists": "lists", "feedGroups": "feedGroups",
+    }),
+    "modules/server/assistant": ("services.assistant", None, {"rooms": "assistantRooms"}),
+    "modules/server/assistant/reminders.nix": ("services.assistant.reminders", None, {"calendars": "calendars"}),
+}
+
+
+def service_placeholders(doc):
+    source = doc.data["hostNix"]
+    if "private.services" not in source:
+        return
+    # Recognize both a direct assignment and a shared "inherit" line. Skip
+    # changed bindings rather than overriding a custom expression in Nix.
+    source = re.sub(r"(?ms)^[ \t]*/\*.*?\*/", "", source)
+    lines = [line.partition("#")[0].rstrip() for line in source.splitlines()]
+
+    def group_lines(group, short):
+        # Match the original host's block boundaries. An inherit in another
+        # service must never turn a computed option into a saved override.
+        headers = {group + " = {"}
+        if short:
+            headers.add(short + " = {")
+        starts = [i for i, line in enumerate(lines) if line.strip() in headers]
+        if len(starts) != 1:
+            return set()
+        start = starts[0]
+        pad = re.match(r"\s*", lines[start])[0]
+        try:
+            end = lines.index(pad + "};", start + 1)
+        except ValueError:
+            return set()
+        return {line.strip() for line in lines[start + 1:end]}
+
+    def members_at(start, group):
+        for part in ["options", *group.split(".")]:
+            field = doc.members(start).get(part)
+            if field is None:
+                return {}
+            start = field[1]
+            if doc.clean[start] != "{":
+                raise MigrationError(f"Check the option group {group}.")
+        return doc.members(start)
+
+    fields = doc.members(doc.modules())
+    for path, (group, short, mapping) in SERVICE_LISTS.items():
+        if path not in fields:
+            continue
+        options = members_at(fields[path][1], group)
+        block = group_lines(group, short)
+        inherited = set()
+        for line in block:
+            match = re.fullmatch(r"inherit\s+\(private\.services\)\s+([\w\s]+);", line)
+            if match:
+                inherited.update(match[1].split())
+        for key, selector in mapping.items():
+            if key not in options:
+                continue
+            _, first, last = options[key]
+            if doc.clean[first:last] != "null":
+                continue  # Even an empty list is an explicit override.
+            binding = f"{key} = private.services.{selector};"
+            if key == "issueCommentOwners":
+                if not {"issueCommentOwners = if private.services.githubOwners == [ ]",
+                        "then [ private.github.user ] else private.services.githubOwners;"} <= block:
+                    continue
+            elif not ((key == selector and key in inherited) or binding in block
+                      or any(line.strip() == f"{group}.{binding}" for line in lines)):
+                continue
+            yield first, last, group, key, selector
+
+
+def service_lists(vault, doc, opened):
+    placeholders = list(service_placeholders(doc))
+    if not placeholders:
+        return doc, []
+    _, found = vault.named_items(opened, "config-services")
+    if not found:
+        raise MigrationError("Missing config-services. The host note has not changed.")
+    item_id, item = found[0]
+    vault.check_note(item_id, item)
+    settings = vault.ConfigText(item.get("settings", "")).data
+    copied = []
+    text = doc.text
+    # Work backwards so only the null tokens change, preserving comments.
+    for first, last, group, key, selector in sorted(placeholders, reverse=True):
+        value = settings.get(selector)
+        if not isinstance(value, dict if selector == "feedGroups" else list):
+            raise MigrationError(f"Check config-services.settings.{selector}. The host note has not changed.")
+        if key == "issueCommentOwners" and not value:
+            continue  # Keep the live fallback to the GitHub login.
+        pad = "  " * (len(group.split(".")) + 4)
+        replacement = json.dumps(value, ensure_ascii=False, indent=2).replace("\n", "\n" + pad)
+        text = text[:first] + replacement + text[last:]
+        copied.append(f"{group}.{key}")
+    return (vault.ConfigText(text) if copied else doc), copied
+
+
 def login_keys(vault, host, doc, item, opened):
     # Never rotate a login or overwrite an unrelated key. Keep the original
     # login usable by older clients while the machines are being upgraded.
@@ -414,8 +519,11 @@ def migrate_host(vault, repo, host, session, disable, hardware_dir):
     original = doc
     pending = {}
     if not migrated:
+        if not (repo / "hosts" / host / "default.nix").is_file():
+            raise MigrationError("The first migration needs the checkout's host file.")
         doc = migrate_source(vault, repo, host, doc, opened)
         doc, pending = login_keys(vault, host, doc, item, opened)
+    doc, copied_lists = service_lists(vault, doc, opened)
     address = doc.data["host"]
     doc = adb_key(vault, host, doc, item, opened, pending)
     moved_flat_adb = (item.get("adbKey") and "adbKey-vault" not in address
@@ -429,7 +537,7 @@ def migrate_host(vault, repo, host, session, disable, hardware_dir):
         vault.say(f"Skipping {host}, already migrated.")
         return
     vault.check_host(doc.data)
-    if not migrated:
+    if not migrated or copied_lists:
         vault.config_options(repo, host, check=doc.data["modules"], machine=doc.data["machine"])
     planned = [(None, {"name": name, field: value}) for name, (field, value) in pending.items()]
     vault.check_references(doc.data, opened + planned, {})
@@ -463,6 +571,8 @@ def migrate_host(vault, repo, host, session, disable, hardware_dir):
         vault.verify_changes(server, entry, device, [(item_id, name, expected)], token=token)
     else:
         vault.save_config(server, entry, device, token, user_key, item_id, item, doc)
+    if copied_lists:
+        vault.say(f"Copied from config-services into {host} module settings: " + ", ".join(sorted(copied_lists)))
     state = "enabled" if doc.data.get("enabled", True) else "disabled"
     vault.say(f"Migrated {host} with {len(doc.data['modules'])} modules ({state}). The old host files are no longer used.")
 
@@ -482,9 +592,8 @@ def load_vault(repo):
 
 def migrate(vault, repo, hosts, disabled, hardware_dir=None):
     for host in hosts:
-        if (not re.fullmatch(r"[\w][\w.-]*", host)
-                or (hardware_dir is None and not (repo / "hosts" / host / "default.nix").is_file())):
-            raise MigrationError(f"Expected a checkout host, got {host!r}.")
+        if not re.fullmatch(r"[\w][\w.-]*", host):
+            raise MigrationError(f"Expected a host name, got {host!r}.")
     if not hosts:
         raise MigrationError("No checkout hosts found.")
     # One primary login covers the whole batch, including verification reads.
@@ -499,7 +608,7 @@ def migrate(vault, repo, hosts, disabled, hardware_dir=None):
 
 def main(argv=None, *, vault=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("hosts", nargs="*", help="One or more host names from this checkout")
+    parser.add_argument("hosts", nargs="*", help="Import host files or fill inherited service lists on migrated hosts")
     parser.add_argument("--all", action="store_true", help="Migrate all checkout hosts, skipping completed ones")
     parser.add_argument("--disable", action="append", default=[], metavar="HOST",
                         help="Include this host and mark it disabled, even if already migrated")

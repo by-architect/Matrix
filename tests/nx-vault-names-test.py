@@ -969,6 +969,108 @@ class VaultNames(unittest.TestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 migration["main"](["--local-hardware", *args], vault=v)
 
+    def test_migrate_existing_service_lists_and_edit_github_watches(self):
+        path = "modules/server/synapse/github.nix"
+        host_nix = """{ matrixRoot, ... }:
+          let
+            private = import (matrixRoot + "/matrix/helpers/private-settings.nix") {};
+          in {
+            services.synapse.bridges.github = {
+              inherit (private.services) repos follow;
+              issueCommentOwners = if private.services.githubOwners == [ ]
+                then [ private.github.user ] else private.services.githubOwners;
+            };
+          }"""
+        source = """{
+          "version": 2, "hostNix": %s, "host": {}, "user": {"name": "example"},
+          "machine": {"system": "nixos", "architecture": "x86_64"},
+          "modules": {
+            "%s": {"enabled": true, "options": {"services": {"synapse": {"bridges": {"github": {
+              "repos": /* watch */ null, "follow": [], "issueCommentOwners": null,
+              "defaults": {"releases": false}, "token-vault": "key-github"
+            }}}}}},
+          }
+        }""" % (json.dumps(host_nix), path)
+        host = self.add("matrix-host-mjolnir", fields=self.fields(settings=source))
+        self.add("key-github", fields=self.fields(key="hidden sample"))
+        repos = ["example/app", {"repo": "example/library", "commits": "next", "issues": True}]
+        shared = json.dumps({"repos": repos, "follow": ["https://github.com/example/app/issues/12"],
+                             "githubOwners": [], "unrelated": "hidden sample"})
+        self.add("matrix-system-services", fields=self.fields(settings=shared))
+        self.migrate("mjolnir")
+        self.assertIn("services.synapse.bridges.github.repos", self.message)
+        self.assertNotIn("example/library", self.message)
+        self.migrate("mjolnir")
+        self.assertEqual(self.writes, [host])
+        saved = v.open_item(self.ciphers[host], self.key, {})["settings"]
+        self.assertIn("/* watch */", saved)
+        self.assertNotIn("hidden sample", saved)
+        self.assertEqual(v.ConfigText(saved).data["hostNix"], host_nix)
+
+        def check(text):
+            github = v.ConfigText(text).data["options"]["services"]["synapse"]["bridges"]["github"]
+            self.assertEqual(github["repos"], repos)
+            self.assertEqual(github["follow"], [])
+            self.assertIsNone(github["issueCommentOwners"])
+            self.assertEqual(github["defaults"], {"releases": False})
+            self.assertEqual(github["token-vault"], "key-github")
+
+        with patch.object(v, "edit_configs", return_value=None) as editor:
+            self.config("mjolnir", "--nvim")
+            check(editor.call_args.args[1][path])
+        self.assertEqual(self.writes, [host])
+
+        def edit(text):
+            check(text)
+            return text.replace('"next"', '"stable"')
+
+        with patch.object(v, "edit_config", side_effect=edit):
+            self.config("mjolnir", "synapse/github")
+        self.migrate("mjolnir")
+        self.assertEqual(self.writes, [host, host])
+        self.assertEqual(self.saved("matrix-system-services")["settings"], shared)
+        expr = """let
+          lib = import <nixpkgs/lib>;
+          module = import ./matrix/helpers/configured-host.nix { inherit lib; hostName = "mjolnir"; system = "nixos"; };
+          github = (module {}).services.synapse.bridges.github;
+        in builtins.toJSON { inherit (github) repos follow; }"""
+        self.assertEqual(json.loads(evaluate(expr, self.cache)), {
+            "repos": ["example/app", {**repos[1], "commits": "stable"}], "follow": []})
+
+    def test_service_list_migration_rejects_invalid_sources_and_preserves_custom_bindings(self):
+        # A vault-only host has no checkout folder. Its followed issues are
+        # computed differently, so the shared follow list must not replace them.
+        nix = """{ matrixRoot, ... }:
+        let private = import (matrixRoot + "/matrix/helpers/private-settings.nix") {};
+        in {
+          other = {
+            inherit (private.services) follow;
+          };
+          services.synapse.bridges.github = {
+            inherit (private.services) repos;
+            follow = [ "https://github.com/example/app/issues/11" ];
+          };
+        }"""
+        path = "modules/server/synapse/github.nix"
+        doc = {"version": 2, "hostNix": nix, "user": {"name": "example"}, "host": {},
+               "machine": {"system": "nixos", "architecture": "x86_64"},
+               "modules": {path: {"enabled": False, "options": {"services": {"synapse": {"bridges": {
+                   "github": {"repos": None, "follow": None}}}}}}}}
+        item = self.add("host-vaultonly", fields=self.fields(settings=json.dumps(doc)))
+        self.migrate("vaultonly", fail=True)
+        self.assertIn("Missing config-services", self.message)
+        shared = self.add("config-services", fields=self.fields(settings='{"repos":"hidden sample"}'))
+        self.migrate("vaultonly", fail=True)
+        self.assertIn("config-services.settings.repos", self.message)
+        self.assertFalse(self.writes)
+        self.ciphers[shared]["fields"] = self.fields(settings='{"repos":["example/test"],"follow":[]}')
+        self.migrate("vaultonly")
+        self.assertEqual(self.writes, [item])
+        saved = json.loads(self.saved("host-vaultonly")["settings"])["modules"][path]
+        self.assertFalse(saved["enabled"])
+        self.assertEqual(saved["options"]["services"]["synapse"]["bridges"]["github"],
+                         {"repos": ["example/test"], "follow": None})
+
     def test_migrate_all_hosts_then_evaluate_without_a_hosts_directory(self):
         hosts = sorted(p.parent.name for p in (ROOT / "hosts").glob("*/default.nix"))
         for host in hosts:
@@ -981,7 +1083,11 @@ class VaultNames(unittest.TestCase):
         self.add_login("matrix-login-mjolnir", "example", "hidden sample")
         for name in ("key-tailscale", "key-tailscale-samsung", "key-gitlab"):
             self.add(name, fields=self.fields(key="hidden sample"))
-        self.add("config-services", fields=self.fields(settings='{"card":"ABCD-1234"}'))
+        services = json.loads(self.settings())["config-services"]
+        services.update(repos=["example/app", {"repo": "org/lib", "issues": True, "commits": "next"}],
+                        follow=["https://github.com/example/app/issues/42"], lists=["news"],
+                        feedGroups={"news": {"Example": "https://example.invalid/feed"}})
+        self.add("config-services", fields=self.fields(settings=json.dumps(services)))
         self.cli("pull")
         before = json.loads(evaluate("builtins.toJSON (import ./matrix/helpers/machines.nix {})", self.cache))
         self.migrate("--all")
@@ -1002,6 +1108,17 @@ class VaultNames(unittest.TestCase):
                 self.assertNotIn(marker, doc["hostNix"])
             if name == "nebuchadnezzar":
                 self.assertTrue(doc["modules"]["modules/system/hardware/common/zram.nix"]["enabled"])
+            if name == "mjolnir":
+                options = doc["modules"]["modules/server/synapse/github.nix"]["options"]
+                github = options["services"]["synapse"]["bridges"]["github"]
+                self.assertEqual(github["repos"], services["repos"])
+                self.assertEqual(github["follow"], services["follow"])
+                self.assertEqual(github["issueCommentOwners"], services["githubOwners"])
+                rss = doc["modules"]["modules/server/karakeep/rss.nix"]["options"]["services"]["karakeep"]["rss"]
+                self.assertEqual(rss["feedGroups"], services["feedGroups"])
+                self.assertEqual(rss["lists"], services["lists"])
+                assistant = doc["modules"]["modules/server/assistant"]["options"]["services"]["assistant"]
+                self.assertEqual(assistant["rooms"], services["assistantRooms"])
             self.assertIn("matrix/system/tailscale.nix", doc["modules"])
             if name in ("nebuchadnezzar", "mjolnir"):
                 self.assertEqual(doc["user"]["password-vault"], f"key-{name}-password")

@@ -2019,6 +2019,17 @@ To move only selected hosts, pass their names instead of `--all`, for example `.
 
 Migration preserves saved overrides and comments. It copies an existing password or hash to `key-workstation-password` or `key-workstation-hashed-password` and verifies the key before the host starts using it. A conflicting key stops migration. Explicit key choices stay in place. The old login fields remain for rollback. Change the dedicated key for future password updates.
 
+If Synapse shows `null` for watched repositories after an earlier migration, run these commands from the updated checkout on a machine with primary vault access.
+
+```sh
+./scripts/migrate-hosts.py mjolnir
+matrix config mjolnir synapse/github
+```
+
+Under `options.services.synapse.bridges.github`, `repos` lists repositories and their notification switches. A string such as `"example/app"` uses `defaults`. An object such as `{"repo": "example/library", "issues": true, "commits": "main"}` overrides those switches for one repository. Use `follow` for individual issue and pull request links.
+
+The script fills recognized `null` settings from `config-services.settings` for Synapse GitHub, Karakeep RSS, assistant rooms and reminder calendars. It keeps explicit values, including empty lists. An empty shared GitHub owner list leaves `issueCommentOwners` at `null` so Nix can use the GitHub login. The shared note stays intact. Once copied, the module values take precedence. Edit them through `matrix config` and rebuild the host to apply changes.
+
 The next build uses [configured-host.nix](matrix/helpers/configured-host.nix) to turn the pulled settings into a Nix module. Migrated hosts are discovered from the vault even without a host directory. Unmigrated machines continue to use their checkout files. Keep the original files until you have verified the migrated builds. Editing an old host file after migration has no effect.
 
 #### Local NixOS hardware
