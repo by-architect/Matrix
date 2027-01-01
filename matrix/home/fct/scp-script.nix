@@ -29,6 +29,7 @@
   PORT=""
   RECURSIVE=0
   QUIET=0
+  NATIVE_REASON=""
   END_OF_OPTS=0
 
   bail() {
@@ -41,7 +42,7 @@
     fi
   }
 
-  fct_expand_shorts "PiloScFJS" "" "$@"
+  fct_expand_shorts "PiloScFJDX" "" "$@"
   set -- "''${FCT_ARGV[@]}"
 
   while [ $# -gt 0 ]; do
@@ -74,11 +75,15 @@
         FLAGS+=("--bwlimit=$(( ''${1%%.*} / 8 ))")
         ;;
 
-      -3) bail "scp -3 relays between two remote hosts through this one, which rsync cannot do" ;;
-      -O) bail "scp -O forces the legacy scp protocol, which is the thing rsync replaces" ;;
-      -s) bail "scp -s forces the SFTP protocol, which rsync does not speak" ;;
-      -R) bail "scp -R copies directly between two remote hosts, which rsync cannot do" ;;
-      -T | -B) bail "scp $arg has no rsync equivalent" ;;
+      -3) NATIVE_REASON="scp -3 relays between two remote hosts through this one, which rsync cannot do" ;;
+      -O) NATIVE_REASON="scp -O forces the legacy scp protocol, which is the thing rsync replaces" ;;
+      -s) NATIVE_REASON="scp -s forces the SFTP protocol, which rsync does not speak" ;;
+      -R) NATIVE_REASON="scp -R copies directly between two remote hosts, which rsync cannot do" ;;
+      -S | -D | -X)
+        need_arg $# "$arg"; shift
+        NATIVE_REASON="scp $arg requires native scp"
+        ;;
+      -T | -B) NATIVE_REASON="scp $arg has no rsync equivalent" ;;
       -*) bail "scp $arg is not in fct's translation table" ;;
 
       *) OPERANDS+=("$arg") ;;
@@ -92,6 +97,12 @@
 
   DEST="''${OPERANDS[-1]}"
   declare -a SOURCES=("''${OPERANDS[@]:0:''${#OPERANDS[@]}-1}")
+
+  # Native scp still reports the original endpoints, including -3 and -R.
+  # Defer the handoff until after option arguments have been separated.
+  FCT_SOURCE="''${SOURCES[0]}"
+  FCT_TARGET="$DEST"
+  if [ -n "$NATIVE_REASON" ]; then bail "$NATIVE_REASON"; fi
 
   # "host:path" is remote; "./a:b" or "/tmp/x:y" is a local file whose name
   # happens to contain a colon, which scp distinguishes the same way — a colon

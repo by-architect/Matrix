@@ -509,6 +509,28 @@ assert_contains "scp -l converts kilobits to rsync's kibibytes" "$OUT" "--bwlimi
 OUT="$(FCT_DRY_RUN=1 "$SCP" hostA:/a hostB:/b 2>&1)"
 assert_contains "a remote-to-remote scp falls back" "$OUT" "FALLBACK: scp"
 
+# Even when native scp owns a relay, the wrapper knows both endpoints.
+# Replace the transport so this never connects to another machine.
+cat > "$SANDBOX/check-relay" <<'EOF'
+#!/usr/bin/env bash
+cat "$XDG_RUNTIME_DIR"/matrix/fct/*.json > "$XDG_RUNTIME_DIR/relay.json"
+exit 1
+EOF
+chmod +x "$SANDBOX/check-relay"
+"$SCP" -3 -S "$SANDBOX/check-relay" -F /dev/null hostA:/a hostB:/b >/dev/null 2>&1 || true
+if jq -e '.source == "hostA:/a" and .target == "hostB:/b"' "$XDG_RUNTIME_DIR/relay.json" >/dev/null 2>&1; then
+  pass "the live scp relay reports both hosts"
+else
+  fail "the live scp relay lost its endpoints"
+fi
+
+"${BIN[fct-rsync]}" -ae "$SANDBOX/check-relay" --exclude '*.tmp' hostA:/a ./b >/dev/null 2>&1 || true
+if jq -e '.command == "rsync" and .source == "hostA:/a" and .target == "./b"' "$XDG_RUNTIME_DIR/relay.json" >/dev/null 2>&1; then
+  pass "rsync skips shell and filter values when reporting a remote source"
+else
+  fail "rsync reported an option value as the remote source"
+fi
+
 OUT="$(FCT_DRY_RUN=1 "$GITCLONE" https://example.com/repo.git 2>&1)"
 assert_contains "git clone keeps being git" "$OUT" "TRANSLATED: git clone"
 assert_contains "git clone is forced to report progress" "$OUT" "--progress"

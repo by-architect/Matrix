@@ -32,9 +32,11 @@ mod agent;
 mod android;
 mod app;
 mod attempts;
+mod bar;
 mod checks;
 mod config;
 mod demo;
+mod files;
 mod hub;
 mod proto;
 mod services;
@@ -56,8 +58,11 @@ health, security, sync and history, and the commands each can run, in tabs.
                                  (--size 160x48, --wait <seconds> to gather first, --demo,
                                  --panel <n> to focus a panel, --full to fill the screen with it)
   matrix monitor --raw           every message every machine sends, as JSON lines
+  matrix monitor --bar --json     stream local panel readings every two seconds (JSON lines)
   matrix monitor --temperatures --json
                                  local CPU, GPU and battery in Celsius (null if unavailable)
+  matrix monitor --tab files --json [--demo]
+                                 stream running FCT jobs and new file changes across hosts
   matrix monitor --tab commands --json
                                  commands by host and unavailable machines (--wait <seconds>)
   matrix monitor --ask <health|shield|actions> --host <name>
@@ -78,6 +83,7 @@ fn main() {
     let mut wait = 6.0f64;
     let mut raw = false;
     let mut json = false;
+    let mut bar = false;
     let mut temperatures = false;
     let mut ask = String::new();
     let mut panel: Option<usize> = None;
@@ -88,10 +94,11 @@ fn main() {
         let a = args[i].as_str();
         let next = || args.get(i + 1).cloned().unwrap_or_default();
         match a {
-            "--agent" => agent::run_stdio(),
+            "--agent" => agent::run_stdio(next() == "--files-only"),
             "--demo" => demo = true,
             "--raw" => raw = true,
             "--json" => json = true,
+            "--bar" => bar = true,
             "--temperatures" => temperatures = true,
             "--ask" => {
                 ask = next();
@@ -141,6 +148,14 @@ fn main() {
         i += 1;
     }
 
+    if bar {
+        if !json || temperatures || raw || demo || print.is_some() || !tab.is_empty() || !ask.is_empty() || !host.is_empty() {
+            eprintln!("Use matrix monitor --bar --json for this machine");
+            std::process::exit(2);
+        }
+        return bar::stream();
+    }
+
     // A local panel needs only the sensor files. Do not start the fleet or other collectors.
     if temperatures {
         if !json || raw || demo || print.is_some() || !tab.is_empty() || !ask.is_empty() || !host.is_empty() {
@@ -159,6 +174,14 @@ fn main() {
 
     if !ask.is_empty() {
         std::process::exit(ask_one(&fleet, mode, &host, &ask));
+    }
+
+    if json && tab == "files" {
+        if raw || print.is_some() || !host.is_empty() {
+            eprintln!("Use matrix monitor --tab files --json [--demo] for all machines");
+            std::process::exit(2);
+        }
+        return files::stream(fleet, mode);
     }
 
     if json {

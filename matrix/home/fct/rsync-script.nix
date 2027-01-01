@@ -23,14 +23,27 @@
   declare -a PATHS=()
   WANTS_OWN_PROGRESS=1
   END_OF_OPTS=0
+  SKIP_VALUE=0
 
-  for arg in "$@"; do
+  # Option values such as the shell in -e "ssh -p 2222" are not sources.
+  # Split short flags only for tracking. rsync receives the original argv.
+  fct_expand_shorts "efBM@T" "" "$@"
+  for arg in "''${FCT_ARGV[@]}"; do
+    if [ "$SKIP_VALUE" = 1 ]; then
+      SKIP_VALUE=0
+      continue
+    fi
     if [ "$END_OF_OPTS" = 1 ]; then
       PATHS+=("$arg")
       continue
     fi
     case "$arg" in
       --) END_OF_OPTS=1 ;;
+      -e | -f | -B | -M | -@ | -T | --rsh | --rsync-path | --remote-option | --port | --address | \
+      --filter | --exclude | --include | --exclude-from | --include-from | --files-from | --password-file | \
+      --bwlimit | --timeout | --contimeout | --max-size | --min-size | --partial-dir | --temp-dir | \
+      --backup-dir | --link-dest | --copy-dest | --compare-dest | --chmod | --chown | --out-format)
+        SKIP_VALUE=1 ;;
       --info=* | --progress | --no-progress | -q | --quiet | --stats)
         WANTS_OWN_PROGRESS=0 ;;
       -*P*) WANTS_OWN_PROGRESS=0 ;;

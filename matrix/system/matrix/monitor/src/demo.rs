@@ -289,6 +289,14 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
                     vec![]
                 };
                 send(Msg::Ops(Ops { items }));
+            } else if tick % 30 < 20 {
+                // A job owned by another host, copying between two endpoints.
+                send(Msg::Ops(Ops { items: vec![FctOp {
+                    id: "demo-relay".into(), pid: 4243, command: "scp".into(), status: "running".into(),
+                    source: "logos:/Music/mix.flac".into(), target: "nebuchadnezzar:/Music/".into(),
+                    percent: (tick % 30) as f64 * 5.0, bytes_total: 64_000_000, rate: "3.2 MB/s".into(),
+                    ..Default::default()
+                }] }));
             } else {
                 send(Msg::Ops(Ops::default()));
             }
