@@ -381,6 +381,8 @@ def settings(indent, modules):
                 "All three use these screen scales and Super+0 for the external display.",
                 "Hyprland and Umbriel use Super+Ctrl+J/K for the previous/next workspace.",
                 "In Niri, Super+Ctrl+H/L changes workspaces and Super+Ctrl+J/K changes columns.",
+                "Super+Delete force-stops the busiest CPU process. Add Shift for resident RAM.",
+                "Preview with emergency-interrupt cpu --dry-run or emergency-interrupt memory --dry-run.",
                 'programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };',
                 'programs.desktop.primaryMonitor = "eDP-1";',
                 'programs.desktop.workspaces."10" = "DP-2";',
@@ -514,6 +516,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # matrix monitor --bar --json
   # Read local CPU, GPU and battery temperatures in Celsius for a panel.
   # matrix monitor --temperatures --json
+  # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.
+  # matrix monitor --tab files --json
   # List the commands available on each connected machine, including phones.
   # matrix monitor --tab commands --json
   # In `matrix monitor --tab security`, Outside shows where port knocks

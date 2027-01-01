@@ -278,6 +278,14 @@ Each line includes the host, temperatures in Celsius, disks with used and total 
 
 Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
 
+#### File activity across machines
+
+Run `matrix monitor --tab files --json` to follow FCT on this machine and permitted NixOS hosts over Matrix's SSH connections. Use `matrix monitor --tab files --json --demo` for an offline preview. The local `--bar` stream remains independent.
+
+Each JSON line contains `running` jobs and `changes`, the latest new file event per machine for four seconds. The stream follows configured file and file-watch logs from their current end. It skips historical records and clears jobs when their host disconnects.
+
+Each job identifies the initiating `host`, source `from` and destination `to`. All three can differ for a relay. Phones and mounted machines can be endpoints. A local operation has the same source and destination machine. The panel receives the filename, command, rate, ETA and percentage when known. Native scp can report both endpoints without a percentage, so `percent` can be `null`.
+
 #### Machine temperatures
 
 Open `matrix monitor --tab machines` to see the selected machine's CPU, GPU and battery temperatures when available. Linux reports the hottest sensor in each group. A sleeping GPU or a machine running an older agent may have fewer readings.
@@ -1707,6 +1715,21 @@ Use the same session name for follow-up answers. The service also accepts `/v1/a
 
 <details>
 <summary><h3>desktop</h3></summary>
+
+#### Emergency shortcuts
+
+Hyprland, Niri and Umbriel share these [desktop commands](modules/home-manager/desktop/main/commands.nix). The dedicated Sleep key still hibernates.
+
+| Shortcut | Terminal command | Target |
+| --- | --- | --- |
+| Super+Delete | `emergency-interrupt cpu` | Process that used the most CPU time during a 350 ms sample |
+| Super+Shift+Delete | `emergency-interrupt memory` | Process with the largest resident memory use |
+
+**One press sends SIGKILL immediately. Unsaved work in the selected process can be lost, and killing a build worker can fail a build.** Holding the key does not repeat the command. To preview a selection without sending a signal, run `emergency-interrupt cpu --dry-run` or `emergency-interrupt memory --dry-run`. The target can change between samples.
+
+The command considers your processes and eligible Nix workers. It skips the compositor, key session services, its own launch chain and root processes. It reports the selected process and PID in a desktop notification. A CPU sample with no activity leaves everything running.
+
+The system desktop module allows the autologin user to run a fixed helper as a Nix build account. Without autologin, set `programs.desktop.nixInterruptUser` to the desktop login in the system module. The helper checks the worker's owner, start time and Nix daemon cgroup before sending the signal. Workers can belong to any build on the machine. The helper has no root access.
 
 </details>
 

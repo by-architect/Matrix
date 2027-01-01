@@ -240,6 +240,8 @@ in
   # matrix monitor --bar --json
   # Read local CPU, GPU and battery temperatures in Celsius for a panel.
   # matrix monitor --temperatures --json
+  # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.
+  # matrix monitor --tab files --json
   # List the commands available on each connected machine, including phones.
   # matrix monitor --tab commands --json
   # In `matrix monitor --tab security`, Outside shows where port knocks
@@ -550,6 +552,7 @@ in
 
   # ---- modules/system/apps/desktop -------------------------------------
   # programs.desktop.filePicker = true;                   # Use the terminal file picker for "open file" dialogs
+  # programs.desktop.nixInterruptUser = null;             # User who can interrupt Nix build workers with the desktop shortcuts
 
   # ---- modules/system/apps/display-manager/autologin.nix ---------------
   # programs.autologin.user = …;                          # The user logged straight into Hyprland at boot: the machine's main user
@@ -1756,6 +1759,8 @@ in
     # All three use these screen scales and Super+0 for the external display.
     # Hyprland and Umbriel use Super+Ctrl+J/K for the previous/next workspace.
     # In Niri, Super+Ctrl+H/L changes workspaces and Super+Ctrl+J/K changes columns.
+    # Super+Delete force-stops the busiest CPU process. Add Shift for resident RAM.
+    # Preview with emergency-interrupt cpu --dry-run or emergency-interrupt memory --dry-run.
     # programs.desktop.monitors = { "eDP-1" = 1.6; "DP-2" = 1; "*" = 1.6; };
     # programs.desktop.primaryMonitor = "eDP-1";
     # programs.desktop.workspaces."10" = "DP-2";

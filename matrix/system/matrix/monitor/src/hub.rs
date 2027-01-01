@@ -60,6 +60,14 @@ pub enum Mode {
 
 impl Hub {
     pub fn start(fleet: &Fleet, mode: Mode) -> (Hub, Receiver<Event>) {
+        Self::connect(fleet, mode, false)
+    }
+
+    pub fn files(fleet: &Fleet, mode: Mode) -> (Hub, Receiver<Event>) {
+        Self::connect(fleet, mode, true)
+    }
+
+    fn connect(fleet: &Fleet, mode: Mode, files_only: bool) -> (Hub, Receiver<Event>) {
         let (tx, rx) = channel::<Event>();
         let mut links = Vec::new();
         for (i, dev) in fleet.devices.iter().enumerate() {
@@ -70,15 +78,19 @@ impl Hub {
                 force_basic: AtomicBool::new(false),
             });
             links.push(ctl.clone());
+            // Phones can be endpoints, but do not run Matrix FCT agents.
+            if files_only && !dev.local && (!dev.nixos || !fleet.may_reach(0, i)) {
+                continue;
+            }
             let (dev, tx) = (dev.clone(), tx.clone());
             if mode == Mode::Demo {
                 crate::demo::start(i, dev, fleet.clone(), tx, ctl_sender(ctl));
             } else if dev.local {
-                local_link(i, tx, ctl);
+                local_link(i, tx, ctl, files_only);
             } else if dev.platform == "android" {
                 std::thread::spawn(move || android_link(i, dev, tx, ctl));
             } else {
-                std::thread::spawn(move || ssh_link(i, dev, tx, ctl));
+                std::thread::spawn(move || ssh_link(i, dev, tx, ctl, files_only));
             }
         }
         (Hub { links, next: AtomicU64::new(1) }, rx)
@@ -150,13 +162,13 @@ fn lines_of<R: std::io::Read>(r: R) -> impl Iterator<Item = String> {
     })
 }
 
-fn local_link(i: usize, tx: Sender<Event>, ctl: Arc<Ctl>) {
+fn local_link(i: usize, tx: Sender<Event>, ctl: Arc<Ctl>, files_only: bool) {
     let _ = tx.send(Event::Link(i, LinkState::Online { agent: "full".into(), note: String::new() }));
     let out = tx.clone();
     let emit: agent::Emit = Arc::new(move |m| {
         let _ = out.send(Event::Msg(i, m));
     });
-    let cmds = agent::start(Arc::new(agent::Ctx::detect()), emit);
+    let cmds = agent::start(Arc::new(agent::Ctx::detect()), emit, files_only);
     if let Ok(mut l) = ctl.cmds.lock() {
         *l = Some(cmds);
     }
@@ -186,10 +198,13 @@ fn ssh_base(dev: &Device) -> Command {
     c
 }
 
-fn ssh_command(dev: &Device, basic: bool) -> Command {
+fn ssh_command(dev: &Device, basic: bool, files_only: bool) -> Command {
     let mut c = ssh_base(dev);
     if basic {
         c.args(["sh", "-s"]);
+    } else if files_only {
+        // Older agents start immediately on --agent and ignore the trailing flag.
+        c.arg("/run/current-system/sw/bin/matrix monitor --agent --files-only");
     } else {
         // The full path: a command over SSH does not always get the login PATH.
         c.arg("/run/current-system/sw/bin/matrix monitor --agent");
@@ -198,19 +213,20 @@ fn ssh_command(dev: &Device, basic: bool) -> Command {
     c
 }
 
-fn ssh_link(i: usize, dev: Device, tx: Sender<Event>, ctl: Arc<Ctl>) {
+fn ssh_link(i: usize, dev: Device, tx: Sender<Event>, ctl: Arc<Ctl>, files_only: bool) {
     let mut backoff = 2u64;
     loop {
         let basic = !dev.nixos || ctl.force_basic.load(Ordering::Relaxed);
         let _ = tx.send(Event::Link(i, LinkState::Connecting));
         let started = Instant::now();
-        let outcome = run_once(i, &dev, basic, &tx, &ctl);
+        let outcome = run_once(i, &dev, basic, files_only, &tx, &ctl);
         if let Ok(mut l) = ctl.cmds.lock() {
             *l = None;
         }
         ctl.pid.store(0, Ordering::Relaxed);
 
         match outcome {
+            Outcome::NoMonitor if files_only => return,
             Outcome::NoMonitor => {
                 ctl.force_basic.store(true, Ordering::Relaxed);
                 continue;
@@ -241,8 +257,8 @@ enum Outcome {
     Ended(String),
 }
 
-fn run_once(i: usize, dev: &Device, basic: bool, tx: &Sender<Event>, ctl: &Arc<Ctl>) -> Outcome {
-    let mut child: Child = match ssh_command(dev, basic).spawn() {
+fn run_once(i: usize, dev: &Device, basic: bool, files_only: bool, tx: &Sender<Event>, ctl: &Arc<Ctl>) -> Outcome {
+    let mut child: Child = match ssh_command(dev, basic, files_only).spawn() {
         Ok(c) => c,
         Err(e) => return Outcome::Ended(format!("cannot start ssh: {e}")),
     };

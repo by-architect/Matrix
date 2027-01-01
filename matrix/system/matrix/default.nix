@@ -779,6 +779,7 @@ let
               { action = "--raw"; desc = "Every message every machine sends, as JSON lines"; }
               { action = "--bar --json"; desc = "Stream local panel readings every two seconds as JSON lines. Includes temperatures, disks, top processes, sync, sound, builds, Wi-Fi trust and VPNs."; }
               { action = "--temperatures --json"; desc = "Read local CPU, GPU and battery temperatures in Celsius. Missing readings are null. No other machines are contacted."; }
+              { action = "--tab files --json"; desc = "Stream FCT jobs and new file changes from permitted NixOS hosts. Shows both endpoints and the initiating host. Use --demo to try it offline."; }
               { action = "--tab commands --json"; desc = "List commands from all connected agents and the names of unavailable machines. Use --wait <seconds> to change the six-second deadline."; }
               { action = "--ask <what>"; desc = "With --host: one machine's health, shield or actions (its commands) answer as JSON (a phone's too)"; }
               { action = "--agent"; desc = "The agent itself: what the screen starts on each machine over SSH"; }

@@ -35,7 +35,6 @@ in
 
       Ctrl+Alt+Delete { quit skip-confirmation=true; }
       Ctrl+Alt+Shift+Delete { spawn "poweroff"; }
-      Mod+Delete { spawn "systemctl" "hibernate"; }
 
       // J/K navigate columns. H/L navigate workspaces. Shift moves the selection.
       Mod+Ctrl+J { focus-column-right; }

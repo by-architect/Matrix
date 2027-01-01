@@ -36,6 +36,7 @@ mod bar;
 mod checks;
 mod config;
 mod demo;
+mod files;
 mod hub;
 mod proto;
 mod services;
@@ -60,6 +61,8 @@ health, security, sync and history, and the commands each can run, in tabs.
   matrix monitor --bar --json     stream local panel readings every two seconds (JSON lines)
   matrix monitor --temperatures --json
                                  local CPU, GPU and battery in Celsius (null if unavailable)
+  matrix monitor --tab files --json [--demo]
+                                 stream running FCT jobs and new file changes across hosts
   matrix monitor --tab commands --json
                                  commands by host and unavailable machines (--wait <seconds>)
   matrix monitor --ask <health|shield|actions> --host <name>
@@ -91,7 +94,7 @@ fn main() {
         let a = args[i].as_str();
         let next = || args.get(i + 1).cloned().unwrap_or_default();
         match a {
-            "--agent" => agent::run_stdio(),
+            "--agent" => agent::run_stdio(next() == "--files-only"),
             "--demo" => demo = true,
             "--raw" => raw = true,
             "--json" => json = true,
@@ -171,6 +174,14 @@ fn main() {
 
     if !ask.is_empty() {
         std::process::exit(ask_one(&fleet, mode, &host, &ask));
+    }
+
+    if json && tab == "files" {
+        if raw || print.is_some() || !host.is_empty() {
+            eprintln!("Use matrix monitor --tab files --json [--demo] for all machines");
+            std::process::exit(2);
+        }
+        return files::stream(fleet, mode);
     }
 
     if json {

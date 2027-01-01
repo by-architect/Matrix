@@ -105,7 +105,6 @@ in
         -- Session
         hl.bind("CTRL + ALT + delete", hl.dsp.exit())
         run("CTRL + ALT + SHIFT + delete", "poweroff")
-        run("SUPER + delete", "systemctl hibernate")
 
         -- Workspaces
         hl.bind("SUPER + CTRL + K", hl.dsp.focus({ workspace = "e+1" }))

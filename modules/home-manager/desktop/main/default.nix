@@ -11,6 +11,7 @@
 #      matrix/home/inotify.)
 #   6. Volume Up and Down change the computer's output. Hold Shift for Android
 #      media volume or Ctrl for the player shown in the media panel.
+#   7. Super+Delete interrupts the busiest process. Add Shift for RAM.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/desktop/main ];
 #              Also import modules/system/apps/desktop in the system configuration.
@@ -79,6 +80,7 @@ in
 
   config = {
     home.packages = with pkgs; [
+      (callPackage ./emergency-interrupt.nix { })
       grim
       hyprland-qt-support
       hyprpicker
