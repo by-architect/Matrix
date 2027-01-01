@@ -1659,6 +1659,7 @@ class VaultNames(unittest.TestCase):
             config = {
               networking = { inherit hostName; };
               services.matrix.monitor.enable = false;
+              services.matrix.securityUpdates.enable = false;
               programs.nx-vault.cli = "";
             };
             pkgs = {
