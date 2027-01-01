@@ -2233,6 +2233,15 @@ Keep local credentials and recovery copies in `~/Projects/MatrixProject/secrets/
 </details>
 
 <details>
+<summary><h3>omalauncher</h3></summary>
+
+Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.com/SimonSchubert/omalauncher) as Android's Home app.
+Nixup installs stable GitHub releases and checks the developer's signing certificate.
+Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
+
+</details>
+
+<details>
 <summary><h3>omni-browser</h3></summary>
 
 </details>

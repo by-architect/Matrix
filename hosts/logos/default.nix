@@ -88,6 +88,7 @@ in
     ../../modules/android/apps/disky
     ../../modules/android/apps/calendula
     ../../modules/android/apps/kvaesitso
+    ../../modules/android/apps/omalauncher
     ../../modules/android/apps/aves-libre
     ../../modules/android/apps/chatlaunch
     ../../modules/android/apps/etchdroid
@@ -206,6 +207,9 @@ in
     # Services the phone runs itself, from Nix packages (modules/android/services/<name>)
     ../../modules/android/services/mpd             # MPD, in place of the MPD app (settings in section 5)
   ];
+
+  # Keep Kvaesitso installed as a fallback while Omalauncher handles Home.
+  android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
 
   # ── Secrets, from the vault ─────────────────────────────────────────────
   # Every secret this phone's modules take, set straight from the vault: nx-vault fetches it before every

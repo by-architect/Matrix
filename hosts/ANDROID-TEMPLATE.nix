@@ -65,6 +65,11 @@
   # imports = [ ../modules/android/apps/dicio ];
   # programs.dicio.apk = /path/to/dicio-v1.0.apk;
 
+  # Omalauncher installs from signed GitHub releases and takes the Home role.
+  # If keeping Kvaesitso as a fallback, clear its Home role as well.
+  # imports = [ ../modules/android/apps/omalauncher ];
+  # android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
+
   # Apps from their developers' own releases (GitHub, GitLab, Codeberg, Forgejo), as Obtainium does.
   android.packages.obtainium = [
     {
