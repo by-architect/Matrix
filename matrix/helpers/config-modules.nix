@@ -147,7 +147,7 @@ let
         else if !enabled then builtins.removeAttrs acc [ name ]
         else if !editable opt || key != field name then throw "matrix config: option cannot be set this way"
         else if value == null then acc
-        else if !ref && !(opt.type.check result) then throw "matrix config: wrong option type"
+        else if (!ref || key == name) && !(opt.type.check result) then throw "matrix config: wrong option type"
         else acc // { ${name} = result; };
     in lib.foldl' apply base names;
 in

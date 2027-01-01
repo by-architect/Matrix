@@ -14,7 +14,7 @@ let
     export LC_ALL=C.UTF-8
     export MATRIX_PROTON_AUTOCONNECT=${if cfg.protonAutoConnect then "on" else "off"}
     exec ${pkgs.python3}/bin/python3 -I ${./proton.py} "$1" ${lib.escapeShellArgs (
-      [ cfg.protonProfile cfg.stateDir "-network_trusted_wifi.json" ]
+      [ cfg.proton-key-vault cfg.stateDir "-network_trusted_wifi.json" ]
       ++ builtins.attrNames (import ../../helpers/machines.nix { })
     )}
   '';
@@ -44,6 +44,11 @@ let
   '';
 in
 {
+  imports = [
+    (lib.mkRenamedOptionModule [ "services" "security-manager" "protonProfile" ]
+      [ "services" "security-manager" "proton-key-vault" ])
+  ];
+
   options.services.security-manager.protonAutoConnect = lib.mkOption {
     type = lib.types.bool;
     default = true;
@@ -54,7 +59,7 @@ in
     '';
   };
 
-  options.services.security-manager.protonProfile = lib.mkOption {
+  options.services.security-manager.proton-key-vault = lib.mkOption {
     type = lib.types.nullOr (lib.types.strMatching "[a-zA-Z0-9_.-]+");
     default = if !nm.enable then null
       else if vault.items ? ${hostKey} then hostKey
@@ -62,12 +67,12 @@ in
       else null;
     defaultText = lib.literalExpression "host Proton key or main_free on a Matrix VPN client";
     description = ''
-      Vault item for automatic Proton WireGuard on untrusted Wi-Fi.
-      Select another profile by item name or use null to disable this policy.
+      Vault key for automatic Proton WireGuard on untrusted Wi-Fi.
+      Use the item name. Only the running service reads its private key.
     '';
   };
 
-  config = lib.mkIf (cfg.protonProfile != null) {
+  config = lib.mkIf (cfg.proton-key-vault != null) {
     assertions = [{
       assertion = nm.enable;
       message = "Automatic Proton VPN needs NetworkManager.";

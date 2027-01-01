@@ -1980,6 +1980,50 @@ class VaultNames(unittest.TestCase):
         ]""", self.cache)
         self.assertEqual(json.loads(result), [True, 8099, False, False, 1, True, True, "riley"])
 
+    def test_proton_key_vault_passes_only_the_runtime_item_name(self):
+        self.add("host-nebuchadnezzar", fields=self.fields(user="riley", ip="192.0.2.2"))
+        key_id = self.add("wireguard-proton-main-free", fields=self.fields(key="hidden sample"))
+        self.add("key-office", notes=v.encrypt("[Interface]\nPrivateKey = hidden sample", v.SymKey(b"b" * 64)))
+        main = "key-wireguard-proton-main_free"
+        def edit(ref, fail=False):
+            spec = {"enabled": True, "options": {"services": {"security-manager": {"proton-key-vault": ref}}}}
+            self.config("nebuchadnezzar", "matrix/system/security-manager", stdin=json.dumps(spec), fail=fail)
+        for ref, name in [(main, main), (key_id, main), ("key-office", "key-office")]:
+            edit(ref)
+            self.assertNotIn("hidden sample", self.saved("host-nebuchadnezzar")["settings"])
+            result = evaluate("""let
+              lib = import <nixpkgs/lib>;
+              module = import ./matrix/helpers/configured-host.nix {
+                inherit lib; hostName = "nebuchadnezzar"; system = "nixos";
+              };
+              body = module (builtins.mapAttrs (_: _: null) (lib.functionArgs module));
+            in body.services.security-manager.proton-key-vault""", self.cache)
+            self.assertEqual(result, name)
+        edit("key-missing", fail=True)
+        edit("hidden sample", fail=True)
+
+    def test_proton_option_rename_keeps_saved_reference_and_comments_once(self):
+        source = '''{
+          "host": {}, "user": {"name": "riley"}, "machine": {},
+          "modules": {"matrix/system/security-manager": {"enabled": true,
+            "options": {"services": {"security-manager": {
+              "protonProfile" /* chosen key */: "wireguard-proton-main-free",
+              "protonAutoConnect": false
+            }}}
+          }}
+        }'''
+        host = self.add("host-nebuchadnezzar", fields=self.fields(settings=source))
+        self.add("wireguard-proton-main-free", fields=self.fields(key="hidden sample"))
+        with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="nebuchadnezzar", MATRIX_CONFIG_REPO=str(ROOT),
+                        XDG_RUNTIME_DIR=str(self.cache.parent)):
+            self.cli("pull")
+            self.cli("pull")
+        self.assertEqual(self.writes, [host])
+        saved = v.open_item(self.ciphers[host], self.key, {})["settings"]
+        self.assertIn('"proton-key-vault" /* chosen key */: "key-wireguard-proton-main_free"', saved)
+        self.assertNotIn("protonProfile", saved)
+        self.assertIn('"protonAutoConnect": false', saved)
+
     def test_config_public_keys_never_receive_a_private_key(self):
         self.add("host-nebuchadnezzar", fields=self.fields(user="riley"))
         self.add("key-only", fields=self.fields(key="hidden sample"))

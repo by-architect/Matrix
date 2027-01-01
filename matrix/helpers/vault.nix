@@ -161,7 +161,13 @@ let
       # the private half when the referenced item has no public key.
       value = if builtins.elem field [ "publicKey" "allowedSigningKey" "adbKey" ]
         then key.pub or "" else key.key or "";
-    in if key._archived or false || !builtins.isString value || value == "" then
+    # An option declared with its own -vault suffix consumes the item at
+    # runtime. Only its canonical name may enter the system derivation.
+    in if builtins.match ".*-vault" field != null then
+      if !(named ? ${name}) || key._archived or false || key ? _duplicates then
+        throw "matrix config: a referenced vault item is missing, ambiguous or archived"
+      else canonical name
+    else if key._archived or false || !builtins.isString value || value == "" then
       throw "matrix config: a referenced key is missing, empty or archived"
     else value;
 

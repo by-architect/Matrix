@@ -1248,7 +1248,9 @@ Syncthing shares the trust list in `~/.local/share/matrix/security-manager`. The
 
 #### Proton VPN on NixOS
 
-On NetworkManager machines with Security Manager, Matrix looks for `key-wireguard-proton-<hostname>` in the vault. Machines importing `matrix/system/openvpn` also have the fallback `key-wireguard-proton-main_free`. Use a separate Proton WireGuard profile for each machine connecting at the same time. To select another item, set `services.security-manager.protonProfile` in `matrix config <host> matrix/system/security-manager` to its name.
+On NetworkManager machines with Security Manager, Matrix looks for `key-wireguard-proton-<hostname>` in the vault. Machines importing `matrix/system/openvpn` also have the fallback `key-wireguard-proton-main_free`. Use a separate Proton WireGuard profile for each machine connecting at the same time.
+
+To select the existing main key, run `matrix config <host> matrix/system/security-manager`. Under `options.services.security-manager`, set `"proton-key-vault": "key-wireguard-proton-main_free"`. Save and run `matrix build`. The service reads the key at runtime, including from the older item named `wireguard-proton-main-free`. The next build keeps any selection previously saved as `protonProfile`. Check `matrix security shield vpn status --json` for `"ready": true` before enabling auto-connect.
 
 Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
 
@@ -2243,7 +2245,7 @@ For example, run `matrix vault key add demo` to store a token privately. In `mat
 - Use `:wq` to save for the next build or `:q!` to discard unsaved changes. The editor accepts line and block comments and trailing commas. You can also pipe in a complete JSONC object for the selected host or module.
 - Set `enabled` to `false` to drop the host’s import and its settings while keeping the saved options. Other modules can still require that import. Home Manager modules apply to the main user.
 - Migration moves simple module assignments and direct key references into JSONC. A `null` placeholder keeps a computed value from `main/host` or the module’s Nix default. Fill in required options that have neither. Packages, scripts and other Nix expressions stay in Nix.
-- Use key references for credentials, including nested fields such as `pass-vault` in an rclone section’s `settings`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
+- Name new vault references `<purpose>-<type>-vault`, for example `proton-key-vault`. Where the purpose is already clear, use the type alone with `-vault`, such as `token-vault` or `pass-vault`. For `publicKey-vault` and `allowedSigningKey-vault`, the key item must have a public half. Keep the secret itself out of the document and comments. A module that writes a resolved secret to the Nix store still has the same exposure.
 - Before evaluating the selected host, `matrix build` and `matrix update` compare each saved module with the checkout. They add new options with their defaults and comment out removed options for recovery. They preserve existing values, comments and disabled modules. Only changes trigger a write to the primary Vaultwarden. With a backup or offline cache, Matrix adjusts the local copy and defers the vault update until a build can reach the primary.
 
 #### Manage items and keys

@@ -411,7 +411,7 @@ let
   vpnEnabled = config.programs ? matrix-vpn;
   openvpn = if vpnEnabled then "${config.programs.matrix-vpn.package}/bin/matrix-vpn" else "";
   protonHelp = {
-    description = "Proton WireGuard protects untrusted Wi-Fi automatically.";
+    description = "Proton WireGuard protects untrusted Wi-Fi automatically. Choose the vault item with proton-key-vault in matrix config <host> matrix/system/security-manager.";
     usage = "matrix security shield vpn <command>";
     help = [{
       section = "Proton VPN";
@@ -424,9 +424,9 @@ let
     }] ++ lib.optionals vpnEnabled config.programs.matrix-vpn.help.help;
   };
   proton = import ./proton-cli.nix { inherit printer pkgs lib openvpn; help = protonHelp; };
-  vpnCli = if cfg.protonProfile != null then "${proton}/bin/matrix-proton" else openvpn;
+  vpnCli = if cfg.proton-key-vault != null then "${proton}/bin/matrix-proton" else openvpn;
   vpnTopic =
-    if cfg.protonProfile != null then protonHelp // { name = "vpn"; }
+    if cfg.proton-key-vault != null then protonHelp // { name = "vpn"; }
     else if vpnEnabled then config.programs.matrix-vpn.help // { name = "vpn"; }
     else missingTopic "vpn" "The VPN (OpenVPN)" "matrix/system/openvpn";
   torEnabled = config.programs ? matrix-tor;
@@ -506,7 +506,7 @@ let
           { action = "knock"; desc = "Who was turned away by the firewall or the tailnet's rules, and at which ports"; }
           { action = "sessions"; desc = "Who is logged in to this host right now, and from where"; }
           { action = "sudo"; desc = "What was run as root, and what sudo refused"; }
-          { action = "vpn <command>"; desc = if cfg.protonProfile != null then "Proton VPN connect, disconnect, autoconnect and status" else "OpenVPN: up <file.ovpn>, down, status and the rest"; }
+          { action = "vpn <command>"; desc = if cfg.proton-key-vault != null then "Proton VPN connect, disconnect, autoconnect and status" else "OpenVPN: up <file.ovpn>, down, status and the rest"; }
           { action = "tor <command>"; desc = "Tor for everything: on, off, first, last, status and the rest"; }
         ];
       }
