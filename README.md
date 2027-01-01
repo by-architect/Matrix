@@ -2594,8 +2594,9 @@ to use qutebrowser instead.
 
 After activating the configuration, quit Zen and qutebrowser. On the desktop,
 run `python3 scripts/zen-cloud-start.py` from this checkout before the next login.
-It moves `~/.zen`, the Zen cache and qutebrowser's `zen-sync` directory to
-siblings ending in `.before-cloud`. Keep those backups private. This disconnects
+It moves `$XDG_CONFIG_HOME/zen` (normally `~/.config/zen`), the older `~/.zen`
+directory, the Zen cache and qutebrowser's `zen-sync` directory to siblings
+ending in `.before-cloud`. Keep those backups private. This disconnects
 qutebrowser locally so its existing tabs cannot sync back. Its workspace file stays in place.
 
 1. Skip browser imports. In Zen's Sync settings, sign in to the intended Mozilla account.
@@ -2604,6 +2605,13 @@ qutebrowser locally so its existing tabs cannot sync back. Its workspace file st
 3. Quit Zen so the script can apply shortcuts. Reopen it to use them.
    If interrupted, run the same command again. It records completed moves in
    `$XDG_STATE_HOME/zen-cloud-start` (normally `~/.local/state/zen-cloud-start`).
+
+If a previous run missed the XDG profile, quit Zen and run
+`python3 scripts/zen-cloud-start.py --shortcuts-only` to keep the profile and
+apply the checkout's shortcuts without reopening Zen. To set aside that profile
+and start fresh, close both browsers and run
+`python3 scripts/zen-cloud-start.py --fresh-xdg`. Starting fresh locally
+cannot undo changes already sent to Mozilla Sync.
 
 **Shortcuts only**
 

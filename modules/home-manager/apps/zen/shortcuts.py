@@ -86,18 +86,37 @@ def remap(entries):
     return targets
 
 
-def default_profile():
-    root = Path.home() / ".zen"
+def profile_candidates(root):
     ini = configparser.ConfigParser(interpolation=None)
     ini.read(root / "profiles.ini")
-    defaults = {root / ini[name]["Default"] for name in ini
-                if name.startswith("Install") and ini[name].get("Default")}
-    if not defaults:
-        defaults = {root / ini[name]["Path"] for name in ini
-                    if name.startswith("Profile") and ini[name].get("Default") == "1"}
-    if len(defaults) != 1:
-        raise ValueError("Specify the Zen profile directory shown in about:profiles")
-    return defaults.pop()
+    installs = [ini[name] for name in ini if name.startswith("Install")]
+    profiles = [ini[name] for name in ini if name.startswith("Profile")]
+    for sections, key in ((installs, "Default"),
+                          ([p for p in profiles if p.get("Default") == "1"], "Path"),
+                          (profiles, "Path")):
+        paths = {root / s[key] for s in sections if s.get(key)}
+        existing = {p.resolve() for p in paths if p.is_dir()}
+        if existing:
+            return existing
+    # A profile can exist before Zen has recorded an installation default.
+    return {p.resolve() for p in root.iterdir() if p.is_dir() and
+            ((p / "zen-keyboard-shortcuts.json").is_file() or (p / "prefs.js").is_file())}
+
+
+def default_profile():
+    home = Path.home()
+    config = Path(os.environ.get("XDG_CONFIG_HOME") or home / ".config")
+    for root in (config / "zen", home / ".zen"):
+        if not root.is_dir():
+            continue
+        candidates = profile_candidates(root)
+        if len(candidates) == 1:
+            return candidates.pop()
+        if candidates:
+            raise ValueError("Multiple Zen profiles. Pass the Root Directory from "
+                             "about:profiles to zen-qute-shortcuts")
+    raise ValueError("No Zen profile found. Pass the Root Directory from "
+                     "about:profiles to zen-qute-shortcuts")
 
 
 def apply(profile):
@@ -131,10 +150,10 @@ def apply(profile):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="zen-qute-shortcuts", description=__doc__)
     parser.add_argument("profile", nargs="?", type=Path, help="Zen profile directory")
     args = parser.parse_args()
-    if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "zen(-beta)?(-bin)?"],
+    if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "zen|zen-bin|zen-beta|zen-beta-bin"],
                       stdout=subprocess.DEVNULL).returncode != 1:
         parser.error("Quit Zen before changing shortcuts")
     try:

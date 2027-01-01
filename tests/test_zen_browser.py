@@ -61,11 +61,72 @@ class Zen(unittest.TestCase):
         path.write_text("#!/usr/bin/env bash\nset -eu\n" + text)
         path.chmod(0o700)
 
-    def start(self, success=True, **env):
-        result = subprocess.run([sys.executable, "-I", "-B", START], env=self.env | env,
+    def start(self, *args, success=True, **env):
+        result = subprocess.run([sys.executable, "-I", "-B", START, *args], env=self.env | env,
                                 capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode == 0, success, result)
+        self.assertNotIn("Traceback", result.stderr)
         return result.stdout + result.stderr
+
+    def xdg_profile(self, config=".config"):
+        root = self.home / config / "zen"
+        (root / "Profile Groups").mkdir(parents=True)
+        profile = root / "example.Default Profile"
+        profile.mkdir()
+        file = profile / self.file.name
+        file.write_text(self.original)
+        return file
+
+    def test_repair_existing_xdg_without_reopening_or_moving(self):
+        file = self.xdg_profile()
+        state = self.home / ".local/state/zen-cloud-start"
+        state.mkdir(parents=True)
+        (state / "profile").touch()
+        self.tool("zen-beta", "exit 42")
+        self.tool("zen-qute-shortcuts", "exit 2")
+        self.assertIn("--shortcuts-only", self.start(success=False))
+        self.assertEqual(file.read_text(), self.original)
+        self.assertIn("Alt-t", self.start("--shortcuts-only"))
+        self.assertNotEqual(file.read_text(), self.original)
+        self.assertTrue((self.qute / "local").exists() and (self.cache / "local").exists())
+        self.assertFalse((state / "xdg-profile").exists())
+
+    def test_old_run_explicit_fresh_xdg(self):
+        file = self.xdg_profile()
+        state = self.home / ".local/state/zen-cloud-start"
+        state.mkdir(parents=True)
+        (state / "profile").touch()
+        self.zen.rename(self.home / ".zen.before-cloud")
+        self.start("--fresh-xdg")
+        self.assertFalse(file.exists())
+        backup = self.home / ".config/zen.before-cloud" / file.parent.name / file.name
+        self.assertEqual(backup.read_text(), self.original)
+        self.assertTrue(self.file.exists())
+
+    def test_xdg_override_and_packaged_command(self):
+        file = self.xdg_profile("my config")
+        root = file.parent.parent
+        (root / "profiles.ini").write_text(
+            "[InstallOLD]\nDefault=gone\n[Profile0]\nPath=example.Default Profile\n")
+        env = self.env | {"XDG_CONFIG_HOME": str(root.parent)}
+        result = subprocess.run(["zen-qute-shortcuts"], env=env, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result)
+        self.assertNotEqual(file.read_text(), self.original)
+        self.start(**env)
+        self.assertTrue((root.parent / "zen.before-cloud").is_dir())
+
+    def test_ambiguous_profile_is_untouched(self):
+        file = self.xdg_profile()
+        other = file.parent.parent / "other"
+        other.mkdir()
+        (other / "prefs.js").touch()
+        output = self.start("--shortcuts-only", success=False)
+        self.assertIn("Multiple Zen profiles", output)
+        self.assertEqual(file.read_text(), self.original)
+
+    def test_zen_failure(self):
+        self.tool("zen-beta", "exit 3")
+        self.assertIn("status 3", self.start(success=False))
 
     def test_qute_keys(self):
         module = runpy.run_path(str(SHORTCUTS))
