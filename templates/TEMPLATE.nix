@@ -161,8 +161,9 @@ in
   # The optional ext4 preparation step erases the selected NTFS partition after confirmation.
   # From the development checkout, run bash scripts/prepare-music-ssd.sh --on-mjolnir /mnt/empty-ssd.
   # With the SSD mounted, import modules/server/music-gateway for tailnet OpenSubsonic clients.
-  # services.music-gateway = { user = "riley"; requestUsers = [ "listener" ]; };
-  # Use the Navidrome login "listener" for server search and on-demand tracks.
+  # services.music-gateway = { user = "riley"; requestUsers = [ "riley" ]; };
+  # On the vault server, this also allows requests by the shared login-server-admin account.
+  # The music disk stays mounted. Other drives retain their idle timers.
   # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
   # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
   # Store the full Proton .conf in the item's hidden config field. A key pair alone lacks the endpoint.
@@ -207,6 +208,10 @@ in
   # matrix shell config --path Matrix/branches/main to edit that branch.
   # The host's ~/Matrix stays read-only at /sandbox/Matrix for comparison.
   # Inside, use system-helper hosts and system-helper journalctl -b -p err.
+  # Read a host file with system-helper read /etc/os-release. It prints a private
+  # copy's path and also works for files on mounted devices in the path picker.
+  # curl, Git and glab can reach public sites on ports 80 and 443.
+  # Try curl -fsSI https://example.org/ inside the config shell.
   # For an allowed phone, use system-helper --host PHONE sm list-volumes all
   # or system-helper --host PHONE adb nixup log mpd over an existing ADB connection.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.

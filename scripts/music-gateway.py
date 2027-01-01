@@ -137,7 +137,7 @@ def migrate(vault, phase, apply):
         for path, spec in edited.items():
             if path == GATEWAY:
                 print(f"{host}: enable {path} for {LIBRARY} on Tailscale HTTPS port 4534.")
-                print("Allow requests from the Navidrome account matching the library owner's login.")
+                print("Use login-server-admin for Navidrome and allow requests from it and the library owner.")
             elif path == STORAGE:
                 before = doc.data["modules"][path]["options"]["services"]["storage-manager"]["music"]
                 after = spec["options"]["services"]["storage-manager"]["music"]

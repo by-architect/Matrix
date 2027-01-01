@@ -18,6 +18,7 @@ let
       (withoutImports ../modules/server/agent-tools)
       (withoutImports ../modules/server/planner)
       (withoutImports ../modules/server/agent)
+      ../matrix/system/public-web.nix
       (withoutImports ../matrix/system/assistant-shell)
       (withoutImports ../matrix/system/voice)
       (withoutImports ../modules/server/assistant)
@@ -131,5 +132,6 @@ assert lib.all (u: !(u.serviceConfig ? LoadCredential)
   && lib.elem "matrix-assistant" u.serviceConfig.SupplementaryGroups)
   [ units.matrix-server-assistant units.matrix-server-voice ];
 assert lib.hasInfix "device.py" units."matrix-assistant-device@".serviceConfig.ExecStart;
-assert lib.hasInfix "assistant-web.json" units.matrix-assistant-web.serviceConfig.ExecStart;
+assert lib.elem "matrix-public-web.service" units.matrix-openshell-shell-assistant.wants;
+assert lib.hasInfix "matrix-public-web.json" units.matrix-public-web.serviceConfig.ExecStart;
 true

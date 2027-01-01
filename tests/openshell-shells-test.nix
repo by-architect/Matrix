@@ -232,6 +232,7 @@ let
   withTools = configure (laptop.services.openshell.shells ++ [
     { name = "editors"; packages = [ pkgs.vim pkgs.neovim ]; environment.EDITOR = "vim"; }
     { name = "draft"; packages = [ pkgs.codex pkgs.neovim ]; }
+    { name = "public"; packages = [ pkgs.glab ]; autoCredentials = false; }
     { name = "github"; packages = [ pkgs.gh ]; providers = [ "matrix-github" "example" ]; }
     { name = "both"; packages = [ pkgs.codex (pkgs.runCommand "claude-code-1" { } "mkdir $out") ];
       skills = [ ../matrix/skills/matrix ]; }
@@ -534,6 +535,7 @@ assert tools.editors.providers == [ ];
 assert tools.draft.agentHomes == [ "codex" ] && tools.draft.paths == [ ];
 assert lib.all (shell: shell.agentHomes == [ ])
   [ notes tools.custom tools.shared tools.custom-claude tools.partial ];
+assert tools.public.providers == [ ] && !(tools.public.environment ? GITLAB_HOST);
 assert tools.github.providers == [ "matrix-github" "example" ];
 assert tools.github.environment == baseEnv // { GH_NO_UPDATE_NOTIFIER = "1"; };
 assert manager.providers == [ "matrix-github" "matrix-gitlab" "codex" ] && !manager.network;

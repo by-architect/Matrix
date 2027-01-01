@@ -49,9 +49,15 @@ class Upstream(BaseHTTPRequestHandler):
         status = 200
         if fields.get("t") != ["fake-auth"] and fields.get("apiKey") != ["test-key"]:
             data.update(status="failed", error={"code": 40})
-        elif action == "getUser":
-            data["user"] = {"username": fields.get("u", ["listener"])[0],
-                            "streamRole": True, "downloadRole": self.server.download, "adminRole": True}
+        elif action in ("getUser", "getUsers"):
+            user = {"username": fields.get("u", ["listener"])[0],
+                    "streamRole": True, "downloadRole": self.server.download, "adminRole": self.server.admin}
+            if action == "getUsers" and self.server.admin:
+                data["users"] = {"user": [user]}
+            elif action == "getUser" and fields.get("username") == [user["username"]]:
+                data["user"] = user
+            else:
+                data.update(status="failed", error={"code": 50})
         elif action == "search3":
             self.server.searched.set()
             offset = int(fields.get("songOffset", [0])[0])
@@ -109,6 +115,7 @@ class ClientTests(unittest.TestCase):
         self.root = Path(tmp.name)
         (self.root / "Artists").mkdir()
         self.server.calls, self.server.songs, self.server.download = [], [], True
+        self.server.admin = True
         self.server.searched.clear()
         self.catalog = catalog.Catalog(self.root / "db", self.root)
         self.app = gateway.Gateway(gateway.Navidrome(self.server.server_port), self.catalog, ["listener"])
@@ -159,13 +166,26 @@ class ClientTests(unittest.TestCase):
         self.api("search3", query='""')
         self.assertEqual(self.request("stream", id=[VIRTUAL, VIRTUAL])[0], "400 Bad Request")
         self.assertEqual(self.request("../app")[0], "404 Not Found")
+        self.assertEqual(self.request("../auth/createAdmin", method="POST")[0], "404 Not Found")
         self.provider.assert_not_called()
         self.worker.assert_not_called()
+
+    def test_only_the_verified_administrator_gets_the_extra_access(self):
+        self.app.admin = "shared"
+        self.assertEqual(self.search(u="different"), [])
+        self.server.admin = False
+        self.assertEqual(self.search(u="shared"), [])
+        self.server.admin = True
+        self.assertEqual(self.api("search3", query="A test", u="shared", t="wrong")["error"]["code"], 40)
+        self.provider.assert_not_called()
+        self.assertEqual(self.search(u="shared")[0]["id"], VIRTUAL)
+        self.assertEqual(self.search()[0]["id"], VIRTUAL)
 
     def test_json_xml_form_api_key_pagination_and_cached_virtual_ids(self):
         self.server.songs = [dict(LOCAL, title="Unrelated")]
         rows = self.search(method="POST", songCount=2, auth={"apiKey": "test-key", "c": "test", "v": "1.16.1"})
         self.assertEqual([s["id"] for s in rows], ["owned", VIRTUAL])
+        self.assertEqual(self.server.calls[0][0], "getUsers")
         self.assertEqual(self.search(songOffset=2, songCount=2)[0]["id"], "mb-" + OTHER)
         self.assertIn("live", self.search()[2]["title"])
         xml = ET.fromstring(self.request("search3", f="xml", query="A test", songOffset=1)[2])

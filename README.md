@@ -413,16 +413,25 @@ NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault server --apply
 matrix build mjolnir
 ```
 
-On mjolnir, confirm the mount, the services and the HTTPS URL.
+On mjolnir, confirm the mount, the administrator setup and the HTTPS URL. The gateway keeps the music disk mounted even when other drives have an idle timeout. After more than two minutes, check that all three services are still active.
 
 ```sh
 findmnt -T /mnt/local-storage-ssd/Musics/Artists
-systemctl status navidrome music-gateway music-gateway-tailscale
+systemctl is-active navidrome music-gateway music-gateway-tailscale
+systemctl show music-gateway-admin -p Result
 tailscale serve status
 sm music lists login
 ```
 
-Create the administrator locally at `http://127.0.0.1:4533`. From another computer, run `ssh -N -L 14533:127.0.0.1:4533 mjolnir` and open `http://127.0.0.1:14533`. Create a separate listener with library access. The setup script puts the mjolnir account name in `requestUsers` by default. Give the listener this name, or edit `matrix config mjolnir music-gateway` and rebuild. Only listed Navidrome logins get external results and on-demand acquisition. An empty list keeps library-only playback for everyone.
+**Sign in with the shared administrator**
+
+On the Matrix vault server, use the username and password from `login-server-admin` in your player. Matrix runs Navidrome's own user commands before opening the gateway. It creates that administrator if missing, updates a matching administrator's password when needed and checks playback access. Other accounts and playlists stay in place. A matching regular user stops setup so you can resolve the name conflict. No separate listener or SSH session is required.
+
+The default `requestUsers` list contains the library owner. On the vault server this also allows the verified shared administrator to search MusicBrainz and request downloads. A custom list allows only its named users. An empty list keeps playback library-only. Edit `matrix config mjolnir music-gateway` and rebuild to change it.
+
+To apply a changed vault password, run `matrix vault pull` on mjolnir and then `sudo systemctl restart music-gateway music-gateway-tailscale`. Check `journalctl -b -u matrix-music-login -u music-gateway-admin` for setup errors. The service can start after reboot with the previously verified account before the vault is pulled again. Back up `/var/lib/matrix-navidrome-key/environment` securely alongside the Navidrome database. Changing its encryption key can invalidate sessions or prevent users from signing in.
+
+The SSH tunnel is optional for web administration. Run `ssh -N -L 14533:127.0.0.1:4533 mjolnir` on another computer and open `http://127.0.0.1:14533` there. Closing the tunnel leaves playback running. A standalone installation without Matrix vault integration uses Navidrome's web setup.
 
 **Try it before retiring MPD**
 
@@ -490,7 +499,24 @@ matrix shell config
 
 From another folder, use `matrix shell config --path Matrix` for the project root or `matrix shell config --path Matrix/branches/main` for a checkout. The path is relative to the machine's projects folder, such as `~/Storage/Projects` on mjolnir. An absolute host path also works. Append a command to run it there, for example `matrix shell config --path Matrix/assets ls`. On hosts with a model relay, use `matrix shell config codex` or `matrix shell config claude`.
 
-The shell and its agents can read and change **the entire Matrix project** at `/sandbox/Projects/Matrix`, including `assets/`, `branches/`, `builds/`, `scripts/` and `secrets/`. Other projects stay outside. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
+The shell and its agents can read and change **the entire Matrix project** at `/sandbox/Projects/Matrix`, including `assets/`, `branches/`, `builds/`, `scripts/` and `secrets/`. Other projects have no writable mount. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
+
+**Read a host file** with `system-helper read` inside the config shell. Pass the absolute path, including a path copied from the Matrix path picker. Keep the device mounted. The command prints the name of a private, read-only copy in the shell's `/tmp`. Open that copy with your usual tools and remove it when finished.
+
+```sh
+system-helper read /etc/os-release
+system-helper read "/run/user/1000/matrix-path-picker/machines/phone/storage/emulated/0/Pictures/Screenshots/example.png"
+```
+
+The shell and its agents can read regular files accessible to the host account, **including private documents and keys**. The reader runs without root privileges. It excludes the Matrix vault directories, devices, sockets and kernel files in `/proc` and `/sys`. It accepts local paths only. It can read an existing phone mount without starting a connection or capturing the screen.
+
+**Public internet access** is available to `curl`, Git over HTTP(S) and `glab` on ports 80 and 443. Use HTTPS repository URLs. The config shell has no automatic GitLab sign-in. The proxy blocks private addresses, and Git over SSH stays disabled. Any process in the shell can run these tools and send files to public websites. Keep private data out of requests.
+
+```sh
+curl -fsSI https://example.org/
+git ls-remote https://github.com/NixOS/nixpkgs.git HEAD
+glab api projects/278964 --jq .path_with_namespace
+```
 
 The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. Outside both locations the shell opens in `/sandbox` for diagnostics. If you create the Matrix project folder after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
 
@@ -629,7 +655,7 @@ matrix build --log
 matrix update mjolnir --log
 ```
 
-Use the `system-helper` prefix for host tools. A bare `df` shows the sandbox. Run `system-helper --help` for the supported options and phone commands. Scans stay on one filesystem and skip symbolic links and automatic mounts. Long checks time out and long output keeps the last 256 KiB. Logs can contain private information.
+Use the `system-helper` prefix for host tools. A bare `df` shows the sandbox. Run `system-helper --help` for the supported options and phone commands. Scans stay on one filesystem and skip symbolic links and automatic mounts. Long checks time out and diagnostic output keeps the last 256 KiB. File reads have a 75-second timeout and discard incomplete copies. Logs can contain private information.
 
 **Storage checks** work on the local NixOS host and its allowed NixOS peers. Prefix each command below with `system-helper` or `system-helper --host NAME`. Leave out `sudo`.
 
@@ -681,9 +707,9 @@ system-helper --host logos adb screenshot
 
 `screenshot` captures the visible display once and prints the path to a private PNG in the shell's `/tmp`. It writes nothing to the phone. Bring the desired page to the foreground first. Notifications and other visible apps can appear in the image. Keep it out of Git and shared logs and delete the temporary file after inspection. Android can hide protected content.
 
-The local host's `~/Matrix` must exist when the shell starts. Keep secrets outside the mounted folders because the shell can read files Git ignores. The shell can read the local checkout’s module definitions. Check the machine’s saved settings with `matrix config <name>` in a signed-in host terminal.
+The local host's `~/Matrix` must exist when the shell starts. The shell can read the local checkout’s module definitions and files Git ignores. Check the machine’s saved settings with `matrix config <name>` in a signed-in host terminal.
 
-The diagnostic skill and its private socket are mounted read-only. Host SSH keys, the rest of the home folder and the general network proxy stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
+The diagnostic skill and the helper socket directory are mounted read-only. The local file reader has a separate socket. Remote diagnostics cannot use it. The general network proxy stays outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.
 
 #### Independent sandboxes at startup
 
@@ -729,6 +755,7 @@ Use `matrix shell` or `matrix shells` on the machine that owns the sandbox. Both
 | `command` | An optional list containing a long-running program and its arguments. Leave it empty for a login shell. |
 | `environment` | Literal strings visible in the Nix store. Keep secrets out of these values. Interactive sessions and direct commands default to `SHELL=/bin/bash`, `HOME=/sandbox` and `XDG_CONFIG_HOME=/sandbox/.config`. |
 | `paths` | Host folders or files with distinct targets below `/sandbox`. Use an absolute source or `~/` for the gateway user's home. Shares are read-only unless you set `readOnly = false`. Set `optional = true` to skip a missing source at startup. |
+| `autoCredentials` | By default, installed tools such as `glab` get their matching project sign-ins. Set this to `false` to skip those sign-ins. |
 | `providers` | Additional OpenShell credential providers to attach by name. |
 | `network` | Set to `true` to allow the host proxy at `host.openshell.internal:3129`. This allows access to private services too. Configure clients explicitly, for example with `curl --proxy http://host.openshell.internal:3129`. |
 | `tcp` | Named direct connections with an executable path in `binary`, a `host` and a `port`. Each rule permits that program to send raw traffic to that address. The default is empty. |

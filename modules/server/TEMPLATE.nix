@@ -14,8 +14,11 @@
 #   services.music-gateway = {
 #     user = "riley";
 #     library = "/mnt/local-storage-ssd/Musics";
-#     requestUsers = [ "listener" ];
+#     requestUsers = [ "riley" ];
 #   };
+# On the Matrix vault server, listing only the library owner also permits
+# requests from the shared administrator configured from login-server-admin.
+# Use an empty list for library-only playback.
 # Use Tailscale Serve on HTTPS port 4534 for players. The admin UI stays on loopback.
 #
 # Example for a host with T3 Code project shells:
@@ -92,6 +95,12 @@
 #   matrix shell config --path Matrix/branches/main codex
 # Inside, edit the project branch and compare it with the read-only ~/Matrix.
 #   ls /sandbox/Matrix/matrix/helpers
+# Read a host file as the login user. The command prints a private copy's path.
+#   system-helper read /etc/os-release
+# The config shell uses the public web proxy for curl, Git over HTTPS and glab.
+#   git ls-remote https://github.com/NixOS/nixpkgs.git HEAD
+# Set autoCredentials = false on a shell to skip automatic project sign-ins.
+# Check remote diagnostics separately.
 #   system-helper --host mjolnir journalctl -b -p err
 #   matrix update mjolnir --log
 # Only the host helper service joins the group for read-only storage checks.

@@ -33,6 +33,7 @@ def load(name):
 
 host = load("host")
 client = load("client")
+reader = load("read_file")
 CONFIG = {"name": "workstation", "reachable": {
     "server": {"ip": "192.0.2.10", "sshPort": 9022, "user": "owner", "system": "nixos"},
     "phone": {"ip": "192.0.2.11", "sshPort": 2222, "user": "guest", "system": "android"},
@@ -122,6 +123,91 @@ class SystemHelper(unittest.TestCase):
             for raw in (b"{}", b"[]\n", b"null\n", b'["",{}]\n', b'["","ps"]', b"x" * 5000 + b"\n"):
                 self.assertEqual(host.serve(CONFIG, io.BytesIO(raw))[0], 2)
             run.assert_not_called()
+
+    def test_read_mounted_path_through_local_socket(self):
+        png = screenshot(360)
+        self.assertGreater(len(png), host.OUTPUT_LIMIT)
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as listener:
+            sock = str(Path(tmp) / "read.sock")
+            listener.bind(sock)
+            listener.listen()
+            listener.settimeout(10)
+            connect = socket.socket.connect
+
+            def redirect(connection, path):
+                self.assertEqual(path, "/sandbox/.system-helper/read.sock")
+                connect(connection, sock)
+
+            def serve():
+                with listener.accept()[0] as server:
+                    subprocess.run([sys.executable, "-I", SRC / "read_file.py"],
+                                   stdin=server, stdout=server, timeout=10, check=True)
+
+            folder = Path(tmp) / "run/user/1001/matrix-path-picker/machines/phone/storage/emulated/0/Pictures/Screenshots"
+            folder.mkdir(parents=True)
+            for name, content in (("Screenshot 1 (α).png", png), ("empty", b""), ("example.txt", b"text\n")):
+                original = folder / name
+                original.write_bytes(content)
+                with ThreadPoolExecutor(1) as pool, redirect_stdout(io.StringIO()) as output, \
+                        patch.object(socket.socket, "connect", redirect):
+                    worker = pool.submit(serve)
+                    self.assertEqual(client.main("system-helper", ["read", str(original)]), 0)
+                    worker.result()
+                saved = Path(output.getvalue().strip())
+                self.assertEqual(saved.parent, Path("/tmp"))
+                self.addCleanup(saved.unlink)
+                self.assertEqual(saved.suffix, original.suffix)
+                self.assertEqual(saved.stat().st_mode & 0o777, 0o400)
+                self.assertEqual(saved.read_bytes(), content)
+                self.assertEqual(original.read_bytes(), content)
+                self.assertFalse(saved.samefile(original))
+
+    def test_read_rejects_special_files_and_nonlocal_requests(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as sock:
+            base = Path(tmp)
+            os.mkfifo(base / "pipe")
+            sock.bind(str(base / "socket"))
+            (base / "link").symlink_to("/proc/self/status")
+            for value in (tmp, tmp + "/missing", tmp + "/pipe", tmp + "/socket", tmp + "/link",
+                          "/dev/null", "/proc/self/status", "relative", "/bad\0path",
+                          ["server", "read", tmp], ["read", tmp, "write"], None):
+                output = io.BytesIO()
+                reader.serve(io.BytesIO(json.dumps(value).encode() + b"\n"), output)
+                self.assertEqual(json.loads(output.getvalue())[0], 2, value)
+            with patch.object(host, "run") as run, patch.object(client, "query") as query:
+                for target in ("", "server", "phone"):
+                    self.assertEqual(request(target, "read", tmp)[0], 2)
+                for args in (["read"], ["read", "relative"], ["read", tmp, "/out"]):
+                    with self.assertRaises(ValueError):
+                        client.main("system-helper", args)
+                run.assert_not_called()
+                query.assert_not_called()
+
+    def test_read_pins_the_file_and_discards_incomplete_copies(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            original = Path(tmp) / "original"
+            original.write_bytes(b"original")
+            link = Path(tmp) / "link"
+            link.symlink_to(original)
+            fstat = os.fstat
+
+            def swap(fd):
+                link.unlink()
+                link.symlink_to("/dev/null")
+                return fstat(fd)
+
+            with patch.object(os, "fstat", swap), reader.open_file(str(link)) as source:
+                self.assertFalse(source.writable())
+                self.assertEqual(source.read(), b"original")
+
+            new_file = tempfile.NamedTemporaryFile
+
+            def temporary(**kwargs):
+                return new_file(**dict(kwargs, dir=tmp))
+
+            with patch.object(tempfile, "NamedTemporaryFile", temporary), self.assertRaises(ValueError):
+                client.save_copy(io.BytesIO(b"short"), "/file", 10)
+            self.assertEqual(set(Path(tmp).iterdir()), {original, link})
 
     def test_log_only_client_and_host(self):
         with patch.object(client, "query", return_value=0) as query, patch.object(host, "run") as run:
