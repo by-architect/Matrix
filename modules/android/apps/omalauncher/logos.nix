@@ -1,22 +1,81 @@
-# Omalauncher with Kvaesitso as a fallback and an inactive clock example.
+# Omalauncher with Kvaesitso as a fallback and Nextcloud tasks in Nixup.
 # Use it: imports = [ ../../modules/android/apps/omalauncher/logos.nix ];
-{ lib, ... }:
+{ config, lib, pkgs, ... }:
+let
+  caldav = config.services.caldav or { };
+  account = caldav.accounts.nextcloud or null;
+  python = pkgs.python3;
+  enabled = (caldav.enable or false) && account != null;
+  credential = config.android.secrets.caldav-nextcloud.path or "/data/adb/nixup/secrets/caldav-nextcloud";
+  packages = [ python.pkgs.aiohttp python.pkgs.cryptography ];
+  command = name: "${python}/bin/python3 -I -B /etc/logos-tasks/${name}.py";
+  # Use cached packages directly. A custom Python environment needs a build on the phone.
+  bootstrap = ''
+    import sys
+    sys.path[:0] = ["/etc/logos-tasks"] + "${python.pkgs.makePythonPath packages}".split(":")
+  '';
+in
 {
   imports = [ ./. ../kvaesitso ];
 
   android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
 
-  # Stage the source in Nixup without selecting a layout.
-  programs.omalauncher.files."widgets/logos.owl" = ''
-    face "logos" {
-      meta { owl: 10 }
+  programs.omalauncher.files = {
+    "widgets/logos.owl" = builtins.readFile ./logos.owl;
+    "home/layout.toml" = builtins.readFile ./layout.toml;
+  };
 
-      source now = clock every 1m
+  environment = lib.mkIf enabled {
+    systemPackages = [ python ] ++ packages;
+    shellAliases.logos-tasks = command "shell";
+    shellAliases.logos-home-restore = "${command "home"} restore";
+    etc = {
+      "logos-tasks/account.json".text = builtins.toJSON {
+        inherit (account) url userName;
+        # Nixup materializes the account's passwordFile as this runtime secret.
+        passwordFile = credential;
+      };
+      "logos-tasks/nextcloud_api.py".text = builtins.readFile ../../../server/nextcloud/nextcloud_api.py;
+      "logos-tasks/bridge.py".text = bootstrap + builtins.readFile ./bridge.py;
+      "logos-tasks/home.py".text = builtins.readFile ./home.py;
+      "logos-tasks/tasks.py".text = builtins.readFile ./tasks.py;
+      "logos-tasks/shell.py".text = bootstrap + builtins.readFile ./shell.py;
+    };
+  };
 
-      Text {
-        text: fmtTime(now, "HH:mm")
-        style: huge
-      }
-    }
-  '';
+  systemd.services = lib.mkIf enabled {
+    logos-tasks = {
+      description = "Nextcloud tasks for Omalauncher";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "tailnet-routes.service" ];
+      restartTriggers = map (name: pkgs.writeText name config.environment.etc."logos-tasks/${name}".text)
+        [ "bridge.py" "tasks.py" "nextcloud_api.py" "account.json" ];
+      serviceConfig = {
+        DynamicUser = true;
+        StateDirectory = "logos-tasks";
+        LoadCredential = "caldav:${credential}";
+        UMask = "0077";
+        ExecStart = command "bridge";
+        Restart = "on-failure";
+        RestartSec = 15;
+      };
+    };
+
+    # Only this installer needs Android app storage. The network service never runs as root.
+    logos-home = {
+      description = "Install the tasks widget after unlock";
+      wantedBy = [ "multi-user.target" ];
+      after = [ "logos-tasks.service" ];
+      restartTriggers = [
+        (pkgs.writeText "logos-home.py" (builtins.readFile ./home.py))
+        (pkgs.writeText "logos-home.json" (builtins.toJSON config.programs.omalauncher.files))
+      ];
+      serviceConfig = {
+        # Waiting for the first unlock must not hold up activation.
+        Type = "simple";
+        RemainAfterExit = true;
+        ExecStart = command "home";
+      };
+    };
+  };
 }
