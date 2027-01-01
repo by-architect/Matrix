@@ -12,6 +12,7 @@ let
       pkgs.wireguard-tools pkgs.procps nm.package config.networking.resolvconf.package
     ]}
     export LC_ALL=C.UTF-8
+    export MATRIX_PROTON_AUTOCONNECT=${if cfg.protonAutoConnect then "on" else "off"}
     exec ${pkgs.python3}/bin/python3 -I ${./proton.py} "$1" ${lib.escapeShellArgs (
       [ cfg.protonProfile cfg.stateDir "-network_trusted_wifi.json" ]
       ++ builtins.attrNames (import ../../helpers/machines.nix { })
@@ -43,6 +44,16 @@ let
   '';
 in
 {
+  options.services.security-manager.protonAutoConnect = lib.mkOption {
+    type = lib.types.bool;
+    default = true;
+    description = ''
+      Connect Proton VPN on untrusted Wi-Fi by default.
+      A local choice in Monitor overrides this until vpn autoconnect default.
+      When off, Wi-Fi can go directly to the internet without Proton.
+    '';
+  };
+
   options.services.security-manager.protonProfile = lib.mkOption {
     type = lib.types.nullOr (lib.types.strMatching "[a-zA-Z0-9_.-]+");
     default = if !nm.enable then null
@@ -88,18 +99,24 @@ in
       wantedBy = [ "multi-user.target" ];
       pathConfig.PathChanged = "/run/matrix-vault/vault.json";
     };
-    systemd.services.matrix-proton-check = service "check";
+    systemd.services.matrix-proton-check = service "check" // {
+      unitConfig.ConditionPathExists = "!/run/matrix-proton/direct";
+    };
     systemd.timers.matrix-proton-check = {
       wantedBy = [ "timers.target" ];
-      timerConfig = { OnBootSec = "10s"; OnUnitActiveSec = "8s"; AccuracySec = "1s"; };
+      # A skipped check in direct mode must not prevent the next check after re-enabling.
+      timerConfig = { OnCalendar = "*-*-* *:*:00/8"; AccuracySec = "1s"; };
     };
     systemd.services.matrix-proton-connect = service "connect";
     systemd.services.matrix-proton-disconnect = service "disconnect";
+    systemd.services.matrix-proton-autoconnect-on = service "autoconnect-on";
+    systemd.services.matrix-proton-autoconnect-off = service "autoconnect-off";
+    systemd.services.matrix-proton-autoconnect-default = service "autoconnect-default";
     security.polkit.extraConfig = ''
       polkit.addRule(function(action, subject) {
         if (action.id == "org.freedesktop.systemd1.manage-units" &&
             action.lookup("verb") == "start" && subject.user == ${builtins.toJSON cfg.user} &&
-            /^matrix-proton-(connect|disconnect)\.service$/.test(action.lookup("unit")))
+            /^matrix-proton-(connect|disconnect|autoconnect-(on|off|default))\.service$/.test(action.lookup("unit")))
           return polkit.Result.YES;
       });
     '';

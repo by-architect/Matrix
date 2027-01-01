@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +29,8 @@ class Proton(unittest.TestCase):
         spec = importlib.util.spec_from_file_location("proton", SRC / "proton.py")
         self.vpn = v = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(v)
+        v.STORE = self.root / "store"
+        v.STORE.mkdir()
         v.RUN = self.root
         v.ACTIVE = self.root / "active.conf"
         v.LINK = self.root / "link"
@@ -100,6 +103,63 @@ class Proton(unittest.TestCase):
         self.assertEqual(self.act("refresh"), "connecting")
         self.assertTrue(self.vpn.LINK.exists())
 
+    def test_autoconnect_off_restores_direct_wifi_across_a_reboot(self):
+        self.assertEqual(self.act("refresh"), "connecting")
+        self.assertEqual(self.act("autoconnect-off"), "off")
+        self.assertFalse(self.vpn.LINK.exists())
+        self.assertFalse(json.loads(self.vpn.STATE.read_text())["autoconnect"])
+        self.assertTrue(self.rules.endswith("delete table inet matrix_proton\n"))
+        self.assertEqual(self.commands[-2][:2], ("wg-quick", "down"))
+        self.commands.clear()
+        self.act("reset")
+        self.assertEqual(self.act(), "off")
+        self.assertEqual(self.commands, [])
+        self.act("remove")
+        self.act("guard")
+        self.assertEqual(self.act("refresh"), "off")
+        self.assertEqual(self.act(), "off")
+        self.assertFalse(self.vpn.LINK.exists())
+        self.assertNotIn("hook output", self.rules)
+        self.assertEqual(self.act("autoconnect-on"), "connecting")
+        self.assertIn("hook output", self.rules)
+        self.assertTrue(json.loads(self.vpn.STATE.read_text())["autoconnect"])
+        self.assertFalse((self.vpn.RUN / "direct").exists())
+
+    def test_autoconnect_does_not_override_a_manual_tunnel(self):
+        self.act("refresh")
+        self.act("connect")
+        self.assertEqual(self.act("autoconnect-off"), "connecting")
+        self.assertIn("hook output", self.rules)
+        self.assertEqual(self.act("disconnect"), "off")
+        self.assertNotIn("hook output", self.rules)
+        self.assertEqual(self.act("connect"), "connecting")
+        self.assertIn("hook output", self.rules)
+        self.assertFalse((self.vpn.RUN / "direct").exists())
+        self.assertEqual(self.act("disconnect"), "off")
+        self.assertEqual(self.act("autoconnect-on"), "connecting")
+        self.assertEqual(self.act("disconnect"), "blocked")
+        self.assertEqual(self.act("autoconnect-on"), "connecting")
+
+    def test_restore_host_default_and_respect_trust_when_enabling(self):
+        with patch.dict(os.environ, MATRIX_PROTON_AUTOCONNECT="off"):
+            self.assertEqual(self.act("refresh"), "off")
+            self.assertEqual(self.act("autoconnect-on"), "connecting")
+            self.assertEqual(self.act("autoconnect-default"), "off")
+            self.assertFalse((self.vpn.STORE / "autoconnect").exists())
+        self.network = "infrastructure\nPhone-hotspot\nsae\n"
+        self.assertEqual(self.act("autoconnect-on"), "off")
+        self.assertIn('elements = { "wlan0" }', self.rules)
+        self.network = "infrastructure\nCafe\nnone\n"
+        self.assertEqual(self.act(), "connecting")
+
+    def test_missing_profile_can_still_be_disabled(self):
+        self.vpn.VAULT.unlink()
+        self.assertEqual(self.act("refresh"), "missing")
+        self.assertEqual(self.act("autoconnect-off"), "off")
+        self.assertNotIn("hook output", self.rules)
+        self.assertEqual(self.act("autoconnect-on"), "missing")
+        self.assertIn("hook output", self.rules)
+
     def test_synced_trust_and_secure_hotspots(self):
         def mark(machine, stamp, trust):
             (self.root / (machine + SUFFIX)).write_text(json.dumps({
@@ -155,7 +215,7 @@ class Proton(unittest.TestCase):
         self.act("remove")
         self.assertFalse(self.vpn.LINK.exists())
         self.assertFalse(self.vpn.STATE.exists())
-        self.assertEqual(self.commands[-1], ("nft", "delete", "table", "inet", "matrix_proton"))
+        self.assertTrue(self.rules.endswith("delete table inet matrix_proton\n"))
 
     def test_cli_switches_and_status(self):
         script = subprocess.check_output(["nix-instantiate", "--eval", "--raw", "--store", "dummy://",
@@ -173,6 +233,12 @@ STATE=state.json
                                            cwd=self.root, text=True)
         self.act("refresh")
         self.assertTrue(json.loads(call("status", "--json"))["proton"])
+        self.assertIn("Auto-connect  on", call("autoconnect"))
+        for choice in ("on", "off", "default"):
+            self.assertIn(f"start matrix-proton-autoconnect-{choice}.service", call("autoconnect", choice))
+        self.act("autoconnect-off")
+        self.assertFalse(json.loads(call("status", "--json"))["autoconnect"])
+        self.assertIn("Auto-connect  off", call("status"))
         self.assertIn("start matrix-proton-connect.service", call("connect"))
         self.assertIn("start matrix-proton-disconnect.service", call("down"))
 
@@ -195,6 +261,11 @@ STATE=state.json
             disabled = host [ { services.security-manager.protonProfile = null; } ];
           in {
             profile = active.services.security-manager.protonProfile;
+            auto = active.services.security-manager.protonAutoConnect;
+            off = (host [{ services.security-manager.protonAutoConnect = false; }]).services.security-manager.protonAutoConnect;
+            toggle = active.systemd.services.matrix-proton-autoconnect-off.serviceConfig.ExecStart;
+            condition = active.systemd.services.matrix-proton-check.unitConfig.ConditionPathExists;
+            polkit = active.security.polkit.extraConfig;
             guard = active.systemd.units."matrix-proton-guard.service".requiredBy;
             order = active.systemd.services.matrix-proton-guard.before;
             hooks = map (h: h.type) active.networking.networkmanager.dispatcherScripts;
@@ -203,6 +274,11 @@ STATE=state.json
           }"""], cwd=ROOT, env=dict(os.environ, MATRIX_VAULT_FILE=str(fixture)))
         data = json.loads(result)
         self.assertEqual(data["profile"], "key-wireguard-proton-sample")
+        self.assertTrue(data["auto"])
+        self.assertFalse(data["off"])
+        self.assertTrue(data["toggle"].endswith(" autoconnect-off"))
+        self.assertEqual(data["condition"], "!/run/matrix-proton/direct")
+        self.assertIn("autoconnect-(on|off|default)", data["polkit"])
         self.assertIn("NetworkManager.service", data["guard"])
         self.assertIn("NetworkManager.service", data["order"])
         self.assertEqual(data["hooks"], ["pre-up", "pre-down", "basic"])

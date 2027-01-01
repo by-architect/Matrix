@@ -1201,15 +1201,20 @@ On NetworkManager machines with Security Manager, Matrix looks for `key-wireguar
 
 Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
 
-The firewall starts before NetworkManager. Wi-Fi association and DHCP must work for the tunnel to start. On untrusted Wi-Fi the pre-up hook starts WireGuard and direct Wi-Fi traffic stays blocked, including forwarded traffic, DNS and IPv6. The tunnel carries IPv4 and uses the profile's DNS. A missing profile, a failed connection or a captive portal can leave the machine offline. Use trusted Wi-Fi or Ethernet to fix the profile and run `matrix vault pull`. Automatic connections stop when the machine leaves untrusted Wi-Fi.
+With auto-connect on (the default), the firewall starts before NetworkManager. Wi-Fi association and DHCP must work for the tunnel to start. On untrusted Wi-Fi the pre-up hook starts WireGuard and direct Wi-Fi traffic stays blocked, including forwarded traffic, DNS and IPv6. The tunnel carries IPv4 and uses the profile's DNS. A missing profile, a failed connection or a captive portal can leave the machine offline. Use trusted Wi-Fi or Ethernet to fix the profile and run `matrix vault pull`. Automatic connections stop when the machine leaves untrusted Wi-Fi.
 
-In **matrix monitor → Commands → Network**, choose **VPN connect** or **VPN disconnect**. A remote switch can interrupt SSH. The same commands are available in the terminal.
+In **matrix monitor → Commands → Network**, choose **VPN auto-connect on** or **VPN auto-connect off**. The choice applies immediately on that machine and survives network changes and reboots. **Off allows direct internet access even on untrusted Wi-Fi.** It stops an automatic tunnel and leaves a manually started one running until you choose **VPN disconnect**. **VPN connect** still works with auto-connect off. Changing the VPN remotely can interrupt SSH.
+
+Set `services.security-manager.protonAutoConnect` in `matrix config <host> matrix/system/security-manager` to choose the host default. A switch made in Monitor or the terminal takes precedence until you restore the default.
 
 | Command | Result |
 | --- | --- |
+| `matrix security shield vpn autoconnect on` | Check the current network and automatically protect untrusted Wi-Fi. |
+| `matrix security shield vpn autoconnect off` | Stop automatic protection and allow direct Wi-Fi. |
+| `matrix security shield vpn autoconnect default` | Remove the saved choice and apply the host default. |
 | `matrix security shield vpn connect` | Keep Proton connected even on trusted networks until disconnect or reboot. |
-| `matrix security shield vpn disconnect` | Disconnect. Direct access on untrusted Wi-Fi stays blocked until you reconnect or change networks. |
-| `matrix security shield vpn status --json` | Check `ready` for a usable profile. The state changes to `on` after a recent handshake and an IPv4 route check. |
+| `matrix security shield vpn disconnect` | Disconnect. With auto-connect on, untrusted Wi-Fi stays blocked until you reconnect or change networks. |
+| `matrix security shield vpn status --json` | Check `autoconnect` for the effective setting and `ready` for a usable profile. The state changes to `on` after a recent handshake and an IPv4 route check. |
 
 The existing `vpn up <file.ovpn>` command is for OpenVPN. Use one VPN at a time. With Tor, use `matrix security shield tor last` so Tor can use WireGuard. Tor cannot carry WireGuard's UDP transport.
 
