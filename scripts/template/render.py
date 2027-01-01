@@ -515,7 +515,21 @@ EVERY_MACHINE_SETTINGS = r'''
   # In `matrix monitor --tab security`, Outside shows where port knocks
   # arrived and the MAC addresses recorded on the local link. No fix yet
   # lists open reports, then recent security updates in green.
+  # The timer waits under resource pressure and defers expensive local builds.
+  # Review matrix security-update --log and run matrix security-update by hand
+  # if a fix keeps waiting for the binary cache.
   # services.matrix.securityUpdates.enable = true;
+
+  # The system Nix daemon runs local builders separately from pmc.slice.
+  # To reduce parallelism further on a small host, override these defaults.
+  # nix.settings.max-jobs = 2;
+  # nix.settings.cores = 4;
+  # systemd.services.nix-daemon.serviceConfig = {
+  #   CPUQuota = "800%";
+  #   MemoryHigh = "25%";
+  #   MemoryMax = "40%";
+  #   MemorySwapMax = "4G";
+  # };
 
   # The main user: its name and password from the vault (the item
   # host-<name>), its full name from its vault note host-<name>. A plain password

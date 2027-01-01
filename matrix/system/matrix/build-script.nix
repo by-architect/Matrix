@@ -159,6 +159,8 @@
     if [[ $action == clean && $origin == local && ''${MATRIX_AUTO_CLEAN:-} == 1 ]]; then
       origin=automatic
       mode=""
+    elif [[ $action == security-update && $origin == local && ''${MATRIX_AUTO_SECURITY:-} == 1 ]]; then
+      origin=automatic
     fi
     if [[ -n $pid ]]; then
       { read -r log; read -r running; } < "$BUILD_CURRENT" || true

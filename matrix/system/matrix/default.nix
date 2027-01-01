@@ -733,7 +733,10 @@ let
           desc = "Run routine cleanup once when / exceeds ${toString cfg.cleanAbovePercent}% used. If busy, check again next minute. Keep the home Trash.";
         } ++ lib.optional (name == "security-update") {
           action = "timer";
-          desc = "The main user's matrix-security-update.timer runs this same command. See security-*.log in the builds folder.";
+          desc = "The timer defers on resource pressure or expensive local builds (exit 75). Use --log for the reason. A manual run keeps the security checks.";
+        } ++ lib.optional (name != "clean") {
+          action = "resources";
+          desc = "The Nix daemon has separate CPU, RAM and swap limits from pmc.slice. They apply to manual and scheduled builds.";
         } ++ lib.optional (name != "clean") {
           action = "space";
           desc = "Check for ${toString cfg.minBuildFreeGiB} GiB free on /nix/store and 2 GiB on /tmp. If low, collect unreferenced Nix files and check again.";
@@ -1136,6 +1139,8 @@ let
   };
 in
 {
+  imports = [ ./build-limits.nix ];
+
   options.services.matrix = {
     # Every service module in this tree exposes its built CLI the same way, so
     # anything that needs the derivation rather than the PATH entry — the smoke
@@ -1371,6 +1376,7 @@ in
       };
       systemd.user.services.matrix-security-update = {
         description = "Check installed Nix packages and apply Matrix security updates";
+        environment.MATRIX_AUTO_SECURITY = "1";
         unitConfig.ConditionUser = net.self.user;
         restartIfChanged = false;
         path = jobPath;
@@ -1378,7 +1384,7 @@ in
           Type = "oneshot";
           ExecStart = "${lib.getExe matrixApp} security-update";
           TimeoutStartSec = "infinity";
-          SuccessExitStatus = "130"; # Stopped with matrix security-update --stop.
+          SuccessExitStatus = "130 75"; # Stopped by hand or deferred until the next check.
           SyslogIdentifier = "matrix-security-update";
         };
       };

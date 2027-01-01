@@ -217,6 +217,17 @@ Previews, reports and OpenShell review run in the foreground without replacing t
 
 Before a build, Matrix checks for 15 GiB free on the Nix store filesystem and 2 GiB on `/tmp`. Set `services.matrix.minBuildFreeGiB` to change the store minimum. If space is low, Matrix collects unreferenced Nix files once and checks again. This step keeps generations, Docker data and Trash. If the check still fails, free space on the named filesystem and rerun the command.
 
+Matrix sets separate resource limits for the build clients and the system Nix daemon. Each group starts reclaiming memory and slowing allocations above its own soft threshold. Their usage adds up.
+
+| Group | Soft RAM threshold | Hard RAM limit | Swap limit |
+| --- | --- | --- | --- |
+| `pmc.slice` for build clients and their tools | 25% | Inherited from the user session | 4 GiB |
+| `nix-daemon.service` for local Nix builders | 25% | 40% | 4 GiB |
+
+Nix defaults to two simultaneous builds requesting four cores each. The daemon has lower CPU and I/O priority and a combined CPU quota of eight logical CPUs (`800%`). These settings apply to manual builds and other clients of the system daemon too. A build that exhausts the daemon's memory budget can fail. Override `nix.settings` or `systemd.services.nix-daemon.serviceConfig` in `matrix config workstation main/host`. The `--memory` option on `pmc build` and `pmc limited` only changes the client group's soft threshold.
+
+On hosts that import earlyoom, the defaults prefer closing compiler and linker processes when available RAM falls below 15% **and** free swap falls below 90%. Check `matrix config workstation earlyoom` for saved values of `freeMemThreshold`, `freeSwapThreshold` and `preferPattern`. Existing settings take precedence over new defaults.
+
 If Nix reports `Truncated tar archive detected` during `matrix update` or `matrix security-update`, Matrix waits two seconds and retries `nix flake update` once with the same inputs. A second failure stops the job before it builds or publishes any changes.
 
 For example, run `matrix build mjolnir` on nebuchadnezzar. The build runs on mjolnir and its log streams back over SSH. **Ctrl+C or closing the terminal stops watching**. The work continues. Running `build`, `update` or `security-update` while the host is busy shows the running log, including automatic security updates. The second command returns the running job's result and is never queued. A result other than `exit 0` is shown in red.
@@ -278,6 +289,12 @@ The active NixOS hosts enable automatic security updates. The Matrix module also
 | Packages with a known problem and no fix yet | `matrix security shield packages`, or the Security tab of `matrix monitor` |
 
 The three most recent checks have their own `~/.local/state/matrix/builds/security-*.log` files. During an automatic update, `matrix build` and `matrix update` both follow that same log. Run the original command again after the job finishes if you still need it.
+
+**Scheduled runs can defer.** Matrix checks for at least 15% available RAM before scanning and again before building. Where Linux exposes pressure stall information, the timer also waits if the ten-second `some` average reaches 50% for CPU, 10% for memory or 20% for I/O.
+
+Before building, the timer asks Nix for a dry run. It defers if the plan is unreadable, requires more than 100 local builds or includes a known expensive local build such as the kernel, Qt WebEngine, Quickshell, Matrix Monitor or the path picker. Cached downloads do not count. This estimate cannot predict every build's cost. Once a build starts, the system resource limits continue to apply.
+
+Run `matrix security-update --log` to see the reason for exit 75. The timer retries the same candidate at its next scheduled check. Locally packaged software may never enter a binary cache. If an update keeps waiting, run `matrix security-update` manually when the host is free. This skips the scheduling checks and keeps the security verification below.
 
 1. Matrix checks the packages and dependencies reachable from `/run/current-system`. Matching happens locally. The first scan downloads several years of vulnerability data. Old generations, standalone user profiles, Android apps and packages inside containers are outside this check.
 2. When it finds a match, Matrix pulls `main` in `~/Matrix` and tries `nix flake update nixpkgs nixpkgs-unstable` in a temporary copy. It stops on local edits, unpublished commits or changes to other inputs. It skips revisions already running and avoids rebuilding a rejected candidate while the inputs and findings stay the same.

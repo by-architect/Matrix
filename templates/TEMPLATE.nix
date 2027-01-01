@@ -241,7 +241,21 @@ in
   # In `matrix monitor --tab security`, Outside shows where port knocks
   # arrived and the MAC addresses recorded on the local link. No fix yet
   # lists open reports, then recent security updates in green.
+  # The timer waits under resource pressure and defers expensive local builds.
+  # Review matrix security-update --log and run matrix security-update by hand
+  # if a fix keeps waiting for the binary cache.
   # services.matrix.securityUpdates.enable = true;
+
+  # The system Nix daemon runs local builders separately from pmc.slice.
+  # To reduce parallelism further on a small host, override these defaults.
+  # nix.settings.max-jobs = 2;
+  # nix.settings.cores = 4;
+  # systemd.services.nix-daemon.serviceConfig = {
+  #   CPUQuota = "800%";
+  #   MemoryHigh = "25%";
+  #   MemoryMax = "40%";
+  #   MemorySwapMax = "4G";
+  # };
 
   # The main user: its name and password from the vault (the item
   # host-<name>), its full name from its vault note host-<name>. A plain password
@@ -540,9 +554,9 @@ in
   # ---- modules/system/apps/earlyoom ------------------------------------
   # programs.earlyoom.avoidPattern = "(^|/)(Hyprland|niri|umbriel|quickshell|dms|ghostty|tmux|sshd|systemd|dbus-broker|greetd)$";  # Programs to close last: a pattern matched on the process name
   # programs.earlyoom.enableNotifications = true;         # Show a desktop notification when a program was closed
-  # programs.earlyoom.freeMemThreshold = 10;              # Percent of free memory at which earlyoom starts closing programs
-  # programs.earlyoom.freeSwapThreshold = 10;             # Percent of free swap at which earlyoom starts closing programs
-  # programs.earlyoom.preferPattern = "(^|/)(zen|firefox|chromium|chrome|electron|java|node|steam)$";  # Programs to close first: a pattern matched on the process name
+  # programs.earlyoom.freeMemThreshold = 15;              # Available RAM threshold in percent for closing programs
+  # programs.earlyoom.freeSwapThreshold = 90;             # Free swap threshold in percent for closing programs
+  # programs.earlyoom.preferPattern = "(^|/)(rustc|cc1|cc1plus|clang([+][+])?(-[0-9]+)?|ld|ld[.]lld|lld|rust-lld|lto1)$";  # Programs to close first: a pattern matched on the process name
   # programs.earlyoom.reportInterval = 0;                 # Seconds between routine memory reports in the journal; 0 is off
 
   # ---- modules/system/apps/miracast ------------------------------------
@@ -1492,7 +1506,7 @@ in
     # programs.pathPicker.terminal = [ "${pkgs.ghostty}/bin/ghostty" "--gtk-single-instance=false" "--class=matrix.path-picker" … "-e" ];  # The terminal command the picker runs in, ending in its "run this" flag
 
     # ---- matrix/home/project-manager -----------------------------------
-    # services.project-manager.pmc.buildMemory = "25%";   # How much RAM all builds together may hold before they run on swap
+    # services.project-manager.pmc.buildMemory = "25%";   # Soft RAM threshold for build clients in pmc.slice
     # services.project-manager.pmc.enable = false;        # Install pmc, which builds, runs, signs and publishes projects — Android…
     # services.project-manager.pmc.fdroidRepo = <home>/Opt/fdroid-repo;  # Your release repository for pmc publish myrepo and pmc repo manage myrepo
     # services.project-manager.pmc.fdroidTestRepo = <home>/Opt/fdroid-test-repo;  # Your test repository for pmc test and pmc repo manage test

@@ -9,7 +9,7 @@
 # AgentsOfSmith project. Missing inputs stop the command unless --ask was
 # given. Module and flavor choices are remembered in ~/.config/pmc/projects.json.
 # Host builds share one systemd slice
-# (see "memory: builds on swap"). A project shell runs local jobs in its
+# (see "memory: build clients"). A project shell runs local jobs in its
 # container and needs the host group for device and system builds.
 # A project's own scripts (scripts/build-apk-release, run-apk-debug, …) do a
 # step in place of pmc, using pmc as a library for their questions (see
@@ -464,20 +464,16 @@
     ok "Flutter $actual matches .fvmrc."
   }
 
-  # ---------------------------------------------------------------- memory: builds on swap
+  # ---------------------------------------------------------------- memory: build clients
   #
   # A build must not freeze the rest of the machine. On the host everything
   # pmc builds shares one systemd slice, pmc.slice: pmc's own work
   # (pmc build, run, sign, publish and scripts move into it when they start),
   # project scripts (pmc_script moves them in), `pmc limited <command>`, and
-  # the Gradle and Kotlin daemons they start. Together they hold at most their
-  # share of RAM (the slice's MemoryHigh: PMC_BUILD_MEMORY, the setting
-  # services.project-manager.pmc.buildMemory); past it the kernel moves their
-  # memory to swap (zram first, then the disk), so they slow down instead of
-  # taking RAM from your apps. Swap is never limited, and nothing is stopped
-  # for memory. --memory (PMC_MEMORY for a script) gives the builds another
-  # share for as long as that run lasts: 12G, 75%, or none for all the RAM
-  # they need.
+  # the Gradle and Kotlin daemons they start. MemoryHigh triggers reclaim
+  # and throttling. --memory (PMC_MEMORY for scripts) changes only that
+  # threshold for the duration of this run. Swap and the system Nix daemon
+  # have separate limits.
   # A Gradle or Kotlin daemon started outside pmc (Android Studio, a bare
   # ./gradlew) is moved in too when pmc starts work. What it holds by then
   # stays counted where it started (the kernel keeps it there); what it takes
@@ -546,19 +542,19 @@
       return 0
     fi
     if [[ -z $reply ]]; then
-      info "Memory:  builds hold $(share_shown) together, the rest goes to swap  ''${C_DIM}(--memory 12G gives them more this time)''${C_RESET}"
+      info "Memory:  pmc.slice soft threshold $(share_shown)  ''${C_DIM}(--memory 12G changes it for this run)''${C_RESET}"
       return 0
     fi
     if [[ ''${reply,,} == none ]]; then
       size=max
-      info "Memory:  builds take all the RAM they need while this runs (--memory none), and swap"
+      info "Memory:  pmc.slice soft RAM threshold disabled during this run (--memory none)"
     else
       bytes="$(to_bytes "$reply")"
       if [[ -z $bytes ]] || (( bytes < 512 * 1024 ** 2 )); then
         die "Not a memory size: $reply (like 12G, 8192M, 75%, or none)"
       fi
       size="$bytes"
-      info "Memory:  builds hold $reply of RAM together while this runs, the rest goes to swap"
+      info "Memory:  pmc.slice soft RAM threshold $reply during this run"
     fi
     MEMORY_MAX="$reply"
     dir="$(memory_dir)"
@@ -773,7 +769,7 @@
       fi
       if ! in_builds; then
         if [[ -z ''${PMC_OUTSIDE_SAID:-} ]]; then
-          caution "No systemd user session here (a sandbox?): this runs in RAM like any program, not among the builds on swap."
+          caution "No systemd user session here. This command runs outside pmc.slice."
           export PMC_OUTSIDE_SAID=1
         fi
         return 0
@@ -784,18 +780,14 @@
     return 0
   }
 
-  # memory_stopped <status>  -> the status again, after saying where a kill
-  # signal came from: never from the builds' share, which only slows them down
   memory_stopped() {
     if [[ $1 == 137 || $1 == 143 ]]; then
-      caution "It was stopped (signal $(( $1 - 128 ))) from outside: by hand, or by earlyoom when RAM and swap both ran out."
+      caution "Stopped by signal $(( $1 - 128 )). Check the journal for earlyoom or kernel memory events."
     fi
     return "$1"
   }
 
-  # limited <command> [argument]...  -> the command, or one of pmc's
-  # functions, among the builds (memory_scope): in their share of RAM, the
-  # rest on swap
+  # Run a command or shell function inside the build group.
   limited() {
     memory_limit
     ( memory_scope "$@"; "$@" ) || memory_stopped "$?"
@@ -3041,8 +3033,7 @@
     touch "$MARKER"
     trap 'rm -rf "$WORK"; memory_release' EXIT
     step "$1"
-    # All of it among the builds, on swap past their share of RAM: what it
-    # runs bare (java, ./gradlew, node, ffmpeg) too.
+    # Include any tools started directly by the script.
     memory_scope "$0"
   }
 
@@ -4436,11 +4427,7 @@
     kind_publish "$dest" "$@"
   }
 
-  # pmc limited [--memory <size>] <command> [argument]...  -> the command run
-  # the way pmc runs builds: among them, in their share of RAM, on swap past
-  # it (see "memory: builds on swap"). For anything heavy that is not one of
-  # pmc's steps: tests, lint, a one-off Gradle task, java -jar, cargo, npm.
-  # pmc's status is the command's.
+  # Run the command in the build group and return its status.
   cmd_limited() {
     local rc=0
     case "''${1:-}" in

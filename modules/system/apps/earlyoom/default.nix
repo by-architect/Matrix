@@ -3,7 +3,7 @@
 # How it works:
 #   1. Watches free memory and swap. When both run low, it asks the biggest
 #      program to quit, and kills it if memory gets lower still.
-#   2. Picks apps that are easy to reopen first (preferPattern) and spares
+#   2. Prefers compiler workers (preferPattern) and tries to spare
 #      the desktop, terminal and SSH (avoidPattern).
 #   3. Shows a desktop notification when it closed something.
 #
@@ -17,38 +17,35 @@ in
   options.programs.earlyoom = {
     freeMemThreshold = lib.mkOption {
       type = lib.types.ints.between 1 100;
-      default = 10;
+      default = 15;
       description = ''
-        Percent of free memory at which earlyoom starts closing programs.
+        Available RAM threshold in percent for closing programs.
 
-        Below it, the biggest program is asked to quit (SIGTERM); at half of
-        it, the program is killed (SIGKILL). A percent means the same on every
-        machine: on a 16GB laptop, 10% is about 1.6GB.
+        Both memory and swap must cross their thresholds for SIGTERM.
+        At half of both thresholds earlyoom uses SIGKILL.
       '';
     };
 
     freeSwapThreshold = lib.mkOption {
       type = lib.types.ints.between 1 100;
-      default = 10;
+      default = 90;
       description = ''
-        Percent of free swap at which earlyoom starts closing programs.
+        Free swap threshold in percent for closing programs.
 
-        Memory and swap must both be below their limits before anything is
-        closed. A machine with full swap is about to become unusable: it
-        spends its time waiting on the disk.
+        A high free swap threshold lets earlyoom act before a large swap
+        device fills up, provided available memory is also low.
       '';
     };
 
     preferPattern = lib.mkOption {
       type = lib.types.str;
-      default = "(^|/)(zen|firefox|chromium|chrome|electron|java|node|steam)$";
+      default = "(^|/)(rustc|cc1|cc1plus|clang([+][+])?(-[0-9]+)?|ld|ld[.]lld|lld|rust-lld|lto1)$";
       description = ''
         Programs to close first: a pattern matched on the process name.
 
-        Passed as earlyoom's `--prefer` (a POSIX extended regex). These can be
-        reopened without losing much: a browser restores its tabs, an IDE its
-        project. If none of them is running, earlyoom still closes the biggest
-        program.
+        Passed as earlyoom's `--prefer` (a POSIX extended regex). Closing
+        a compiler or linker can fail a build. Other processes can still
+        be selected when memory is low.
       '';
     };
 

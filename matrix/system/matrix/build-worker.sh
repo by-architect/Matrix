@@ -192,10 +192,20 @@ if [[ $phone == adb ]]; then
   fi
   phone="adb:$serial"
 fi
+check_pressure() {
+  stop_if_asked
+  if [[ $origin == automatic ]]; then
+    pmc limited "$MATRIX_SECURITY_CHECK" pressure "$trial"
+  fi
+}
+
 if [[ $action == security-update ]]; then
   trial="$(mktemp -d)"
+  check_pressure
   pmc limited "$MATRIX_SECURITY_CHECK" scan "$trial"
+  stop_if_asked
   [[ -s $trial/findings.json ]] || exit 0
+  check_pressure
 fi
 prepare_build
 stop_if_asked
@@ -354,9 +364,16 @@ else
   nx-vault pull
 fi
 if [[ $action == security-update ]]; then
+  target="$PWD#nixosConfigurations.$host.config.system.build.toplevel"
+  if [[ $origin == automatic ]]; then
+    check_pressure
+    echo "Checking which packages need local builds for $host"
+    pmc limited "$MATRIX_SECURITY_CHECK" plan "$target"
+    check_pressure
+  fi
   echo "Building a candidate system for $host"
-  pmc limited nix build --impure --no-update-lock-file --out-link "$trial/system" \
-    "$PWD#nixosConfigurations.$host.config.system.build.toplevel"
+  pmc limited nix build --impure --no-update-lock-file --out-link "$trial/system" "$target"
+  stop_if_asked
   pmc limited "$MATRIX_SECURITY_CHECK" verify "$trial"
   if [[ ! -s $trial/approved ]]; then
     printf '%s\n' "$key" > "$previous"
