@@ -600,6 +600,21 @@ def migrate_host(vault, repo, host, session, disable, hardware_dir, module):
     vault.say(f"Migrated {host} with {len(doc.data['modules'])} modules ({state}). The old host files are no longer used.")
 
 
+def resolve_nixpkgs(repo):
+    # NixOS commonly sets NIX_PATH to nixpkgs=flake:nixpkgs. Resolve it
+    # once with the normal store. The isolated evaluator cannot fetch a
+    # flake into dummy://, even when --find-file succeeded here.
+    lookup = subprocess.run(["nix-instantiate", "--find-file", "nixpkgs/lib"],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+    if lookup.returncode == 0:
+        return Path(lookup.stdout.strip()).parent
+    pinned = subprocess.check_output([
+        "nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw", "--impure",
+        "--expr", "(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath",
+    ], cwd=repo, text=True)
+    return Path(pinned.strip())
+
+
 def load_vault(repo):
     # Use the same client and revision checks as this checkout's build worker.
     # Evaluate only the reusable vault client. It never loads this script.
@@ -656,13 +671,8 @@ def main(argv=None, *, vault=None):
                 if os.getenv("NX_VAULT_TOOL") == script:
                     raise MigrationError("The nx-vault Python environment needs cryptography.")
                 os.execvpe("nx-vault", ["nx-vault", *sys.argv[1:]], dict(os.environ, NX_VAULT_TOOL=script))
-            if not args.local_hardware and subprocess.run(["nix-instantiate", "--find-file", "nixpkgs/lib"],
-                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-                pinned = subprocess.check_output([
-                    "nix", "--extra-experimental-features", "nix-command flakes", "eval", "--raw", "--impure",
-                    "--expr", "(builtins.getFlake (toString ./.)).inputs.nixpkgs.outPath",
-                ], cwd=repo, text=True)
-                os.environ["NIX_PATH"] = "nixpkgs=" + pinned.strip()
+            if not args.local_hardware:
+                os.environ["NIX_PATH"] = "nixpkgs=" + str(resolve_nixpkgs(repo))
             vault = load_vault(repo)
         hosts = sorted(p.parent.name for p in (repo / "hosts").glob("*/default.nix")) if args.all else args.hosts
         try:

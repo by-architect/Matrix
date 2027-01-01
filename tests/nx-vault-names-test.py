@@ -969,6 +969,55 @@ class VaultNames(unittest.TestCase):
             with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
                 migration["main"](["--local-hardware", *args], vault=v)
 
+    def test_migrate_github_with_nixos_flake_search_path(self):
+        # The normal store resolves the registry alias. The dummy store used
+        # for private validation cannot import a flake into its store.
+        lib = subprocess.check_output(["nix-instantiate", "--find-file", "nixpkgs/lib"], text=True).strip()
+        pkgs = self.cache.parent / "pkgs"
+        (pkgs / "lib").mkdir(parents=True)
+        (pkgs / "lib/default.nix").write_text(f"import {lib}")
+        registry = self.cache.parent / "registry.json"
+        registry.write_text(json.dumps({"version": 2, "flakes": [{
+            "from": {"type": "indirect", "id": "nixpkgs"}, "to": {"type": "path", "path": str(pkgs)}
+        }]}))
+        config = os.getenv("NIX_CONFIG", "") + f"\nextra-experimental-features = flakes\nflake-registry = {registry}"
+        path = "modules/server/synapse/github.nix"
+        source = """{ matrixRoot, ... }:
+        let private = import (matrixRoot + "/matrix/helpers/private-settings.nix") {};
+        in {
+          services.synapse.bridges.github = {
+            inherit (private.services) repos follow;
+          };
+        }"""
+        github = {"follow": None, "repos": None}
+        options = {"services": {"synapse": {"bridges": {"github": github}}}}
+        doc = {"version": 2, "hostNix": source, "user": {"name": "example"}, "host": {},
+               "machine": {"system": "nixos", "architecture": "x86_64"},
+               "modules": {path: {"enabled": True, "options": options}}}
+        item = self.add("matrix-host-mjolnir", fields=self.fields(settings=json.dumps(doc)))
+        lists = {"repos": ["example/app", {"repo": "example/lib", "issues": True}],
+                 "follow": ["https://github.com/example/app/issues/1"]}
+        self.add("config-services", fields=self.fields(settings=json.dumps(lists)))
+
+        def offline_client(repo):
+            client = migration["load_vault"](repo)
+            client.request = self.request
+            return client
+
+        # Exercise standalone setup, which the injected-vault tests skip.
+        out = io.StringIO()
+        with patch.dict(os.environ, NIX_PATH="nixpkgs=flake:nixpkgs", NIX_CONFIG=config,
+                        MATRIX_VAULT_ACCESS=v.ACCESS_FILE, MATRIX_VAULT_FILE=v.COPY_FILE,
+                        MATRIX_VAULT_SERVERS=v.SERVERS_FILE), \
+                patch.dict(migration["main"].__globals__, load_vault=offline_client), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            code = migration["main"](["mjolnir", "--module", "synapse/github"])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertEqual(self.writes, [item])
+        github.update(lists)
+        self.assertEqual(json.loads(self.saved("matrix-host-mjolnir")["settings"]), doc)
+        self.assertNotIn("example/app", out.getvalue())
+
     def test_migrate_existing_service_lists_and_edit_github_watches(self):
         path = "modules/server/synapse/github.nix"
         host_nix = """{ matrixRoot, ... }:
