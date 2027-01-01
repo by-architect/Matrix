@@ -21,8 +21,8 @@ let
     { source = "/var/lib/matrix-system-helper"; target = "/sandbox/.system-helper"; readOnly = true; }
     { source = "/home/owner/Matrix"; target = "/sandbox/Matrix"; readOnly = true; }
     {
-      source = (if withModel then projectsRoot else "/home/owner/Projects") + "/Matrix/branches";
-      target = "/sandbox/Projects/Matrix/branches";
+      source = (if withModel then projectsRoot else "/home/owner/Projects") + "/Matrix";
+      target = "/sandbox/Projects/Matrix";
       readOnly = false;
       optional = true;
     }

@@ -416,18 +416,18 @@ If Docker reports that the endpoint already exists, check `journalctl -u docker-
 
 #### Edit Matrix and check a host
 
-Run **`matrix shell config`** from a Matrix checkout to edit it and check the running system in one shell. Like `pm shell`, it keeps your current folder, including a subfolder of a branch. Only the `config` shell follows the host folder. Other named shells start in `/sandbox`.
+Run **`matrix shell config`** anywhere in the Matrix project to edit it and check the running system in one shell. Like `pm shell`, it keeps your current folder, including a subfolder of a branch. Only the `config` shell follows the host folder. Other named shells start in `/sandbox`.
 
 ```sh
 cd ~/Projects/Matrix/branches/main
 matrix shell config
 ```
 
-From another folder, use `matrix shell config --path Matrix/branches/main`. The path is relative to the machine's projects folder, such as `~/Storage/Projects` on mjolnir. An absolute host path also works. Append a command to run it there, for example `matrix shell config --path Matrix/branches/main nvim flake.nix`. On hosts with a model relay, use `matrix shell config codex` or `matrix shell config claude`.
+From another folder, use `matrix shell config --path Matrix` for the project root or `matrix shell config --path Matrix/branches/main` for a checkout. The path is relative to the machine's projects folder, such as `~/Storage/Projects` on mjolnir. An absolute host path also works. Append a command to run it there, for example `matrix shell config --path Matrix/assets ls`. On hosts with a model relay, use `matrix shell config codex` or `matrix shell config claude`.
 
-The shell can edit **all checkouts under `Matrix/branches`** at `/sandbox/Projects/Matrix/branches`. Other projects and the project's `secrets/` folder stay outside. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
+The shell and its agents can read and change **the entire Matrix project** at `/sandbox/Projects/Matrix`, including `assets/`, `branches/`, `builds/`, `scripts/` and `secrets/`. Other projects stay outside. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
 
-The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. From anywhere else the shell opens in `/sandbox` for diagnostics. If you first create `Matrix/branches` after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
+The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. Outside both locations the shell opens in `/sandbox` for diagnostics. If you create the Matrix project folder after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
 
 #### Reserve a NixOS test environment
 

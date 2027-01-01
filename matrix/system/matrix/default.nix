@@ -645,7 +645,7 @@ let
           { action = "log <kind>"; desc = "Every event of a kind, from every host, newest first; --watch to follow"; }
           { action = "sync"; desc = "Sync pairs and borg backups: what is set up, run one now, restore"; }
           { action = "shell"; desc = "List and inspect local OpenShell sandboxes, or use shell --pick or shell NAME [COMMAND ...]"; }
-          { action = "shell config [--path PATH] [COMMAND ...]"; desc = "Edit the current Matrix checkout. Run system-helper hosts inside for read-only checks or add codex where configured."; }
+          { action = "shell config [--path PATH] [COMMAND ...]"; desc = "Open any folder in the Matrix project. Run system-helper hosts inside for read-only checks or add codex where configured."; }
           { action = "shells"; desc = "Same as shell. Use matrix shells list to see the sandboxes on this machine"; }
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }

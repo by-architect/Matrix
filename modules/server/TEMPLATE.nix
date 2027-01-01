@@ -75,8 +75,10 @@
 #   readOnlySkills = [ "system-helper" ];
 # Set optional = true on a path to start without it when the source is missing.
 #   paths = [ { source = "~/Drafts"; target = "/sandbox/drafts"; optional = true; } ];
-# On Matrix NixOS hosts, only config follows the current Matrix checkout.
+# The config shell keeps your folder and shares the whole Matrix project
+# at /sandbox/Projects/Matrix, including its secrets/ folder.
 #   matrix shell config
+#   matrix shell config --path Matrix/assets ls
 #   matrix shell config --path Matrix/branches/main codex
 # Inside, edit the project branch and compare it with the read-only ~/Matrix.
 #   ls /sandbox/Matrix/matrix/helpers
