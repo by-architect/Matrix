@@ -76,7 +76,7 @@ def lock_state(report):
     return b"unlocked" if unlocked else b"unknown"
 
 
-def foreground():
+def foreground(*, search=False):
     # Use the active activity rather than depending on a window title. IME
     # transitions and dialogs can change the title while Home remains resumed.
     report = android("/system/bin/dumpsys", "activity", "activities")
@@ -90,8 +90,19 @@ def foreground():
         top = re.findall(r"(?m)^ *(?:mResumedActivity|ResumedActivity)[:=] *(.*)$", report)
     if len(top) != 1:
         return b"unknown"
-    if not re.match(r"ActivityRecord\{\S+ +u0 +dev\.omalauncher/(?:dev\.omalauncher)?\.MainActivity[ }]", top[0]):
+    activity = "OwlAppActivity" if search else "MainActivity"
+    if not re.match(r"ActivityRecord\{\S+ +u0 +dev\.omalauncher/(?:dev\.omalauncher)?\." + activity + r"[ }]", top[0]):
         return b"focus"
+    if search:
+        # The app receives owl:<file> as its intent data. Some Android builds
+        # redact the URI or omit the history. Only inspect the resumed record.
+        history = report.split("* Hist")
+        for entry in history[1:]:
+            if top[0].strip() in entry.partition("\n")[0]:
+                name = re.search(r"\bdat=owl:([^\s}]+\.owl)\b", entry)
+                if name and name[1] != "logos-search.owl":
+                    return b"focus"
+                break
     return b"ready"
 
 
@@ -122,7 +133,7 @@ class Dialer:
             return b"permissions"
         if not saved_number(contact, number):
             return b"contact"
-        status = foreground()
+        status = foreground(search=True)
         if status != b"ready":
             return status
         intent = ("--user", "0", "-a", "android.intent.action.CALL", "-d")

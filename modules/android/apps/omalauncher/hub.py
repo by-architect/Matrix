@@ -13,11 +13,11 @@ from local import CONFIG, CONTROL, HUB, ask, check
 from pairing import pairing
 
 ACCESS = {
-    "apps": {"players", "media"},
+    "apps": {"players", "media", "awake", "quick"},
     "search": {"hosts", "sessions", "terminal", "catalog", "store"},
     "matrix": {"status", "prepare", "confirm"},
 }
-READS = {"players", "hosts", "sessions", "catalog", "status"}
+READS = {"players", "awake", "hosts", "sessions", "catalog", "status"}
 
 
 def endpoint(secret):

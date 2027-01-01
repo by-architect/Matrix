@@ -14,8 +14,11 @@
 #   services.music-gateway = {
 #     user = "riley";
 #     library = "/mnt/local-storage-ssd/Musics";
-#     requestUsers = [ "listener" ];
+#     requestUsers = [ "riley" ];
 #   };
+# On the Matrix vault server, listing only the library owner also permits
+# requests from the shared administrator configured from login-server-admin.
+# Use an empty list for library-only playback.
 # Use Tailscale Serve on HTTPS port 4534 for players. The admin UI stays on loopback.
 #
 # Example for a host with T3 Code project shells:

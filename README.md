@@ -413,16 +413,25 @@ NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault server --apply
 matrix build mjolnir
 ```
 
-On mjolnir, confirm the mount, the services and the HTTPS URL.
+On mjolnir, confirm the mount, the administrator setup and the HTTPS URL. The gateway keeps the music disk mounted even when other drives have an idle timeout. After more than two minutes, check that all three services are still active.
 
 ```sh
 findmnt -T /mnt/local-storage-ssd/Musics/Artists
-systemctl status navidrome music-gateway music-gateway-tailscale
+systemctl is-active navidrome music-gateway music-gateway-tailscale
+systemctl show music-gateway-admin -p Result
 tailscale serve status
 sm music lists login
 ```
 
-Create the administrator locally at `http://127.0.0.1:4533`. From another computer, run `ssh -N -L 14533:127.0.0.1:4533 mjolnir` and open `http://127.0.0.1:14533`. Create a separate listener with library access. The setup script puts the mjolnir account name in `requestUsers` by default. Give the listener this name, or edit `matrix config mjolnir music-gateway` and rebuild. Only listed Navidrome logins get external results and on-demand acquisition. An empty list keeps library-only playback for everyone.
+**Sign in with the shared administrator**
+
+On the Matrix vault server, use the username and password from `login-server-admin` in your player. Matrix runs Navidrome's own user commands before opening the gateway. It creates that administrator if missing, updates a matching administrator's password when needed and checks playback access. Other accounts and playlists stay in place. A matching regular user stops setup so you can resolve the name conflict. No separate listener or SSH session is required.
+
+The default `requestUsers` list contains the library owner. On the vault server this also allows the verified shared administrator to search MusicBrainz and request downloads. A custom list allows only its named users. An empty list keeps playback library-only. Edit `matrix config mjolnir music-gateway` and rebuild to change it.
+
+To apply a changed vault password, run `matrix vault pull` on mjolnir and then `sudo systemctl restart music-gateway music-gateway-tailscale`. Check `journalctl -b -u matrix-music-login -u music-gateway-admin` for setup errors. The service can start after reboot with the previously verified account before the vault is pulled again. Back up `/var/lib/matrix-navidrome-key/environment` securely alongside the Navidrome database. Changing its encryption key can invalidate sessions or prevent users from signing in.
+
+The SSH tunnel is optional for web administration. Run `ssh -N -L 14533:127.0.0.1:4533 mjolnir` on another computer and open `http://127.0.0.1:14533` there. Closing the tunnel leaves playback running. A standalone installation without Matrix vault integration uses Navidrome's web setup.
 
 **Try it before retiring MPD**
 
@@ -2557,14 +2566,21 @@ With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configure
 | --- | --- |
 | Swipe right twice | [Matrix](modules/android/apps/omalauncher/logos-matrix.owl) device status and controls |
 | Swipe right once | [Nextcloud](modules/android/apps/omalauncher/logos.owl) calendar and tasks |
-| Press Home | [Apps and media](modules/android/apps/omalauncher/logos-apps.owl) |
-| Swipe left | [Search](modules/android/apps/omalauncher/logos-search.owl) with the keyboard |
+| Press Home | [Apps, shortcuts and media](modules/android/apps/omalauncher/logos-apps.owl) |
+| Swipe left | [Fullscreen Search](modules/android/apps/omalauncher/logos-search.owl) with the keyboard |
 
-Home scrolls vertically. Its top card keeps three rows of apps, with no native prompt bar, agent, microphone or recent apps.
+Pull down at the top of a list or page to open Android notifications. On the Nextcloud page, the calendar and task lists scroll independently. Home scrolls vertically. Its top card keeps three rows of apps, with no native prompt bar, agent, microphone or recent apps.
 
 1. Aurora Store, F-Droid, Neo Store, Nixup, App Manager, Operator
 2. Dejavu, Element, Element X
-3. Documents (ONLYOFFICE), Nextcloud, Rufin, Linkstow
+3. Documents (ONLYOFFICE), Nextcloud, Rufin, Linkstow, Aves Libre
+
+The next card has four shortcuts.
+
+- **Lock** sends the same sleep key as Matrix Monitor. The screen turns off immediately. Android's lock delay still applies. This works without enabling Omalauncher's Accessibility service.
+- **Caffeine** keeps the display awake until you tap again. Nixup saves the previous screen timeout in a private state directory and restores it when you switch Caffeine off. If another tool set the maximum timeout, choose a timeout in Android's Display settings.
+- **Airplane** asks for a second tap within six seconds before enabling airplane mode. It can disconnect calls, wireless ADB and SSH. Tap once to switch it off.
+- **WhatsApp** opens the installed app. Both WhatsApp and Aves Libre use the phone's existing packages.
 
 Tap a player below the apps to switch sessions. Tap the artwork to open the player. The playback buttons target the selected session. Android identifies sessions by tag, so the switcher skips ambiguous tags. For artwork and seeking on the active player, grant Omalauncher notification access from the media card. This permission also lets the launcher read notifications. Seeking depends on the player.
 
@@ -2578,7 +2594,7 @@ programs.omalauncher.homeCards = [
 
 ### Home search on Logos
 
-Search opens a full-screen view and requests keyboard focus after a short pause on the right page. Back or ✕ closes the view. If you return quickly, tap **Search apps and contacts** to reopen it. Type an app name and press Enter to open the highlighted match. Swipe-up search is disabled. The preset denies microphone and call log access.
+Swipe left from Home. The [right-hand page](modules/android/apps/omalauncher/logos-entry.owl) opens Search as a fullscreen OWL app and returns the launcher underneath it to Home. The search field gets keyboard focus. Tap **‹** to close Search. Android Back also closes it once the keyboard is down. Type an app name and press Enter to open the highlighted match. Swipe-up search is disabled. The preset denies microphone and call log access.
 
 Tap a shortcut or type its prefix followed by a space. Enter acts on the highlighted row.
 
@@ -2592,7 +2608,7 @@ Tap a shortcut or type its prefix followed by a space. Enter acts on the highlig
 
 The `app` prefix sends 2–96 characters to **both public catalogs** after a brief pause in typing. The Play and F-Droid filters choose which results to show. The small store badge identifies the source. Omalauncher loads icons from the web. Results stay in a short in-memory cache. If a site blocks search or changes its markup, use the web links. Opening a listing does not install the app.
 
-For SSH and tmux, a new local interactive shell in Nixup takes the selected connection once, within 30 seconds. If Nixup shows its manager or an existing shell, open a new terminal or run `logos-connect` in its terminal within that time. A remote SSH login skips the handoff. Session names are display text. Only tmux's numeric session IDs go to the remote command.
+SSH and tmux open Nixup Terminal directly. A fresh local shell takes the selection once and connects as the phone's login user. **If Nixup reopens an existing tab, tap + within 30 seconds** or run `logos-connect` at an idle local prompt. This leaves any running command alone. Remote logins skip the handoff. Only tmux's numeric session IDs go to the remote command. Session names stay in the results list.
 
 Type `call ` with a trailing space to browse all phone contacts supplied by Omalauncher (up to 5,000). Enter alone at this point does nothing. Continue typing a name or digits to highlight the closest match. **Enter or the keyboard's Send key immediately calls the highlighted number, even if several contacts match.** For a name with multiple numbers, the first saved number is highlighted. Tap any displayed number to call it directly.
 
@@ -2614,17 +2630,19 @@ The local `logos-hub` service listens on `127.0.0.1:18763` over HTTPS. Home, Sea
 
 The top half shows a read-only month and the selected day's agenda in the phone's time zone. Tap a marked day for its events, use the arrows to browse months or tap **Today**. The calendar checks for changes once a minute. The keyboard hides the calendar to give task editing more room.
 
+Tap **Calendars** under the month, select the calendars to show and tap **Done**. **Show all** resets the selection. Hidden calendars contribute neither events nor day markers. The widget remembers your choices on the phone, even if a calendar is renamed. Task lists and Nextcloud sync settings stay unchanged.
+
 - Tap the list heading to switch lists. Type a title and press **Add** or Return.
 - Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
 - Tap the checkbox to complete or reopen a task. **Show completed** switches between open and completed tasks.
-- The task list checks Nextcloud every 15 seconds while active. Pull down or tap **Sync** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
+- The task list checks Nextcloud every 15 seconds while active. Tap **Sync** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
 - Offline, the widget keeps the last result in memory. It does not queue writes. If the server did not confirm a change, refresh before retrying. If a task changed elsewhere, cancel the edit and reopen it.
 
-Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs the pages with local HTTPS services. **Keep all four installed OWL files private.** Share the templates from this checkout.
+Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs the pages with local HTTPS services. **Keep the installed OWL files private.** Share the templates from this checkout.
 
 In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
 
-Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout, page preferences and swipe-up gesture in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout, page preferences and vertical swipe gestures in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 

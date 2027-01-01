@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import nextcloud_api as dav
-from tasks import child
+from tasks import child, key
 
 
 def phone_zone(name):
@@ -62,10 +62,11 @@ class Agenda:
         self.cache = {}
         self.lock = asyncio.Lock()
 
-    async def month(self, day, shift, tz):
+    async def month(self, day, shift, tz, hide=""):
         today = date.fromisoformat(day)
-        if not -120 <= shift <= 120:
+        if not -120 <= shift <= 120 or (hide and not re.fullmatch(r"[0-9a-f]{32}(?:,[0-9a-f]{32}){0,199}", hide)):
             raise ValueError
+        hidden = set(hide.split(","))
         zone = phone_zone(tz)
         year, index = divmod(today.month - 1 + shift, 12)
         first = datetime(today.year + year, index + 1, 1, tzinfo=zone)
@@ -74,9 +75,13 @@ class Agenda:
         start = first.date().isoformat()
         days = [(first + timedelta(days=i)).date().isoformat() for i in range(count)]
         async with self.lock:
-            calendars = [c for c in await self.cloud.calendars(refresh=True)
+            # Filter before fetching or applying the event limit. The widget
+            # keeps opaque collection IDs, so a rename preserves the choice.
+            available = {key(c["href"]): c for c in await self.cloud.calendars(refresh=True)
                          if "VEVENT" in c["components"] and c["href"].endswith("/")
-                         and child(self.home, c["href"][:-1])]
+                         and child(self.home, c["href"][:-1])}
+            choices = [dict(id=k, name=c["name"][:64]) for k, c in available.items()]
+            calendars = [c for k, c in available.items() if k not in hidden]
             gate = asyncio.Semaphore(4)
             fresh = {}
 
@@ -103,8 +108,6 @@ class Agenda:
 
             replies = await asyncio.gather(*(read(c) for c in calendars), return_exceptions=True)
             errors = sum(isinstance(r, Exception) for r in replies)
-            if errors and errors == len(calendars):
-                raise OSError("No calendar responded")
             self.cache = fresh
         events = sorted((e for r in replies if isinstance(r, list) for e in r),
                         key=lambda e: (e["start"], e["clock"], e["name"]))
@@ -113,5 +116,6 @@ class Agenda:
         shown = events[:500]
         busy = [day for day in days if any(e["start"] <= day <= e["last"] for e in shown)]
         return dict(month=start, offset=offset, days=days, events=shown, busy=busy,
+                    choices=choices, hide=hide, unavailable=bool(errors and errors == len(calendars)),
                     partial=bool(errors or len(shown) < len(events)), calendars=len(calendars),
                     synced=int(datetime.now(timezone.utc).timestamp()))

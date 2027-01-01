@@ -28,7 +28,8 @@ def endpoint(tasks, token, agenda=None):
         try:
             if agenda is not None and request.path == "/agenda":
                 async with asyncio.timeout(12):
-                    result = await agenda.month(request.query["day"], int(request.query["shift"]), request.query["tz"])
+                    result = await agenda.month(request.query["day"], int(request.query["shift"]),
+                                                request.query["tz"], request.query.get("hide", ""))
                     # Keep non-Latin titles as UTF-8 within OWL's 1 MiB limit.
                     return web.json_response(result, headers={"Cache-Control": "no-store"},
                                              dumps=lambda obj: json.dumps(obj, ensure_ascii=False))

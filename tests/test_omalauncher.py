@@ -61,7 +61,7 @@ class HomeTest(unittest.TestCase):
 
     def install(self, tasks=b"tasks"):
         home.install(tasks, (app / home.APPS).read_bytes(), (app / home.SEARCH).read_bytes(),
-                     (app / home.MATRIX).read_bytes(),
+                     (app / home.ENTRY).read_bytes(), (app / home.MATRIX).read_bytes(),
                      (app / home.LAYOUT).read_bytes(),
                      (app / home.STYLE).read_bytes(), self.root)
 
@@ -81,7 +81,7 @@ class HomeTest(unittest.TestCase):
         self.assertEqual(inode, self.layout.stat().st_ino)
         self.assertEqual(widget.read_bytes(), b"second")
         self.assertEqual(sorted(p.name for p in self.widgets.glob("*.owl")),
-                         ["drawer.owl", "logos-apps.owl", "logos-matrix.owl", "logos-search.owl", "logos.owl"])
+                         ["drawer.owl", "logos-apps.owl", "logos-entry.owl", "logos-matrix.owl", "logos-search.owl", "logos.owl"])
         home.restore(self.root)
         self.assertEqual(self.layout.read_bytes(), b"original")
         self.assertEqual(stock.read_bytes(), b"drawer")
@@ -89,6 +89,7 @@ class HomeTest(unittest.TestCase):
         self.assertFalse((self.widgets / home.APPS).exists())
         self.assertFalse((self.widgets / home.MATRIX).exists())
         self.assertFalse((self.widgets / home.SEARCH).exists())
+        self.assertFalse((self.widgets / home.ENTRY).exists())
         for name in home.STOCK:
             self.assertEqual((self.widgets / name).read_text(), name)
 
@@ -123,12 +124,33 @@ class HomeTest(unittest.TestCase):
         (self.widgets / home.APPS).write_bytes(b"old tile")
         self.install()
         self.assertEqual(tomllib.loads(self.style.read_text())["gestures"],
-                         {"swipe-up": "none", "swipe-down": "notifications"})
+                         {"swipe-up": "none", "swipe-down": "notifications",
+                          "swipe-down-left": "same", "swipe-down-right": "same"})
         self.style.write_text(self.style.read_text().replace("notifications", "quick-settings"))
         self.install()
+        self.assertEqual(tomllib.loads(self.style.read_text())["gestures"]["swipe-down"], "notifications")
         home.restore(self.root)
         self.assertEqual(tomllib.loads(self.style.read_text())["gestures"],
-                         {"swipe-up": "OldDrawer.owl", "swipe-down": "quick-settings"})
+                         {"swipe-up": "OldDrawer.owl", "swipe-down": "notifications"})
+
+    def test_upgrade_from_four_faces_restores_downward_gestures_and_leaves_double_tap(self):
+        original = self.style.read_bytes() + b'[gestures]\nswipe-up = "drawer.owl"\n'
+        for name in (home.STYLE_BACKUP, home.SEARCH_BACKUP, home.RECENTS_BACKUP):
+            (self.style.parent / name).write_bytes(original)
+        (self.layout.parent / home.BACKUP).write_bytes(b"original")
+        (self.widgets / home.SEARCH).write_text('face "Search" {}')
+        self.style.write_text('[gestures]\nswipe-up = "none"\nswipe-down = "controls.owl"\n'
+                              'swipe-down-right = "quick-settings"\ndouble-tap = "lock"\n')
+        self.install()
+        self.assertTrue((self.widgets / home.SEARCH).read_text().startswith('app "Search"'))
+        self.assertEqual(tomllib.loads(self.style.read_text())["gestures"]["swipe-down-right"], "same")
+        self.style.write_text(self.style.read_text().replace('double-tap = "lock"', 'double-tap = "none"'))
+        self.install()
+        home.restore(self.root)
+        self.assertEqual(tomllib.loads(self.style.read_text())["gestures"], {
+            "swipe-up": "drawer.owl", "swipe-down": "controls.owl",
+            "swipe-down-right": "quick-settings", "double-tap": "none"})
+        self.assertFalse((self.style.parent / home.DOWN_BACKUP).exists())
 
     def test_upgrade_from_full_screen_preserves_the_original_gesture(self):
         original = self.style.read_bytes() + b'[gestures]\nswipe-up = "Before.owl"\n'
@@ -165,7 +187,7 @@ class HomeTest(unittest.TestCase):
         style = tomllib.loads(self.style.read_text())
         self.assertFalse(style["home"]["recent-apps"])
         self.assertEqual(style["gestures"]["swipe-up"], "none")
-        for name in (home.APPS, home.SEARCH):
+        for name in (home.APPS, home.ENTRY):
             self.assertTrue((self.widgets / name).read_text().startswith("face "))
         home.restore(self.root)
         style = tomllib.loads(self.style.read_text())
@@ -174,11 +196,13 @@ class HomeTest(unittest.TestCase):
         self.assertFalse((self.style.parent / home.RECENTS_BACKUP).exists())
 
     def test_leave_an_existing_search_file_alone(self):
-        (self.widgets / home.SEARCH).write_bytes(b"mine")
-        with self.assertRaises(FileExistsError):
-            self.install()
-        home.restore(self.root)
-        self.assertEqual((self.widgets / home.SEARCH).read_bytes(), b"mine")
+        for name in (home.SEARCH, home.ENTRY):
+            (self.widgets / name).write_bytes(b"mine")
+            with self.assertRaises(FileExistsError):
+                self.install()
+            home.restore(self.root)
+            self.assertEqual((self.widgets / name).read_bytes(), b"mine")
+            (self.widgets / name).unlink()
 
     def test_unmanaged_apps_widget_is_preserved_on_upgrade(self):
         (self.layout.parent / home.BACKUP).write_bytes(b"before tasks")
@@ -190,7 +214,7 @@ class HomeTest(unittest.TestCase):
 
     def test_tasks_face_left_of_apps(self):
         layout = tomllib.loads((app / "layout.toml").read_text())
-        self.assertEqual(layout["page"], [{"face": f} for f in (home.MATRIX, home.TASKS, home.APPS, home.SEARCH)])
+        self.assertEqual(layout["page"], [{"face": f} for f in (home.MATRIX, home.TASKS, home.APPS, home.ENTRY)])
         style = tomllib.loads((app / home.STYLE).read_text())
         self.assertEqual(style["home"]["home-page"], -1)
         self.assertFalse(style["home"]["recent-apps"])
@@ -198,15 +222,18 @@ class HomeTest(unittest.TestCase):
         tile = (app / home.APPS).read_text()
         self.assertTrue(tile.startswith('face "Apps"'))
         self.assertIn("page: -1", tile)
-        self.assertIn("tileOpacity", tile)
-        self.assertIn("4 / 6", tile)
-        for action in ("Input", "android.calls", "18762", "@TOKEN@"):
+        self.assertIn("let card = alpha(surface, 0.88)", tile)
+        self.assertEqual(tile.count("background: card"), 3)
+        for action in ("Input", "android.calls", "18762", "@TOKEN@", "18761/agenda"):
             self.assertNotIn(action, tile)
         for part in ("android.media", "scroll: true", "18763/players", "18763/media", "selected = p.id"):
             self.assertIn(part, tile)
         widget = (app / "logos.owl").read_bytes()
         self.assertTrue(widget.startswith(b'face "Nextcloud"'))
         self.assertIn(b"18761/agenda", widget)
+        self.assertIn(b"state hiddenCalendars = {} persist", widget)
+        self.assertIn(b"hide=${enc(hiddenIds)}", widget)
+        self.assertIn(b'Show all', widget)
         self.assertIn(b"columns: 7", widget)
         self.assertIn(b"page: -2", widget)
         self.assertIn(b"screenInset", widget)
@@ -216,16 +243,31 @@ class HomeTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             home.render(widget, b'bad "inject"')
 
+    def test_notifications_only_on_top_pull_in_each_list(self):
+        style = tomllib.loads((app / home.STYLE).read_text())
+        self.assertEqual(style["gestures"]["swipe-down"], "notifications")
+        for name in (home.MATRIX, home.APPS, home.TASKS, home.SEARCH):
+            widget = (app / name).read_text()
+            self.assertIn("meta { owl: 36 }", widget)
+            lists = re.findall(r"(?:scroll|lazy): true", widget)
+            self.assertTrue(lists)
+            self.assertEqual(len(lists), widget.count('onPull: launcher("notifications")'))
+        self.assertIn('Sync"; color: accent; padding: 8; onTap: refresh()', (app / home.TASKS).read_text())
+
     def test_right_page_focus_and_direct_call(self):
+        entry = (app / home.ENTRY).read_text()
+        self.assertIn("page: 0", entry)
+        frame = entry.split("every frame {")[1].split("component FindButton")[0]
+        self.assertLess(frame.index("screen()"), frame.index('open("o:logos-search.owl")'))
+        self.assertLess(frame.index("open("), frame.index('launcher("page:-1")'))
+        self.assertNotIn("post(", entry)
         panel = (app / home.SEARCH).read_text()
-        self.assertTrue(panel.startswith('face "Search"'))
-        self.assertIn("page: 0", panel)
-        frame = panel.split("every frame {")[1].split("on reply")[0]
-        self.assertIn("screen()", frame)
-        self.assertNotIn("post(", frame)
-        self.assertNotIn("focus:", panel.split("  screen {")[0])
-        self.assertIn("focus: true", panel.split("  screen {")[1])
-        for action in ('ask(', 'speech(', 'launcher(', 'run(', 'calls(', ' persist', 'take(50)', 'chosen'):
+        self.assertTrue(panel.startswith('app "Search"'))
+        self.assertIn('title: ""', panel)
+        self.assertRegex(panel, r"onBack: .*close\(\)")
+        self.assertIn("focus: true", panel)
+        self.assertNotIn("screen {", panel)
+        for action in ('ask(', 'speech(', 'launcher("drawer")', 'run(', 'calls(', ' persist', 'take(50)', 'chosen'):
             self.assertNotIn(action, panel)
         self.assertIn('startsWith(lower(queryText), "call ")', panel)
         self.assertIn("android.calls", panel)
@@ -234,19 +276,26 @@ class HomeTest(unittest.TestCase):
             self.assertIn(f"drop(matches, {offset})", panel)
         self.assertIn("rank(contacts, needle)", panel)
         self.assertIn('let best = needle == "" ? null : matches[0]', panel)
-        self.assertIn("rank(drawer.apps", panel)
-        submit = panel.split("onSubmit:")[1]
+        self.assertIn('entry.key != "o:logos-search.owl"', panel)
+        self.assertIn("rank(installed, needle)", panel)
+        submit = panel.split("onSubmit:")[1].split('text: "Clear"')[0]
         self.assertIn('value == queryText && needle != "" && !pending', submit)
         self.assertIn('"call ${tick} ${best.contact} ${number}"', submit)
         self.assertNotIn("check ", submit)
         self.assertIn('"call ${tick} ${person.contact} ${n}"', panel.split("onTap:")[1])
-        check = panel.split('text: "Test only"')[1].split("onSubmit:")[0]
+        check = panel.split('text: "Test only"')[1]
         self.assertIn('"check ${tick} ${best.contact} ${number}"', check)
         self.assertNotIn('"call ', check)
         self.assertIn('notice = "Ready. No call placed."', panel)
 
     def test_app_rows(self):
         widget = (app / home.APPS).read_text()
+        self.assertIn('["Lock", "Caffeine", "Airplane", "WhatsApp"]', widget)
+        self.assertIn('entry == "Lock" ? "lock"', widget)
+        self.assertNotIn('launcher("lock")', widget)
+        self.assertIn('androidApp("com.whatsapp")', widget)
+        self.assertIn("confirmUntil = tick + 6", widget)
+        self.assertIn("18763/quick", widget)
         self.assertIn("androidApp(entry.id)", widget)
         self.assertIn("columns: 6", widget)
         rows = re.findall(r'\[([^\[\]]*id:.*?)\]', widget, re.S)
@@ -254,7 +303,8 @@ class HomeTest(unittest.TestCase):
             ["com.aurora.store", "org.fdroid.fdroid", "com.machiav3lli.fdroid",
              "dev.nixup.manager", "io.github.muntashirakon.AppManager", "com.byarchitect.operator"],
             ["com.byarchitect.dejavu", "im.vector.app", "io.element.android.x"],
-            ["com.onlyoffice.documents", "com.nextcloud.client", "app.rufin.rufin", "com.byarchitect.linkstow"],
+            ["com.onlyoffice.documents", "com.nextcloud.client", "app.rufin.rufin", "com.byarchitect.linkstow",
+             "deckers.thibault.aves.libre"],
         ])
 
     def test_no_symlink_writes(self):
@@ -316,7 +366,7 @@ class DialTest(unittest.TestCase):
               (1, 1, '*21*2025550123#'), (2, 1, '+12025550123'), (1, 2, '2025550123');
         """)
         db.close()
-        self.activity = ("  topResumedActivity=ActivityRecord{abc u0 dev.omalauncher/.MainActivity t25}\n"
+        self.activity = ("  topResumedActivity=ActivityRecord{abc u0 dev.omalauncher/.OwlAppActivity t25}\n"
                          "  KeyguardShowing=false AodShowing=false at display=0\n")
         self.policy = ""
         self.package = ("    User 0: installed=true\n"
@@ -389,6 +439,20 @@ class DialTest(unittest.TestCase):
                              package.replace("READ_CONTACTS", "READ_CALL_LOG"),
                              package.replace("User 0:", "User 1:")):
             self.assertEqual(self.dialer.handle(self.request), b"permissions")
+        self.assertEqual(self.commands, [])
+
+    def test_search_intent_belongs_to_resumed_activity(self):
+        self.activity += ("  * Hist  #0: ActivityRecord{abc u0 dev.omalauncher/.OwlAppActivity t25}\n"
+                          "    Intent { dat=owl:logos-search.owl cmp=dev.omalauncher/.OwlAppActivity }\n"
+                          "  * Hist  #1: ActivityRecord{def u0 dev.omalauncher/.OwlAppActivity t26}\n"
+                          "    Intent { dat=owl:other.owl }\n")
+        self.assertEqual(dial.foreground(), b"focus")
+        self.assertEqual(dial.foreground(search=True), b"ready")
+        self.activity = self.activity.replace("logos-search.owl", "notes.owl")
+        self.assertEqual(self.dialer.handle(self.request), b"focus")
+        self.activity = self.activity.replace(".OwlAppActivity", ".MainActivity")
+        self.assertEqual(dial.foreground(), b"ready")
+        self.assertEqual(self.dialer.handle(self.request), b"focus")
         self.assertEqual(self.commands, [])
 
     def test_activity_and_window_policy_formats(self):
@@ -500,21 +564,23 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
         self.device.read.side_effect = OSError
         self.assertIn("error", await self.group.handle(dict(op="sessions", host="desk")))
 
-    def test_terminal_fallback_and_one_time_selection(self):
+    def test_only_nixup_terminal_can_take_one_selection(self):
         report = ("  KeyguardShowing=false AodShowing=false at display=0\n"
-                  "  topResumedActivity=ActivityRecord{abc u0 dev.nixup.manager/.MainActivity t12}\n")
+                  "  topResumedActivity=ActivityRecord{abc u0 dev.nixup.manager/.terminal.TerminalActivity t12}\n")
         with patch.object(launch, "_pending", None), patch.object(launch, "android") as android:
             with self.assertRaises(ValueError):
                 launch.launch(self.config, "desk", "echo bad")
             android.assert_not_called()
-            android.side_effect = [OSError(), "Starting: Intent"]
+            android.return_value = "Starting: Intent"
             self.assertTrue(launch.launch(self.config, "desk", "$2")["opened"])
-            self.assertIn("android.intent.action.MAIN", android.call_args.args)
-            android.side_effect = None
+            android.assert_called_once_with("/system/bin/cmd", "activity", "start-activity", "--user", "0",
+                                            "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+                                            "-n", "dev.nixup.manager/.terminal.TerminalActivity")
             for denied in (report.replace("Showing=false", "Showing=true"),
-                           report.replace("dev.nixup.manager", "other"), report * 2):
+                           report.replace(".terminal.TerminalActivity", ".MainActivity"),
+                           report.replace("u0", "u1"), report.replace("dev.nixup.manager", "other"), report * 2):
                 android.return_value = denied
-                self.assertEqual(launch.claim({}), {})
+                self.assertNotIn("host", launch.claim({}))
             android.return_value = report
             self.assertEqual(launch.claim({}), dict(host="desk", session="$2"))
             self.assertEqual(launch.claim({}), {})
@@ -529,8 +595,11 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(launch.claim({}), {})
                 self.assertIsNone(launch._pending)
             android.side_effect = OSError
-            with self.assertRaises(OSError):
-                launch.launch(self.config, "desk", "")
+            self.assertIn("error", launch.launch(self.config, "desk", ""))
+            self.assertIsNone(launch._pending)
+            android.side_effect = None
+            android.return_value = "Starting: Intent\nError: Unable to resolve"
+            self.assertIn("error", launch.launch(self.config, "desk", ""))
             self.assertIsNone(launch._pending)
 
     def test_connect_rejects_remote_shells_and_drops_root_before_ssh(self):
@@ -559,7 +628,15 @@ class DashboardTest(unittest.IsolatedAsyncioTestCase):
             os.getuid.return_value = user.pw_uid
             ask.return_value = {}
             self.assertIn("30 seconds", launch.connect())
+            self.assertIsNone(launch.connect(auto=True))
             os.execv.assert_called_once()
+            with patch.object(launch.time, "sleep") as sleep:
+                ask.side_effect = [dict(waiting=True), dict(host="desk", session="")]
+                launch.connect()
+                sleep.assert_called_once_with(0.2)
+                os.execv.assert_called_with("/example/ssh", fleet.terminal(self.config, "desk", ""))
+            ask.side_effect = OSError()
+            self.assertIn("unavailable", launch.connect(auto=True))
 
     async def test_bounded_ssh_replies(self):
         proc = Mock(returncode=0)
@@ -731,6 +808,42 @@ for line in sys.stdin:
                     await handle(request)
             ask.assert_called_once_with(local.CONTROL, 0, {"op": "status"})
 
+    async def test_paired_search_hands_one_selection_to_the_foreground_terminal(self):
+        worker = control.Control()
+        secret = "a" * 64
+        pair = ("b" * 64 + " " + secret).encode()
+        web = SimpleNamespace(HTTPForbidden=PermissionError, HTTPBadRequest=ValueError,
+                              json_response=lambda data, **kw: data)
+        self.enterContext(patch.object(hub, "web", web))
+        config = self.enterContext(patch.object(hub, "CONFIG"))
+        config.read_text.return_value = json.dumps(self.config)
+        self.enterContext(patch.object(control, "CONFIG", config))
+        self.enterContext(patch.object(launch, "_pending", None))
+        self.enterContext(patch.object(local.time, "time", return_value=1700000001))
+        top = "  topResumedActivity=ActivityRecord{123 u0 %s t25}\n  KeyguardShowing=false AodShowing=false at display=0\n"
+        self.enterContext(patch.object(dial, "android", return_value=top % "dev.omalauncher/.OwlAppActivity"))
+        start = self.enterContext(patch.object(launch, "android"))
+        self.enterContext(patch.object(hub, "ask", side_effect=lambda addr, uid, data: worker.handle(data)))
+        handle = hub.endpoint(secret)
+        for op, role in (("terminal", "search"), ("quick", "apps")):
+            req = SimpleNamespace(method="POST", headers={}, match_info={"op": op}, json=AsyncMock())
+            for other in {"apps", "matrix", "search"} - {role}:
+                req.headers["Authorization"] = "Bearer " + home.client(b"@HUB_TOKEN@", pair, other).decode()
+                with self.assertRaises(PermissionError):
+                    await handle(req)
+            req.json.assert_not_awaited()
+        start.assert_not_called()
+        token = home.client(b"@HUB_TOKEN@", pair, "search").decode()
+        req = SimpleNamespace(method="POST", headers={"Authorization": "Bearer " + token},
+                              match_info={"op": "terminal"}, json=AsyncMock())
+        for session in ("", "$8"):
+            req.json.return_value = dict(host="desk", session=session, at="1700000001")
+            start.side_effect = ["Starting: Intent", top % launch.TERMINAL]
+            self.assertTrue((await handle(req))["opened"])
+            self.assertEqual(launch.claim({}), dict(host="desk", session=session))
+            self.assertEqual(launch.claim({}), {})
+            self.assertIn("error", await handle(req))
+
     def test_slow_sessions_do_not_block_another_local_request(self):
         clients = [socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET) for _ in range(2)]
         for a, b in clients:
@@ -781,6 +894,63 @@ for line in sys.stdin:
             with self.assertRaises(ValueError):
                 worker.handle(dict(packet, id="org.test?extra"))
             self.assertEqual(start.call_count, 2)
+
+    def test_quick_actions_require_new_home_taps_and_fixed_arguments(self):
+        worker = control.Control()
+        tap = dict(op="quick", action="airplane-on", at="1700000000")
+        with patch.object(local.time, "time", return_value=1700000001), \
+                patch.object(control, "foreground", return_value=b"locked") as focus, \
+                patch.object(control, "android") as cmd:
+            self.assertIn("error", worker.handle(tap))
+            focus.return_value = b"ready"
+            self.assertIn("error", worker.handle(tap))
+            self.assertIn("error", worker.handle(dict(tap, at="1")))
+            with self.assertRaises(ValueError):
+                worker.handle(dict(tap, action="airplane-on;reboot"))
+            cmd.assert_not_called()
+            self.assertTrue(worker.handle(dict(tap, at="1700000001"))["ok"])
+            focus.assert_called_with()
+            cmd.assert_called_once_with("/system/bin/cmd", "connectivity", "airplane-mode", "enable")
+            worker.handle(dict(tap, action="airplane-off"))
+            cmd.assert_called_with("/system/bin/cmd", "connectivity", "airplane-mode", "disable")
+            worker.handle(dict(tap, action="lock"))
+            cmd.assert_called_with("/system/bin/input", "keyevent", "KEYCODE_SLEEP")
+
+    def test_caffeine_restores_timeout_across_failures_and_restarts(self):
+        timeout = "45000"
+        saved = Path(self.enterContext(tempfile.TemporaryDirectory())) / "timeout"
+        self.enterContext(patch.object(control, "TIMEOUT", saved))
+
+        def settings(*args):
+            nonlocal timeout
+            self.assertEqual(args[:3], ("/system/bin/settings", "--user", "0"))
+            self.assertEqual(args[4:6], ("system", "screen_off_timeout"))
+            if args[3] == "get":
+                return timeout + "\n"
+            self.assertEqual(args[3], "put")
+            timeout = args[6]
+
+        cmd = self.enterContext(patch.object(control, "android", side_effect=settings))
+        worker = control.Control()
+        self.assertFalse(worker.handle(dict(op="awake"))["enabled"])
+        control.quick("caffeine-on")
+        self.assertEqual(saved.read_text(), "45000")
+        self.assertEqual(timeout, "2147483647")
+        control.quick("caffeine-on")
+        self.assertTrue(control.Control().handle(dict(op="awake"))["enabled"])
+        cmd.side_effect = [timeout, OSError()]
+        with self.assertRaises(OSError):
+            control.quick("caffeine-off")
+        self.assertEqual(saved.read_text(), "45000")
+        cmd.side_effect = settings
+        control.quick("caffeine-off")
+        self.assertEqual(timeout, "45000")
+        self.assertFalse(saved.exists())
+        timeout = "2147483647"
+        self.assertIn("error", control.quick("caffeine-off"))
+        saved.write_text("1;not-a-number")
+        self.assertIn("error", control.quick("caffeine-off"))
+        self.assertEqual(timeout, "2147483647")
 
     def test_switch_between_players_by_current_unique_tag(self):
         listing = "Sessions:\n  tag=Player A package=org.music\n  tag=Player B, package=org.podcast\n"
@@ -854,6 +1024,57 @@ class CatalogTest(unittest.IsolatedAsyncioTestCase):
 
 
 class AgendaTest(unittest.IsolatedAsyncioTestCase):
+    async def test_calendar_picker_filters_before_queries_and_keeps_opaque_ids(self):
+        cloud = dav.Nextcloud(None, "https://example.invalid", "example", "")
+        cloud.calendars = AsyncMock(return_value=[
+            dict(href=FIRST, components=["VEVENT"], name="Work"),
+            dict(href=SECOND, components=["VEVENT"], name="Work"),
+            dict(href=HOME + "todo/", components=["VTODO"], name="Tasks"),
+            dict(href=HOME + "bad%2Fpath/", components=["VEVENT"], name="Bad")])
+
+        def query(href, *args, **kwargs):
+            day = "01" if href == FIRST else "02"
+            return [{"ics": "BEGIN:VCALENDAR\nBEGIN:VEVENT\nDTSTART;VALUE=DATE:202702" + day
+                     + "\nSUMMARY:Day " + day + "\nEND:VEVENT\nEND:VCALENDAR"}]
+
+        cloud.calendar_query = AsyncMock(side_effect=query)
+        calendar = agenda.Agenda(cloud)
+        handle = bridge.endpoint(None, "test", calendar)
+        request = SimpleNamespace(headers={"Authorization": "Bearer test"}, path="/agenda",
+                                  query=dict(day="2027-02-01", shift="0", tz="UTC"))
+        web = SimpleNamespace(HTTPBadRequest=ValueError, json_response=lambda result, **kw: result)
+        self.enterContext(patch.object(bridge, "web", web))
+        result = await handle(request)
+        self.assertEqual(result["busy"], ["2027-02-01", "2027-02-02"])
+        self.assertEqual(result["choices"], [dict(id=key(href), name="Work") for href in (FIRST, SECOND)])
+        self.assertNotIn(HOME, json.dumps(result))
+        cloud.calendar_query.reset_mock()
+        cloud.calendars.return_value[0]["name"] = "Renamed"
+        request.query["hide"] = key(FIRST)
+        result = await handle(request)
+        self.assertEqual(result["hide"], key(FIRST))
+        self.assertEqual(result["calendars"], 1)
+        self.assertEqual(result["busy"], ["2027-02-02"])
+        self.assertEqual([e["name"] for e in result["events"]], ["Day 02"])
+        cloud.calendar_query.assert_awaited_once()
+        self.assertEqual(cloud.calendar_query.await_args.args[0], SECOND)
+        request.query["hide"] += "," + key(SECOND)
+        result = await handle(request)
+        self.assertEqual((result["events"], result["busy"], result["calendars"]), ([], [], 0))
+        self.assertFalse(result["unavailable"])
+        self.assertEqual(len(result["choices"]), 2)
+        cloud.calendar_query.assert_awaited_once()
+        request.query["hide"] = ""
+        self.assertEqual(len((await handle(request))["events"]), 2)
+        cloud.calendar_query.side_effect = OSError()
+        result = await handle(request)
+        self.assertTrue(result["unavailable"])
+        self.assertEqual(len(result["choices"]), 2)
+        for invalid in (FIRST, "A" * 32, "../test", key(FIRST) + ",", ",".join([key(FIRST)] * 201)):
+            request.query["hide"] = invalid
+            with self.assertRaises(ValueError):
+                await handle(request)
+
     async def test_month_expansion_exclusive_end_and_ctag(self):
         cloud = dav.Nextcloud(None, "https://example.invalid", "example", "")
         cloud.calendars = AsyncMock(return_value=[

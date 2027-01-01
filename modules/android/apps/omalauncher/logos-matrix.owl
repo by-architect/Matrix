@@ -1,5 +1,5 @@
 face "Matrix" {
-  meta { owl: 34 }
+  meta { owl: 36 }
   page: -3
   padding: 14
   background: alpha(background, 0.9)
@@ -137,6 +137,7 @@ face "Matrix" {
       weight: 1
       fill: width
       scroll: true
+      onPull: launcher("notifications")
       gap: 12
       for host in hosts key host.name {
         let online = live && host.online

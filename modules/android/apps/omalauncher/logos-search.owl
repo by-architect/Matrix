@@ -1,12 +1,11 @@
-face "Search" {
-  meta { owl: 34 }
-  page: 0
-  background: alpha(background, 0.93)
-  padding: 16
+app "Search" {
+  meta { owl: 36 }
+  title: ""
+  back: true
+  onBack: { queryText = ""; notice = ""; repo = ""; close() }
   fps: 10
   state queryText = ""
-  state lastSeen = 0
-  state dwell = 0
+  state repo = ""
   source drawer = android.drawer
   source phone = android.calls
   source tick = clock every 1s
@@ -20,11 +19,11 @@ face "Search" {
   let prefixes = ["call", "ssh", "tmux", "app", "gg", "dd", "yy"]
   let mode = prefixes.find(p => startsWith(raw, p + " ")) ?? ""
   let needle = trim(mode == "" ? queryText : drop(queryText, len(mode) + 1))
-  let apps = mode != "" ? [] : needle == "" ? (drawer.apps ?? []) : rank(drawer.apps ?? [], needle)
+  let installed = (drawer.apps ?? []).filter(entry => entry.key != "o:logos-search.owl")
+  let apps = mode != "" ? [] : needle == "" ? installed : rank(installed, needle)
   let webName = get({gg: "Google", dd: "DuckDuckGo", yy: "YouTube"}, mode, "")
   let webLink = mode == "gg" ? "https://www.google.com/search?q=${enc(needle)}" : mode == "dd" ? "https://duckduckgo.com/?q=${enc(needle)}" : "https://www.youtube.com/results?search_query=${enc(needle)}"
   let remote = mode == "ssh" || mode == "tmux"
-  let visibleNow = lastSeen > 0 && tick - lastSeen < 3
   let auth = {Authorization: "Bearer @HUB_TOKEN@"}
   source inventory = http(remote ? "https://127.0.0.1:18763/hosts" : null, auth, pin: "@HUB_PIN@") every 5m json status
   let hostname = words(needle)[0] ?? ""
@@ -33,18 +32,17 @@ face "Search" {
   let target = computers[0]
   let exactHost = target != null && lower(target.name) == lower(hostname) && target.trusted
   let multiplex = mode == "tmux" && exactHost
-  source sessions = http(multiplex && visibleNow ? "https://127.0.0.1:18763/sessions?host=${enc(target.name)}" : null, auth, pin: "@HUB_PIN@") every 20s timeout 10s json status
+  source sessions = http(multiplex ? "https://127.0.0.1:18763/sessions?host=${enc(target.name)}" : null, auth, pin: "@HUB_PIN@") every 20s timeout 10s json status
   let suffix = trim(drop(needle, len(hostname)))
   let tmuxItems = multiplex && sessions.out.host == target.name ? (sessions.out.items ?? []) : []
   let links = suffix == "" ? tmuxItems : rank(tmuxItems, suffix)
   let looking = mode == "app" && len(needle) >= 2 && len(needle) <= 96
   state typed = ""
   state quiet = 0
-  let settled = looking && visibleNow && needle == typed && quiet >= 0.35
+  let settled = looking && needle == typed && quiet >= 0.35
   source catalog = http(settled ? "https://127.0.0.1:18763/catalog?q=${enc(needle)}" : null, auth, pin: "@HUB_PIN@") every 5m timeout 9s json status
   let current = looking && catalog.ok && catalog.out.query == needle
   let results = current ? catalog.out.apps : []
-  state repo = ""
   let found = repo == "" ? results : results.filter(r => r.store == repo)
   state opened = 0
   on opened {
@@ -52,6 +50,7 @@ face "Search" {
       pending = false
       if value.ok && value.out.opened {
         queryText = ""
+        repo = ""
         notice = ""
         close()
       } else {
@@ -76,27 +75,13 @@ face "Search" {
   let ready = canCall && best != null && match(number, "^[+]?[0-9]{7,15}$") != null
   let headers = {Authorization: "Bearer @TOKEN@"}
 
-  // A face and its neighbours run sources, but only a visible page draws
-  // frames. Wait through a short swipe before opening the focusable screen.
-  // Its own frames keep the latch set, so Back can dismiss it.
   every frame {
-    if tick - lastSeen > 1 { dwell = 0 }
-    lastSeen = tick
     // Only send an app query after a pause in typing.
     if !looking || typed != needle {
       typed = looking ? needle : ""
       quiet = 0
     } else if quiet < 0.35 {
       quiet = quiet + dt
-    }
-    if dwell < 0.4 {
-      dwell = dwell + dt
-      if dwell >= 0.4 {
-        queryText = ""
-        repo = ""
-        notice = ""
-        screen()
-      }
     }
   }
 
@@ -106,6 +91,7 @@ face "Search" {
       let result = value.out.result ?? ""
       if result == "started" {
         queryText = ""
+        repo = ""
         notice = ""
         close()
       } else if result == "busy" {
@@ -160,153 +146,209 @@ face "Search" {
     }
   }
 
-  // Omalauncher only honours Input.focus inside a screen. Keep an entry
-  // point here for reopening it immediately after dismissing the keyboard.
   Column {
     fill: true
-    justify: center
-    align: center
-    onTap: { dwell = 1; queryText = ""; notice = ""; screen() }
-    Button {
-      text: "Search apps and contacts"
-      onTap: { dwell = 1; queryText = ""; notice = ""; screen() }
-    }
-  }
-
-  screen {
-    title: "Search"
-    Column {
-      fill: true
-      padding: [12, 6]
-      gap: 8
-      if mode == "app" {
-        Row {
-          align: center
-          gap: 8
-          Text { text: "Find apps"; bold: true; weight: 1 }
-          Text { text: "All"; color: repo == "" ? accent : muted; padding: 8; onTap: repo = "" }
-          Text { text: "Play"; color: repo == "play" ? accent : muted; padding: 8; onTap: repo = "play" }
-          Text { text: "F-Droid"; color: repo == "fdroid" ? accent : muted; padding: 8; onTap: repo = "fdroid" }
+    padding: 12
+    gap: 10
+    Row {
+      align: center
+      gap: 10
+      fill: width
+      background: alpha(surface, 0.88)
+      radius: 16
+      padding: [6, 8, 12, 8]
+      Text { text: "‹"; color: accent; fontSize: 28; padding: [12, 2]; onTap: { queryText = ""; notice = ""; repo = ""; close() } }
+      Input {
+        underline: false
+        weight: 1
+        text: queryText
+        placeholder: "Search apps or type a command"
+        focus: true
+        onChange: { queryText = value; if !startsWith(lower(value), "app ") { repo = "" }; if !pending { notice = "" } }
+        onSubmit: {
+          if value == queryText && needle != "" && !pending {
+            if calling {
+              if ready {
+                pending = true
+                notice = "Calling…"
+                reply = 0
+                reply = post("https://127.0.0.1:18762/contact", "call ${tick} ${best.contact} ${number}", headers, pin: "@PIN@")
+              }
+            } else if webName != "" {
+              url(webLink)
+              queryText = ""
+              close()
+            } else if mode == "app" && len(found) > 0 {
+              pending = true
+              notice = "Opening ${found[0].name}…"
+              opened = 0
+              opened = post("https://127.0.0.1:18763/store", {store: found[0].store, id: found[0].id, at: str(tick)}, auth, pin: "@HUB_PIN@")
+            } else if multiplex && len(links) > 0 {
+              pending = true
+              opened = 0
+              opened = post("https://127.0.0.1:18763/terminal", {host: target.name, session: links[0].id, at: str(tick)}, auth, pin: "@HUB_PIN@")
+            } else if remote && !multiplex && target.trusted && suffix == "" {
+              if mode == "tmux" {
+                queryText = "tmux ${target.name} "
+              } else {
+                pending = true
+                opened = 0
+                opened = post("https://127.0.0.1:18763/terminal", {host: target.name, at: str(tick)}, auth, pin: "@HUB_PIN@")
+              }
+            } else if len(apps) > 0 {
+              open(apps[0].key)
+              queryText = ""
+              close()
+            }
+          }
         }
-        Column {
-          weight: 1
-          fill: width
-          lazy: true
-          reverse: true
-          gap: 6
-          for hit, i in found key "${hit.store}/${hit.id}" {
+      }
+      if queryText != "" {
+        Text { text: "Clear"; color: accent; padding: 8; onTap: { queryText = ""; notice = "" } }
+      }
+    }
+    if queryText == "" {
+      Row {
+        wrap: true
+        gap: 6
+        for prefix in prefixes {
+          Text { text: prefix; fontSize: 14; bold: true; color: accent; background: alpha(accent, 0.10); padding: [12, 10]; radius: 12; onTap: queryText = prefix + " " }
+        }
+      }
+    }
+    if notice != "" || pending { Text { text: notice || "Opening…"; style: small; color: accent } }
+    if mode == "app" {
+      Row {
+        align: center
+        gap: 8
+        Text { text: "Find apps"; bold: true; weight: 1 }
+        Text { text: "All"; color: repo == "" ? accent : muted; padding: 8; onTap: repo = "" }
+        Text { text: "Play"; color: repo == "play" ? accent : muted; padding: 8; onTap: repo = "play" }
+        Text { text: "F-Droid"; color: repo == "fdroid" ? accent : muted; padding: 8; onTap: repo = "fdroid" }
+      }
+      Column {
+        weight: 1
+        fill: width
+        lazy: true
+        onPull: launcher("notifications")
+        gap: 6
+        for hit, i in found key "${hit.store}/${hit.id}" {
+          Row {
+            fill: width
+            padding: 12
+            gap: 12
+            radius: 14
+            background: alpha(i == 0 ? accent : foreground, i == 0 ? 0.18 : 0.05)
+            align: center
+            onTap: {
+              if current && !pending {
+                pending = true
+                notice = "Opening ${hit.name}…"
+                opened = 0
+                opened = post("https://127.0.0.1:18763/store", {store: hit.store, id: hit.id, at: str(tick)}, auth, pin: "@HUB_PIN@")
+              }
+            }
+            Image { src: hit.icon || "pixel:bag"; size: 46; radius: 10; label: hit.name }
+            Column {
+              weight: 1
+              gap: 3
+              Text { text: hit.name; bold: true; maxLines: 2 }
+              Text { text: hit.id; style: muted; maxLines: 1 }
+            }
+            Column {
+              align: center
+              gap: 3
+              Image { src: hit.store == "play" ? "app:com.aurora.store" : "app:org.fdroid.fdroid"; size: 21 }
+              Text { text: hit.store == "play" ? "Play" : "F-Droid"; fontSize: 11; color: accent }
+            }
+          }
+        }
+      }
+      if !looking {
+        Text { text: "Type 2–96 characters to search Play and F-Droid online."; style: muted }
+      } else {
+        if current && len(catalog.out.unavailable) > 0 {
+          Text { text: "Unavailable · ${join(catalog.out.unavailable, ", ")}"; color: yellow }
+        }
+        if len(found) == 0 {
+          Text { text: current ? "No results here" : catalog != null && !catalog.ok ? "Search offline · tap to retry" : "Searching…"; style: muted; onTap: refresh() }
+        } else {
+          Text { text: "Enter opens ${found[0].store == "play" ? "Aurora Store" : "F-Droid"}"; color: accent; style: small }
+        }
+        Row {
+          gap: 12
+          Text { text: "Play on the web"; color: muted; padding: 6; onTap: url("https://play.google.com/store/search?c=apps&q=${enc(needle)}") }
+          Text { text: "F-Droid on the web"; color: muted; padding: 6; onTap: url("https://search.f-droid.org/?q=${enc(needle)}") }
+        }
+      }
+    } else if remote {
+      Text { text: multiplex ? "Sessions on ${target.name}" : "${upper(mode)} · choose a host"; bold: true }
+      Column {
+        fill: width
+        weight: 1
+        lazy: true
+        onPull: launcher("notifications")
+        gap: 6
+        if multiplex {
+          for item, i in links key item.id {
             Row {
               fill: width
-              padding: 12
-              gap: 12
-              radius: 14
-              background: alpha(i == 0 ? accent : foreground, i == 0 ? 0.18 : 0.05)
+              padding: 15
               align: center
+              radius: 14
+              background: alpha(accent, i == 0 ? 0.18 : 0.06)
               onTap: {
-                if current && !pending {
+                if !pending {
                   pending = true
-                  notice = "Opening ${hit.name}…"
                   opened = 0
-                  opened = post("https://127.0.0.1:18763/store", {store: hit.store, id: hit.id, at: str(tick)}, auth, pin: "@HUB_PIN@")
+                  opened = post("https://127.0.0.1:18763/terminal", {host: target.name, session: item.id, at: str(tick)}, auth, pin: "@HUB_PIN@")
                 }
               }
-              Image { src: hit.icon || "pixel:bag"; size: 46; radius: 10; label: hit.name }
-              Column {
-                weight: 1
-                gap: 3
-                Text { text: hit.name; bold: true; maxLines: 2 }
-                Text { text: hit.id; style: muted; maxLines: 1 }
-              }
-              Column {
-                align: center
-                gap: 3
-                Image { src: hit.store == "play" ? "app:com.aurora.store" : "app:org.fdroid.fdroid"; size: 21 }
-                Text { text: hit.store == "play" ? "Play" : "F-Droid"; fontSize: 11; color: accent }
-              }
+              Text { text: item.name; weight: 1; bold: true; maxLines: 2 }
+              Text { text: "Attach"; color: accent }
             }
           }
-        }
-        if !looking {
-          Text { text: "Type 2–96 characters to search Play and F-Droid online."; style: muted }
         } else {
-          if current && len(catalog.out.unavailable) > 0 {
-            Text { text: "Unavailable · ${join(catalog.out.unavailable, ", ")}"; color: yellow }
-          }
-          if len(found) == 0 {
-            Text { text: current ? "No results here" : catalog != null && !catalog.ok ? "Search offline · tap to retry" : "Searching…"; style: muted; onTap: refresh() }
-          } else {
-            Text { text: "Enter opens ${found[0].store == "play" ? "Aurora Store" : "F-Droid"}"; color: accent; style: small }
-          }
-          Row {
-            gap: 12
-            Text { text: "Play on the web"; color: muted; padding: 6; onTap: url("https://play.google.com/store/search?c=apps&q=${enc(needle)}") }
-            Text { text: "F-Droid on the web"; color: muted; padding: 6; onTap: url("https://search.f-droid.org/?q=${enc(needle)}") }
-          }
-        }
-      } else if remote {
-        Text { text: multiplex ? "Sessions on ${target.name}" : "${upper(mode)} · choose a host"; bold: true }
-        Column {
-          fill: width
-          weight: 1
-          reverse: true
-          lazy: true
-          gap: 6
-          if multiplex {
-            for item, i in links key item.id {
-              Row {
-                fill: width
-                padding: 15
-                align: center
-                radius: 14
-                background: alpha(accent, i == 0 ? 0.18 : 0.06)
-                onTap: {
-                  if !pending {
+          for machine, i in computers key machine.name {
+            Row {
+              fill: width
+              padding: 15
+              align: center
+              radius: 14
+              background: alpha(accent, i == 0 ? 0.18 : 0.06)
+              onTap: {
+                if machine.trusted && !pending {
+                  if mode == "tmux" {
+                    queryText = "tmux ${machine.name} "
+                  } else {
                     pending = true
                     opened = 0
-                    opened = post("https://127.0.0.1:18763/terminal", {host: target.name, session: item.id, at: str(tick)}, auth, pin: "@HUB_PIN@")
+                    opened = post("https://127.0.0.1:18763/terminal", {host: machine.name, at: str(tick)}, auth, pin: "@HUB_PIN@")
                   }
                 }
-                Text { text: item.name; weight: 1; bold: true; maxLines: 2 }
-                Text { text: "Attach"; color: accent }
               }
-            }
-          } else {
-            for machine, i in computers key machine.name {
-              Row {
-                fill: width
-                padding: 15
-                align: center
-                radius: 14
-                background: alpha(accent, i == 0 ? 0.18 : 0.06)
-                onTap: {
-                  if machine.trusted && !pending {
-                    if mode == "tmux" {
-                      queryText = "tmux ${machine.name} "
-                    } else {
-                      pending = true
-                      opened = 0
-                      opened = post("https://127.0.0.1:18763/terminal", {host: machine.name, at: str(tick)}, auth, pin: "@HUB_PIN@")
-                    }
-                  }
-                }
-                Text { text: machine.name; weight: 1; bold: true }
-                Text { text: machine.trusted ? machine.system : "Missing host key"; color: muted }
-              }
+              Text { text: machine.name; weight: 1; bold: true }
+              Text { text: machine.trusted ? machine.system : "Missing host key"; color: muted }
             }
           }
         }
-        if multiplex && len(links) == 0 {
-          Text { text: sessions != null && !sessions.ok ? "Could not connect" : sessions.out.host == target.name ? (sessions.out.error ?? "No matching tmux sessions · tap to refresh") : "Checking sessions…"; color: muted; onTap: refresh() }
-        } else if len(computers) == 0 {
-          Text { text: inventory == null ? "Loading hosts…" : !inventory.ok ? "Hosts unavailable · tap to retry" : "No matching Matrix hosts"; style: muted; onTap: refresh() }
-        } else {
-          Text { text: multiplex ? "Enter attaches in Nixup" : mode == "ssh" ? "Enter opens the highlighted host in Nixup" : "Select a host to see sessions"; color: accent; style: small }
-        }
-        if multiplex || mode == "ssh" {
-          Text { text: "In an existing Nixup shell, run logos-connect within 30 seconds."; style: muted }
-        }
-      } else if webName != "" {
-        Spacer { weight: 1 }
+      }
+      if multiplex && len(links) == 0 {
+        Text { text: sessions != null && !sessions.ok ? "Could not connect" : sessions.out.host == target.name ? (sessions.out.error ?? "No matching tmux sessions · tap to refresh") : "Checking sessions…"; color: muted; onTap: refresh() }
+      } else if len(computers) == 0 {
+        Text { text: inventory == null ? "Loading hosts…" : !inventory.ok ? "Hosts unavailable · tap to retry" : "No matching Matrix hosts"; style: muted; onTap: refresh() }
+      } else {
+        Text { text: multiplex ? "Enter attaches in Nixup" : mode == "ssh" ? "Enter opens the highlighted host in Nixup" : "Select a host to see sessions"; color: accent; style: small }
+      }
+      if multiplex || mode == "ssh" {
+        Text { text: "Already in a shell? Tap + in Nixup Terminal within 30 seconds."; style: muted }
+      }
+    } else if webName != "" {
+      Column {
+        weight: 1
+        fill: width
+        scroll: true
+        onPull: launcher("notifications")
         Row {
           fill: width
           align: center
@@ -323,131 +365,65 @@ face "Search" {
           }
           Image { src: "pixel:enter"; size: 21; tint: muted }
         }
-      } else if calling {
-        Column {
-          weight: 1
-          fill: width
-          lazy: true
-          reverse: true
-          // OWL limits each loop to 1,000. Android supplies up to 5,000 contacts.
-          for p in matches key "${p.contact} ${p.dial[0]}" { ContactRow { person: p } }
-          for p in drop(matches, 1000) key p.contact { ContactRow { person: p } }
-          for p in drop(matches, 2000) key p.contact { ContactRow { person: p } }
-          for p in drop(matches, 3000) key p.contact { ContactRow { person: p } }
-          for p in drop(matches, 4000) key p.contact { ContactRow { person: p } }
-        }
-        if !phone.contactsGranted || !phone.canCall {
-          Text { text: "Allow Contacts and Phone for Omalauncher."; color: red }
-        } else if len(matches) == 0 {
-          Text { text: "No matching contacts"; style: muted }
-        } else if needle == "" {
-          Text { text: "Tap a number to call or type a name"; style: muted }
-        } else if ready {
-          Row {
-            align: center
-            Text { text: "Enter calls ${best.name} · ${number}"; color: accent; weight: 1 }
-            Button {
-              text: "Test only"
-              onTap: {
-                if ready {
-                  pending = true
-                  notice = "Checking…"
-                  reply = 0
-                  reply = post("https://127.0.0.1:18762/contact", "check ${tick} ${best.contact} ${number}", headers, pin: "@PIN@")
-                }
-              }
-            }
-          }
-        } else if !pending {
-          Text { text: "This number cannot be called."; color: red }
-        }
-      } else {
-        Grid {
-          weight: 1
-          lazy: true
-          columns: max(1, floor(((screenWidth ?? 400) - 24) / 76))
-          reverse: needle != ""
-          for item, i in apps key item.key {
-            Column {
-              fill: width
-              align: center
-              padding: 6
-              radius: 12
-              background: i == 0 && needle != "" ? alpha(accent, 0.18) : transparent
-              onTap: { open(item.key); queryText = ""; close() }
-              Image { src: item.icon; size: 44; label: item.label }
-              Text { text: item.name; fontSize: 12; align: center; minLines: 2; maxLines: 2 }
-            }
-          }
-        }
-        if len(apps) == 0 { Text { text: "No matching apps"; style: muted } }
       }
-      if queryText == "" {
+    } else if calling {
+      Column {
+        weight: 1
+        fill: width
+        lazy: true
+        onPull: launcher("notifications")
+        // OWL limits each loop to 1,000. Android supplies up to 5,000 contacts.
+        for p in matches key "${p.contact} ${p.dial[0]}" { ContactRow { person: p } }
+        for p in drop(matches, 1000) key p.contact { ContactRow { person: p } }
+        for p in drop(matches, 2000) key p.contact { ContactRow { person: p } }
+        for p in drop(matches, 3000) key p.contact { ContactRow { person: p } }
+        for p in drop(matches, 4000) key p.contact { ContactRow { person: p } }
+      }
+      if !phone.contactsGranted || !phone.canCall {
+        Text { text: "Allow Contacts and Phone for Omalauncher."; color: red }
+      } else if len(matches) == 0 {
+        Text { text: "No matching contacts"; style: muted }
+      } else if needle == "" {
+        Text { text: "Tap a number to call or type a name"; style: muted }
+      } else if ready {
         Row {
-          wrap: true
-          gap: 6
-          for prefix in prefixes {
-            Text { text: prefix; fontSize: 14; bold: true; color: accent; background: alpha(accent, 0.10); padding: [12, 10]; radius: 12; onTap: queryText = prefix + " " }
-          }
-        }
-      }
-      if notice != "" || pending { Text { text: notice || "Opening…"; style: small; color: accent } }
-      Row {
-        align: center
-        gap: 10
-        background: alpha(foreground, 0.07)
-        radius: 16
-        padding: [14, 12]
-        Image { src: "pixel:search"; size: 20; tint: accent }
-        Input {
-          underline: false
-          weight: 1
-          text: queryText
-          placeholder: "Apps, contacts or a command"
-          focus: true
-          onChange: { queryText = value; if !startsWith(lower(value), "app ") { repo = "" }; if !pending { notice = "" } }
-          onSubmit: {
-            if value == queryText && needle != "" && !pending {
-              if calling {
-                if ready {
-                  pending = true
-                  notice = "Calling…"
-                  reply = 0
-                  reply = post("https://127.0.0.1:18762/contact", "call ${tick} ${best.contact} ${number}", headers, pin: "@PIN@")
-                }
-              } else if webName != "" {
-                url(webLink)
-                queryText = ""
-                close()
-              } else if mode == "app" && len(found) > 0 {
+          align: center
+          Text { text: "Enter calls ${best.name} · ${number}"; color: accent; weight: 1 }
+          Button {
+            text: "Test only"
+            onTap: {
+              if ready {
                 pending = true
-                notice = "Opening ${found[0].name}…"
-                opened = 0
-                opened = post("https://127.0.0.1:18763/store", {store: found[0].store, id: found[0].id, at: str(tick)}, auth, pin: "@HUB_PIN@")
-              } else if multiplex && len(links) > 0 {
-                pending = true
-                opened = 0
-                opened = post("https://127.0.0.1:18763/terminal", {host: target.name, session: links[0].id, at: str(tick)}, auth, pin: "@HUB_PIN@")
-              } else if remote && !multiplex && target.trusted && suffix == "" {
-                if mode == "tmux" {
-                  queryText = "tmux ${target.name} "
-                } else {
-                  pending = true
-                  opened = 0
-                  opened = post("https://127.0.0.1:18763/terminal", {host: target.name, at: str(tick)}, auth, pin: "@HUB_PIN@")
-                }
-              } else if len(apps) > 0 {
-                open(apps[0].key)
-                queryText = ""
-                close()
+                notice = "Checking…"
+                reply = 0
+                reply = post("https://127.0.0.1:18762/contact", "check ${tick} ${best.contact} ${number}", headers, pin: "@PIN@")
               }
             }
           }
         }
-        if queryText != "" {
-          Text { text: "Clear"; color: accent; padding: 8; onTap: { queryText = ""; notice = "" } }
+      } else if !pending {
+        Text { text: "This number cannot be called."; color: red }
+      }
+    } else {
+      Grid {
+        weight: 1
+        lazy: true
+        onPull: launcher("notifications")
+        columns: max(1, floor(((screenWidth ?? 400) - 24) / 76))
+        for item, i in apps key item.key {
+          Column {
+            fill: width
+            align: center
+            padding: 6
+            radius: 12
+            background: i == 0 && needle != "" ? alpha(accent, 0.18) : transparent
+            onTap: { open(item.key); queryText = ""; close() }
+            Image { src: item.icon; size: 44; label: item.label }
+            Text { text: item.name; fontSize: 12; align: center; minLines: 2; maxLines: 2 }
+          }
         }
       }
+      if len(apps) == 0 { Text { text: "No matching apps"; style: muted } }
     }
   }
 }

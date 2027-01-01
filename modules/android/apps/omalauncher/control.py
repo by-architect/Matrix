@@ -3,12 +3,59 @@
 from collections import Counter
 from hashlib import sha256
 import json
+from pathlib import Path
 import re
 import subprocess
 import threading
 
 from dial import android, foreground
 from local import CONFIG, CONTROL, FLEET, HUB, Fresh, account, ask, serve
+
+TIMEOUT = Path("/var/lib/logos-control/screen-timeout")
+KEEP_AWAKE = "2147483647"
+
+
+def screen_timeout():
+    value = android("/system/bin/settings", "--user", "0", "get", "system", "screen_off_timeout").strip()
+    if not re.fullmatch(r"[0-9]{1,10}", value) or int(value) > int(KEEP_AWAKE):
+        raise ValueError
+    return value
+
+
+def quick(action):
+    # Set an explicit state. A slow UI or repeated tap must never invert it.
+    if action == "lock":
+        # Match Matrix Monitor's screen-off action. Omalauncher's own Lock
+        # would ask the user to enable its ScreenAgent accessibility service.
+        android("/system/bin/input", "keyevent", "KEYCODE_SLEEP")
+        return dict(ok=True)
+    if action in ("airplane-on", "airplane-off"):
+        android("/system/bin/cmd", "connectivity", "airplane-mode",
+                "enable" if action == "airplane-on" else "disable")
+        return dict(ok=True)
+    if action not in ("caffeine-on", "caffeine-off"):
+        raise ValueError
+    current = screen_timeout()
+    turning_on = action == "caffeine-on"
+    if (current == KEEP_AWAKE) == turning_on:
+        return dict(ok=True)
+    if turning_on:
+        # Save before changing the setting. Keep it through a service restart
+        # or a failed attempt to restore the timeout.
+        temp = TIMEOUT.with_suffix(".new")
+        temp.write_text(current)
+        temp.replace(TIMEOUT)
+        target = KEEP_AWAKE
+    else:
+        target = TIMEOUT.read_text() if TIMEOUT.exists() else ""
+        if not re.fullmatch(r"[0-9]{1,10}", target) or int(target) >= int(KEEP_AWAKE):
+            return dict(error="No saved timeout. Set one in Android Display settings.")
+    android("/system/bin/settings", "--user", "0", "put", "system", "screen_off_timeout", target)
+    if screen_timeout() != target:
+        return dict(error="Android did not apply the screen timeout.")
+    if not turning_on:
+        TIMEOUT.unlink()
+    return dict(ok=True)
 
 
 def players(listing, report):
@@ -75,18 +122,27 @@ def store(data):
 class Control:
     def __init__(self):
         self.fresh = Fresh()
+        self.quick_lock = threading.Lock()
 
     def handle(self, data):
         op = data["op"]
         if op == "players":
             return media(data)
+        if op == "awake":
+            return dict(enabled=screen_timeout() == KEEP_AWAKE)
+        if op == "quick":
+            with self.quick_lock:
+                if not self.fresh.accept(data) or foreground() != b"ready":
+                    return dict(error="Unlock and tap again on Home.")
+                return quick(data["action"])
         if op not in ("status", "sessions", "prepare", "confirm", "terminal", "store", "media"):
             raise ValueError
         if op not in ("status", "sessions"):
             if not self.fresh.accept(data):
                 return dict(error="Expired or repeated tap. Try again.")
-            if foreground() != b"ready":
-                return dict(error="Unlock the phone and keep Home in front.")
+            search = op in ("terminal", "store")
+            if foreground(search=search) != b"ready":
+                return dict(error="Unlock the phone and keep " + ("Search" if search else "Home") + " in front.")
         if op == "media":
             return media(data)
         if op == "store":

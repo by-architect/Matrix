@@ -71,13 +71,17 @@
   # android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
   # Stage a face in Nixup's /etc/omalauncher without changing the app's layout.
   # programs.omalauncher.files."widgets/clock.owl" = builtins.readFile ./clock.owl;
-  # Home scrolls through Apps, media and extra OWL cards. Swipe right for
-  # Calendar and Tasks, right again for Matrix or left from Home for Search.
+  # Home scrolls through Apps, shortcuts, media and extra OWL cards.
+  # Lock follows Android's lock delay. Caffeine restores the previous timeout.
+  # Tap Airplane twice to turn it on. WhatsApp and Aves Libre use installed apps.
+  # Swipe right for Calendar and Tasks, right again for Matrix or left from
+  # Home for fullscreen Search. Pull down at the top for notifications.
+  # Tap Calendars above Tasks to choose which calendars appear, then tap Done.
   # programs.omalauncher.homeCards = [ ''Text { text: fmtTime(tick, "EEE d MMM"); style: title }'' ];
   # Enable services.caldav and configure accounts.nextcloud below.
   # The media card can request notification access for artwork and seeking.
   # Matrix and ssh/tmux use the phone's trusted SSH peers. Confirm host actions
-  # on the Matrix page. In an existing Nixup terminal, run logos-connect within 30s.
+  # on the Matrix page. If Nixup reopens a tab, tap + or run logos-connect within 30s.
   # Search accepts gg, dd and yy for web searches. The app prefix sends the
   # query to Play and F-Droid while typing and opens Aurora Store or F-Droid.
   # The preset imports linkstow and rufin, grants Contacts and Phone and

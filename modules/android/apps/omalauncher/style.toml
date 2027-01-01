@@ -6,3 +6,6 @@ recent-apps = false
 
 [gestures]
 swipe-up = "none"
+swipe-down = "notifications"
+swipe-down-left = "same"
+swipe-down-right = "same"

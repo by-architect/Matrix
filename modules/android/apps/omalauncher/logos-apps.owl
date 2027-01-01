@@ -1,15 +1,31 @@
 face "Apps" {
-  meta { owl: 34 }
+  meta { owl: 36 }
   page: -1
-  padding: 0
+  padding: 12
+  background: alpha(background, 0.86)
   fps: 2
 
   source activeMedia = android.media
+  source modes = android.modes
   source tick = clock every 1s
   state seen = 0
   every frame { seen = tick }
   let visibleNow = seen > 0 && tick - seen < 3
   let headers = {Authorization: "Bearer @HUB_TOKEN@"}
+  let card = alpha(surface, 0.88)
+  source awake = http(visibleNow ? "https://127.0.0.1:18763/awake" : null, headers, pin: "@HUB_PIN@") every 30s json status
+  state changing = false
+  state quickReply = 0
+  state quickNotice = ""
+  state confirmUntil = 0
+  let confirming = confirmUntil > tick && !modes.airplane
+  when confirmUntil > 0 && (!visibleNow || modes.airplane || tick >= confirmUntil) { confirmUntil = 0 }
+  on quickReply {
+    if value != 0 {
+      changing = false
+      quickNotice = value.ok ? (value.out.error ?? "") : "Could not reach Home controls"
+    }
+  }
   source sessions = http(visibleNow ? "https://127.0.0.1:18763/players" : null, headers, pin: "@HUB_PIN@") every 5s json status
   state selected = ""
   state pending = false
@@ -70,26 +86,22 @@ face "Apps" {
       {title: "Documents", id: "com.onlyoffice.documents"},
       {title: "Nextcloud", id: "com.nextcloud.client"},
       {title: "Rufin", id: "app.rufin.rufin"},
-      {title: "Linkstow", id: "com.byarchitect.linkstow"}
+      {title: "Linkstow", id: "com.byarchitect.linkstow"},
+      {title: "Aves Libre", id: "deckers.thibault.aves.libre"}
     ]
   ]
 
-  // Match the old six-by-four widget at the top, leaving the wallpaper exposed.
   Column {
     fill: true
-    padding: max(10, gapsOut)
-    gap: max(12, gapsIn)
+    gap: 12
     scroll: true
+    onPull: launcher("notifications")
     Column {
       fill: width
-      height: max(280, ((tileWidth ?? 432) - 2 * gapsOut + gapsIn) * 4 / 6 - gapsIn)
-      padding: 8
-      radius: 18 * corners
-      border: borderWidth
-      borderColor: alpha(foreground, 0.12)
-      background: alpha(background, max(0.72, tileOpacity))
-      frost: tileFrost
-      justify: spaceAround
+      padding: 14
+      radius: 18
+      background: card
+      gap: 12
       for group in groups {
         Grid {
           columns: 6
@@ -100,7 +112,7 @@ face "Apps" {
               align: center
               gap: 5
               onTap: androidApp(entry.id)
-              Image { src: "app:${entry.id}"; size: 42; label: entry.title }
+              Image { src: "app:${entry.id}"; size: clamp(((tileWidth ?? 432) - 72) / 6, 32, 46); label: entry.title }
               Text { text: entry.title; fontSize: 11; align: center; minLines: 2; maxLines: 2 }
             }
           }
@@ -109,13 +121,73 @@ face "Apps" {
     }
     Column {
       fill: width
-      padding: 16
+      padding: 14
+      radius: 18
+      background: card
+      gap: 8
+      Row {
+        fill: width
+        gap: 6
+        for entry in ["Lock", "Caffeine", "Airplane", "WhatsApp"] {
+          let caffeine = entry == "Caffeine"
+          let flight = entry == "Airplane"
+          let enabled = caffeine ? awake.out.enabled == true : flight && modes.airplane
+          let colorNow = enabled ? accent : flight && confirming ? yellow : foreground
+          Column {
+            weight: 1
+            align: center
+            justify: center
+            height: 70
+            gap: 6
+            radius: 12
+            background: alpha(colorNow, enabled || (flight && confirming) ? 0.16 : 0.05)
+            onTap: {
+              quickNotice = ""
+              if entry == "WhatsApp" {
+                confirmUntil = 0
+                androidApp("com.whatsapp")
+              } else if !changing {
+                if caffeine && (!awake.ok || awake.out.enabled == null) {
+                  quickNotice = "Screen timeout unavailable. Tap Caffeine again to retry."
+                  refresh()
+                } else if flight && !enabled && !confirming {
+                  confirmUntil = tick + 6
+                } else {
+                  let command = entry == "Lock" ? "lock" : (caffeine ? "caffeine-" : "airplane-") + (enabled ? "off" : "on")
+                  confirmUntil = 0
+                  changing = true
+                  quickReply = 0
+                  quickReply = post("https://127.0.0.1:18763/quick", {action: command, at: str(tick)}, headers, pin: "@HUB_PIN@")
+                }
+              }
+            }
+            Box {
+              size: 28
+              align: center
+              if entry == "WhatsApp" {
+                Image { src: "app:com.whatsapp"; size: 28; label: "WhatsApp" }
+              } else if flight {
+                Text { text: "✈︎"; fontSize: 23; color: colorNow }
+              } else {
+                Image { src: caffeine ? "pixel:sun" : "pixel:lock"; size: 24; tint: colorNow }
+              }
+            }
+            Text { text: flight && confirming ? "Confirm" : entry; fontSize: 12; color: colorNow; bold: enabled; maxLines: 1 }
+          }
+        }
+      }
+      if confirming {
+        Text { text: "Tap Confirm to enable airplane mode. Calls and data may disconnect."; color: yellow; style: small }
+      } else if quickNotice != "" {
+        Text { text: quickNotice; color: yellow; onTap: { quickNotice = ""; refresh() } }
+      }
+    }
+    Column {
+      fill: width
+      padding: 14
       gap: 12
-      radius: 18 * corners
-      border: borderWidth
-      borderColor: alpha(accent, 0.24)
-      background: alpha(background, max(0.82, tileOpacity))
-      frost: tileFrost
+      radius: 18
+      background: card
       Row {
         align: center
         gap: 14
