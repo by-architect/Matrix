@@ -195,6 +195,9 @@ in
   # For an allowed phone, use system-helper --host PHONE sm list-volumes all
   # or system-helper --host PHONE adb nixup log mpd over an existing ADB connection.
   # Remote checks follow matrix.machine.access. Apply live repairs on the host.
+  # To allow screenshots and launcher checks for one reachable phone on this computer,
+  # matrix.systemHelper.androidUi = [ "logos" ];
+  # In the config shell, system-helper --host logos adb screenshot prints a private PNG path.
 
   # Import ../../matrix/system/matrix-test for on-demand NixOS test guests.
   # services.test-vm.user = user;

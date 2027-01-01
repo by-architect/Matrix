@@ -4,6 +4,7 @@ import json
 import os
 import socket
 import sys
+import tempfile
 
 
 HELP = """Usage: system-helper hosts
@@ -45,6 +46,14 @@ For an existing ADB connection: system-helper --host PHONE adb COMMAND ...
   ls -l /dev/tun /dev/net/tun
   adb devices | adb get-state    Only the selected phone. USB needs adbSerial in its host note.
 
+Android UI checks for phones listed in matrix.systemHelper.androidUi (SSH or existing ADB)
+  launcher             Home activity, launcher versions, screen size and density for user 0
+  omalauncher files    Locate configuration directories and OWL and layout/style files
+  omalauncher log      Recent warnings and errors from Omalauncher's UID
+  screenshot           Capture the visible display once. Prints a private temporary PNG path.
+  Example: system-helper --host PHONE adb screenshot
+Screenshots can contain private information. Keep them out of the checkout and shared logs.
+
 Fixed Android root checks over either connection (the helper supplies su -c)
   sm list-disks | sm list-volumes all | sm list-volumes public
   blkid /dev/block/mmcblk0p1 | dmesg storage
@@ -65,7 +74,19 @@ def query(path, request):
         connection.connect(path)
         connection.sendall(json.dumps(request).encode() + b"\n")
         with connection.makefile("rb") as stream:
-            code, output = json.load(stream)
+            code, output = json.loads(stream.readline())
+            if isinstance(output, int):
+                if (code or request[1:] not in (["screenshot"], ["adb", "screenshot"])
+                        or not 0 < output <= 16 * 1024 * 1024):
+                    raise ValueError("Unexpected binary diagnostic.")
+                data = stream.read(output)
+                if len(data) != output or not data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    raise ValueError("Incomplete screenshot.")
+                with tempfile.NamedTemporaryFile(dir="/tmp", prefix="system-helper-", suffix=".png",
+                                                 delete=False) as image:
+                    image.write(data)
+                print(image.name)
+                return 0
     sys.stdout.write(output)
     return code
 

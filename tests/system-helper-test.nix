@@ -65,6 +65,7 @@ let
         boot.isContainer = true;
         system.stateVersion = "26.05";
         networking.hostName = name;
+        matrix.systemHelper = (hostSettings name).matrix.systemHelper or { };
         users.users.owner = { isNormalUser = true; uid = 1001; };
         services.matrix.monitor.enable = false;
         services.openshell = lib.mkIf withModel {
@@ -82,7 +83,7 @@ let
               data.name == name && data.reachable == (if withModel then {
                 logos = {
                   ip = "192.0.2.1"; sshPort = 2222; user = "phone"; system = "android";
-                  adbPort = 5557;
+                  adbPort = 5557; androidUi = true;
                   adbSerialHash = builtins.hashString "sha256" "example-usb";
                 };
                 mjolnir = { ip = "192.0.2.3"; sshPort = 2222; user = "server"; system = "nixos"; };
@@ -145,6 +146,7 @@ let
       errors = map (c: c.message) (lib.filter (c: !c.assertion) cfg.assertions);
     in
     assert lib.assertMsg (errors == [ ]) (builtins.toJSON errors);
+    assert cfg.matrix.systemHelper.androidUi == lib.optional withModel "logos";
     assert !(units ? matrix-openshell-shell-system-helper);
     assert map (s: s.name) cfg.services.openshell.shells == [ "config" ];
     assert shell.skills == [ ../matrix/skills/matrix ../matrix/shell-skills/system-helper ];

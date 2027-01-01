@@ -548,6 +548,19 @@ Insert `adb` after the phone name to use the builder's existing ADB server on lo
 
 The same fixed checks work over either connection. Nixup logs return the last 350 lines for selected services. The phone must already permit `su` for the selected login to read protected information. See the [command guide](matrix/shell-skills/system-helper/SKILL.md#read-only-android-diagnostics) for allowed checks, manual SSH and ADB equivalents and Linux kernel diagnostics. Keep private logs out of shared reports.
 
+**Android screenshots and launcher checks** are off by default. The computer hosting the config shell must list the phone in `matrix.systemHelper.androidUi`, and the usual access rules still apply. Nebuchadnezzar enables these checks for Logos. Rebuild the computer and reopen the config shell after changing this list.
+
+```sh
+system-helper --host logos launcher
+system-helper --host logos adb omalauncher files
+system-helper --host logos adb omalauncher log
+system-helper --host logos adb screenshot
+```
+
+`launcher` reports the resolved Home activity for Android user 0, Omalauncher and Kvaesitso versions, and the screen size and density. The Omalauncher checks list configuration paths and show recent warnings and errors for the app's UID. They leave app data alone.
+
+`screenshot` captures the visible display once and prints the path to a private PNG in the shell's `/tmp`. It writes nothing to the phone. Bring the desired page to the foreground first. Notifications and other visible apps can appear in the image. Keep it out of Git and shared logs and delete the temporary file after inspection. Android can hide protected content.
+
 The local host's `~/Matrix` must exist when the shell starts. Keep secrets outside the mounted folders because the shell can read files Git ignores. Open `/sandbox/Matrix/hosts/<name>/default.nix` to compare settings with the logs. The files stay local even with `--host` and may differ from the running system.
 
 The diagnostic skill and its private socket are mounted read-only. Host SSH keys, the rest of the home folder and the general network proxy stay outside. The shell's `matrix` command only reads saved build and update logs. It cannot start, join or stop jobs. The public host uses a local gateway without a model account. Even there, `system-helper report` lists failed units, disk use and suggested commands to run yourself.

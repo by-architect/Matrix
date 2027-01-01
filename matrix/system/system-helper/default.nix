@@ -25,7 +25,10 @@ let
     inherit (peer) ip user sshPort system;
   } // lib.optionalAttrs peer.seraph (
     let note = vault."host-${host}";
-    in { adbPort = note.adbPort or 5555; }
+    in {
+      adbPort = note.adbPort or 5555;
+      androidUi = lib.elem host config.matrix.systemHelper.androidUi;
+    }
       // lib.optionalAttrs ((note.adbSerial or null) != null) {
         adbSerialHash = builtins.hashString "sha256" note.adbSerial;
       }
@@ -39,6 +42,17 @@ in
   imports = [
     ../matrix ../../../modules/server/openshell
     (import ./storage.nix { inherit storageGroup home; })
+    {
+      options.matrix.systemHelper.androidUi = lib.mkOption {
+        type = lib.types.listOf lib.types.str;
+        default = [ ];
+        example = [ "phone" ];
+        description = ''
+          Reachable Android phones whose screen and launcher the config shell may inspect.
+          A screenshot includes the visible display, which can contain private information.
+        '';
+      };
+    }
   ];
 
   # Hosts without a model relay still get a terminal and all diagnostics.

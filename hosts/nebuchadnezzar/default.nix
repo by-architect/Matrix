@@ -378,6 +378,7 @@ in
   programs.openshell.server = "mjolnir";  # keep the original T3 and default gateway
   programs.openshell.serverDnsName = net.hosts.mjolnir.dns;
   programs.openshell.reachable = builtins.attrNames net.reachable;
+  matrix.systemHelper.androidUi = [ "logos" ];
   services.test-vm = {
     inherit user;
     peers = lib.mapAttrs (_: peer: { inherit (peer) ip user sshPort; })
