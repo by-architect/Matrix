@@ -1,6 +1,10 @@
 # Evaluated from the checkout by matrix config with a dummy store and no
 # private vault. Machine paths use placeholders in the editor.
-{ hostName, module ? "", checkFile ? "", schemaFile ? "", system ? "", allDefaults ? false }:
+{ hostName, module ? "", system ? "", allDefaults ? false,
+  # Installed editors from before the stdin change still pass file names.
+  checkFile ? "", schemaFile ? "",
+  checkJSON ? (if checkFile == "" then "" else builtins.readFile checkFile),
+  schemaJSON ? (if schemaFile == "" then "" else builtins.readFile schemaFile) }:
 let
   lib = import <nixpkgs/lib>;
   machine = if system != "" then (import ../../helpers/machines.nix { defaultsOnly = true; }) // { inherit system; }
@@ -15,12 +19,12 @@ let
   check = path: spec: if !(catalog ? ${path}) then throw "unknown module" else
     registry.configure (_: ref: ref) path (spec // { enabled = true; }) { };
 in
-if schemaFile != "" then
-  lib.genAttrs (builtins.fromJSON (builtins.readFile schemaFile)) (path:
+if schemaJSON != "" then
+  lib.genAttrs (builtins.fromJSON schemaJSON) (path:
     if catalog ? ${path} then registry.schema path else throw "unknown module")
-else if checkFile != "" then
+else if checkJSON != "" then
   let
-    edited = builtins.fromJSON (builtins.readFile checkFile);
+    edited = builtins.fromJSON checkJSON;
     # Machine discovery reads plain data before Nix's module system runs.
     # Reject merge directives that would give those two readers different values.
     plain = value:
