@@ -46,7 +46,8 @@ let
 
   pmApp = sandbox: let
     cfg = if sandbox then sandboxConfig else config.services.project-manager;
-    projectShell = !sandbox && (osConfig.services.t3code.projectHosts or [ ]) != [ ];
+    projectHosts = if sandbox then [ ] else osConfig.services.t3code.projectHosts or [ ];
+    projectShell = projectHosts != [ ];
     # A local sandbox must never shadow an existing project action.
     projectActions = [ "list" "open" "claude" "resume" "codex" "t3" "pair" "add" "stop"
       "config" "package" "skill" "path" "env" "catalog" "live" "health" "connect" "pair-running" ];
@@ -56,12 +57,14 @@ let
   in printer.mkApp {
     name = "pm";
     description = "project + git shortcuts";
-    usage = "pm <command> [args]";
+    usage = if sandbox then "pm <command> [args]" else "pm --pick | pm <command> [args]";
 
     help = [
       {
         section = "Project";
-        items = [
+        items = lib.optional (!sandbox)
+          { action = "--pick"; desc = "Choose a project with fzf on this machine or a configured project host. Open or rejoin its tmux session"; }
+        ++ [
           { action = "clone [--depth <n>] <url|name>"; desc = "A project folder from a git URL (cloned) or a name (git init), and its tmux session — pm clone -h"; }
           { action = "new <name>"; desc = "Create a private GitHub repo with gh, then pm clone it"; }
           { action = "branch <branch-name>"; desc = "Branch off this tmux session's project in every branches* group, push it, rename the window"; }
@@ -87,6 +90,7 @@ let
           { action = "shell add [--pick]"; desc = "Add a project to the shared T3 page in your browser"; }
           { action = "shell [open|claude|t3|pair|stop] [--pick]"; desc = "Use this project or pick a machine and project. Pair prints a one-time link"; }
           { action = "shell codex [--pick]"; desc = "Start Codex. Paste an image with Ctrl+V on Wayland or from a configured SSH desktop. Use Alt+V inside pm shell"; }
+          { action = "shell codex resume --last"; desc = "Continue the latest Codex conversation in this folder"; }
           { action = "shell <action> --host <machine> [<folder>]"; desc = "Run there using a relative path such as MatrixProject/branches/debug"; }
         ] ++ [
           { action = "<name> <shortcut> [<branch>]"; desc = "Run a git shortcut across every branch folder of a project (every branches* group)"; }
@@ -236,7 +240,8 @@ let
       }
     ];
 
-    runtimeInputs = [ pkgs.git pkgs.gnugrep pkgs.coreutils pkgs.tmux pkgs.gh pkgs.python3 ];
+    runtimeInputs = [ pkgs.git pkgs.gnugrep pkgs.coreutils pkgs.tmux pkgs.gh pkgs.python3 ]
+      ++ lib.optionals (!sandbox) [ pkgs.fzf pkgs.openssh ];
 
     preamble = ''
       PERSEPHONE_PROJECTS_ROOT="${cfg.projectsRoot}"
@@ -244,6 +249,12 @@ let
       PM_PROJECT_SHELL=${if projectShell then "1" else "0"}
       PM_CONFIG_SHELL="${lib.optionalString configShell "${osConfig.services.openshell.package}/bin/matrix-shell"}"
       PM_IN_SANDBOX=${if sandbox then "1" else "0"}
+    '' + lib.optionalString (!sandbox) ''
+      # The remote picker passes the folder verbatim, even if it looks like a pm flag.
+      if [[ ''${1:-} == --pick && ''${2:-} != -h && ''${2:-} != --help ]]; then
+        exec python3 -I ${./pm_pick.py} "$PERSEPHONE_PROJECTS_ROOT" ${lib.escapeShellArg thisHost} \
+          ${lib.escapeShellArg (builtins.toJSON projectHosts)} "''${@:2}"
+      fi
     '' + lib.optionalString (localShells != [ ]) ''
       # Forward program flags before pm handles --help, --verbose or --no-sub.
       if [ "''${1:-}" = shell ]; then
