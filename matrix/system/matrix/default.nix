@@ -316,6 +316,7 @@ let
     sink = if snapcast != null then snapcast.awaySink else "matrix-voice";
     localNetworks = if snapcast != null then snapcast.localNetworks else [ ];
     ignorePlayers = if snapcast != null then snapcast.ignorePlayers else [ ];
+    withoutMpd = lib.filter (name: machines.${name}.system == "android" && !voice.hasMpd name) watchedHosts;
     inherit (voice) dir unit phonePort mpdPort;
   });
 
@@ -645,7 +646,7 @@ let
           { action = "log <kind>"; desc = "Every event of a kind, from every host, newest first; --watch to follow"; }
           { action = "sync"; desc = "Sync pairs and borg backups: what is set up, run one now, restore"; }
           { action = "shell"; desc = "List and inspect local OpenShell sandboxes, or use shell --pick or shell NAME [COMMAND ...]"; }
-          { action = "shell config [--path PATH] [COMMAND ...]"; desc = "Edit the current Matrix checkout. Run system-helper hosts inside for read-only checks or add codex where configured."; }
+          { action = "shell config [--path PATH] [COMMAND ...]"; desc = "Open any folder in the Matrix project. Run system-helper hosts inside for read-only checks or add codex where configured."; }
           { action = "shells"; desc = "Same as shell. Use matrix shells list to see the sandboxes on this machine"; }
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
@@ -978,7 +979,7 @@ let
           {
             section = "Notes";
             items = [
-              { action = "its sound"; desc = "A computer's: everything it plays. The phone's (logos): its MPD music"; }
+              { action = "its sound"; desc = "Everything a computer plays, or MPD music on phones that still run MPD"; }
               { action = "the phone's music"; desc = "Reaches the others only while MPD plays: they connect within a second of it starting"; }
               { action = "one at a time"; desc = "A new route undoes the one before; `back` undoes it with none after"; }
               { action = "volume"; desc = "The sending computer's volume keys still set how loud it plays over there"; }

@@ -29,6 +29,7 @@ If a verified fix or a user correction reveals a gap in this skill, improve the 
 - For server containers, pin the image version, use the `matrix-server-<app>` name and keep persistent data under a configurable path. Use `lib.mkMerge` when combining overlapping service settings.
 - Store private data in Vaultwarden. Resolve it at the host boundary with `matrix/helpers/vault.nix` and the existing `nx-vault` workflow. Prefer a runtime secret file when available. Keep private values out of Git, the Nix store, logs, examples, tests and commit drafts. Use fictional values such as `example.invalid` in examples.
 - Name new vault references `<purpose>-<type>-vault`, for example `proton-key-vault`. Use `token-vault` or `password-vault` when the enclosing setting supplies the purpose. For a service that opens a vault item at runtime, declare the full suffixed option and test that only its canonical item name reaches the generated command.
+- For Proton VPN, check `ready` and `profileError` before debugging routes. A WireGuard key pair needs a server endpoint. A full Proton download can go in the note's hidden `config` field. Test with disposable keys and `bash tests/proton-network-test.sh` in a user-requested guest.
 
 ## Diagnose Android with the system-helper skill
 

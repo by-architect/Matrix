@@ -4,6 +4,7 @@
 { config, lib, pkgs, ... }:
 let
   cfg = config.services.agent;
+  phoneMpd = (import ../../helpers/voice-helper.nix { }).hasMpd "logos";
   owner = config.services.openshell.user;
   home = config.users.users.${owner}.home;
   root = "/var/lib/matrix-assistant";
@@ -147,14 +148,15 @@ in
     };
     systemd.services."matrix-assistant-device@" = {
       description = "One assistant phone or file request";
-      path = [ pkgs.android-tools pkgs.fdroidcl pkgs.mpc ];
+      path = [ pkgs.android-tools pkgs.fdroidcl ] ++ lib.optional phoneMpd pkgs.mpc;
       environment = {
         HOME = home;
         LOGOS_SERIAL = "${cfg.phoneAddress}:5555";
-        MPD_HOST = cfg.phoneAddress;
-        MPD_PORT = "6600";
         ADB_VENDOR_KEYS = "${home}/.android/vendor-keys";
         SSL_CERT_FILE = "${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt";
+      } // lib.optionalAttrs phoneMpd {
+        MPD_HOST = cfg.phoneAddress;
+        MPD_PORT = "6600";
       };
       serviceConfig = {
         User = owner;
@@ -176,10 +178,10 @@ in
       skills = lib.optional (cfg.promptSkill != null) cfg.promptSkill;
       command = [ "/bin/assistant" "serve" ];
       packages = [
-        assistant (deviceClient "logos") (deviceClient "files") (deviceClient "mpc")
+        assistant (deviceClient "logos") (deviceClient "files")
         curl pkgs.gh pkgs.git pkgs.rsync
         pkgs.jq pkgs.findutils pkgs.gnugrep pkgs.gnused pkgs.python3 pkgs.tzdata
-      ] ++ import ./fct.nix { inherit pkgs lib state; };
+      ] ++ lib.optional phoneMpd (deviceClient "mpc") ++ import ./fct.nix { inherit pkgs lib state; };
       tcp = {
         web = { binary = lib.getExe pkgs.curl; host = "host.openshell.internal"; port = webPort; };
       };

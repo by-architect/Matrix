@@ -51,16 +51,16 @@ def config_directory(spec, path):
     directory = Path.cwd() if path is None else Path(path)
     if directory.parts[:1] == ("~",):
         directory = directory.expanduser()
-    branches = Path("Matrix/branches")
-    checkouts = Path("/sandbox/Projects") / branches
+    project = Path("Matrix")
+    project_target = Path("/sandbox/Projects") / project
     for share in spec["paths"]:
         target = Path(share["target"])
-        if target not in (checkouts, Path("/sandbox/Matrix")):
+        if target not in (project_target, Path("/sandbox/Matrix")):
             continue
         source = Path(share["source"])
-        if target == checkouts and directory.is_relative_to(branches):
-            # Like pm shell, accept Matrix/branches/<checkout> from any folder.
-            folder = source / directory.relative_to(branches)
+        if target == project_target and directory.is_relative_to(project):
+            # Like pm shell, accept a project-relative selection from any folder.
+            folder = source / directory.relative_to(project)
         elif directory.is_relative_to(source):
             folder = directory
         else:
@@ -70,7 +70,7 @@ def config_directory(spec, path):
             raise ValueError(f"Missing or unsafe Matrix directory: {folder}")
         return str(target / folder.relative_to(source))
     if path is not None:
-        raise ValueError("Choose a directory under Matrix/branches or the host's read-only ~/Matrix.")
+        raise ValueError("Choose a directory in the Matrix project or the host's read-only ~/Matrix.")
     # Diagnostics are available from any folder, including on hosts without a checkout.
     return "/sandbox"
 
@@ -81,7 +81,7 @@ def session(spec, action, command, clients=None, directory="/sandbox"):
     current = shell.lookup(cli, name)
     if not current or not shell.matches(spec, current):
         if current and name == "config":
-            raise ValueError("config is out of date. After creating the first Matrix checkout or changing "
+            raise ValueError("config is out of date. After creating the Matrix project folder or changing "
                              "shares, save your work and run sudo systemctl restart matrix-openshell-shell-config "
                              "on the host. Files outside shared folders may be lost.")
         raise ValueError(f"{name} is missing or out of date. Check systemctl status matrix-openshell-shell-{name}.")
@@ -140,11 +140,11 @@ def main(registry, argv):
     run.add_argument("command", nargs=argparse.REMAINDER)
     if "config" in registry:
         config = actions.add_parser("config",
-            help="Open the Matrix checkout, run a command, or show settings for a named shell",
-            description="Open the current Matrix checkout or run a command there. "
+            help="Open the Matrix project, run a command, or show settings for a named shell",
+            description="Open the current folder in the Matrix project or run a command there. "
                         "Use system-helper hosts inside for read-only diagnostics. "
                         "A single shell name or --pick shows that shell's settings.")
-        config.add_argument("--path", help="Host directory or Matrix/branches/NAME[/folder] under Projects")
+        config.add_argument("--path", help="Absolute host directory or a path under Projects such as Matrix or Matrix/assets")
         config.add_argument("command", nargs=argparse.REMAINDER, metavar="COMMAND")
     else:
         actions.add_parser("config", help="Show the effective Nix settings").add_argument("name")

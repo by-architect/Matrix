@@ -419,7 +419,7 @@ let
         { action = "connect"; desc = "Use Proton even on a trusted network until disconnect or reboot"; }
         { action = "disconnect"; desc = "Stop the VPN. With auto-connect on, direct access on untrusted Wi-Fi stays blocked"; }
         { action = "autoconnect on|off|default"; desc = "Protect untrusted Wi-Fi, allow direct traffic, or restore the host default"; }
-        { action = "status [--json]"; desc = "Show profile availability and connection state"; }
+        { action = "status [--json]"; desc = "Show connection state and explain missing or invalid WireGuard settings"; }
       ];
     }] ++ lib.optionals vpnEnabled config.programs.matrix-vpn.help.help;
   };

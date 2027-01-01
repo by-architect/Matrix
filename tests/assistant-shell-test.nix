@@ -1,5 +1,5 @@
 # Evaluate the worker, the room and the voice service without a live vault.
-{ nixpkgs ? <nixpkgs> }:
+{ nixpkgs ? <nixpkgs>, phoneMpd ? (import ../matrix/helpers/voice-helper.nix { }).hasMpd "logos" }:
 let
   pkgs = import nixpkgs { };
   inherit (pkgs) lib;
@@ -103,12 +103,15 @@ assert lib.all (name: lib.elem name cfg.services.agentTools.groups.nextcloud.too
 assert builtins.attrNames agent.settings == [ "httpTimeout" "model" "shellSocket" ];
 assert shell.name == "assistant" && shell.command == [ "/bin/assistant" "serve" ];
 assert lib.all (name: lib.elem name names)
-  [ "gh" "curl" "rsync" "fct" "fct-cp" "fct-rsync" "mpc" "logos" "files" "assistant" ];
+  [ "gh" "curl" "rsync" "fct" "fct-cp" "fct-rsync" "logos" "files" "assistant" ];
+assert lib.elem "mpc" names == phoneMpd;
 assert !lib.elem "android-tools" names && !lib.elem "fct-rm" names && !lib.elem "fct-mv" names;
 assert !shell.network && builtins.attrNames shell.tcp == [ "web" ];
 assert shell.tcp.web.host == "host.openshell.internal" && shell.tcp.web.port == 3130;
-assert units."matrix-assistant-device@".environment.MPD_HOST == agent.phoneAddress;
-assert units."matrix-assistant-device@".environment.MPD_PORT == "6600";
+assert (units."matrix-assistant-device@".environment.MPD_HOST or null) ==
+  (if phoneMpd then agent.phoneAddress else null);
+assert (units."matrix-assistant-device@".environment.MPD_PORT or null) ==
+  (if phoneMpd then "6600" else null);
 assert shell.providers == [ "matrix-github" ];
 assert lib.all (share: lib.hasPrefix "/var/lib/matrix-assistant/" share.source) shell.paths;
 assert (builtins.head shell.paths).readOnly;

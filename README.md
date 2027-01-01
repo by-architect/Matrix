@@ -37,7 +37,7 @@ matrix shell assistant
 assistant tools
 assistant ask "What is on my calendar tomorrow?"
 assistant call tasks '{"op":"list"}'
-mpc status
+logos media pause
 logos apps vlc
 logos search fdroid VLC
 files list nebuchadnezzar:Documents
@@ -48,7 +48,7 @@ files copy nebuchadnezzar:Documents/notes.txt logos:Download/notes-copy.txt
 **Phone and files**
 
 - `logos call NUMBER` starts a call on Logos. `logos search play QUERY` and `logos search fdroid QUERY` return package names. `logos install STORE PACKAGE` and `logos remove PACKAGE` change the phone immediately. Play or Aurora Store may need you to finish on the phone. Removal asks Android to keep app data. The next strict Logos rebuild can reverse manual app changes.
-- `mpc` controls playback on Logos, including search, queue additions, play, pause, next, previous (`prev`) and volume. The server keeps the phone's Android debugging connection and restricts it to the listed actions.
+- `logos media play|pause|next|previous|stop` sends a media key to the active Android player. The server keeps the phone's Android debugging connection. The assistant's `mpc` command is available only while Logos has MPD enabled.
 - `files` reads files and copies files or folders to unused names in existing folders. Use `mjolnir:` or `nebuchadnezzar:` for home folders, `storage:` for the server's storage disk, `logos:` for shared phone storage, `card:` for its memory card and `work:` for `/sandbox/work`. Remote devices need to be online. Host home folders stay outside the shell. Hidden paths, links, known credential names and private service directories are excluded. Keep secrets in the designated private folders.
 - Use `du`, `rsync --ignore-existing`, `fct cp`, `fct rsync`, `fct status` and `fct log` in the writable work area. Nextcloud file commands also enforce new names and block moves, deletion and sharing links.
 - `curl` goes through a public web proxy on ports 80 and 443. `gh` uses the gateway's GitHub sign-in. **Programs in this shell can use the assistant's tools and GitHub permissions.** Only run trusted commands here.
@@ -382,6 +382,56 @@ If Docker reports that the endpoint already exists, check `journalctl -u docker-
 </details>
 
 <details>
+<summary><h3>music-gateway</h3></summary>
+
+Use an existing player in **Subsonic or OpenSubsonic mode**. The gateway serves only `/rest/` over Tailscale HTTPS. Navidrome authenticates every account and handles the library, playlists, range requests and transcoding. Its web interface and private API stay on mjolnir's loopback address. There are no public firewall rules or Funnel routes.
+
+**Set up the server**
+
+Finish the [verified SSD copy](#nx-vault) first. Wait for the successful verification and save before unmounting the old location. The music disk must be declared at `/mnt/local-storage-ssd`. Storage Manager must use `Musics/Artists` and `Musics/playlists` on that disk. Keep the original library until you have checked playback.
+
+Once the changes are on main, run these commands from the updated checkout on a signed-in computer. The first command previews the server settings. The second saves them for the next build. Both phases can be repeated after an interruption.
+
+```sh
+NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault server
+NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault server --apply
+matrix build mjolnir
+```
+
+On mjolnir, confirm the mount, the services and the HTTPS URL.
+
+```sh
+findmnt -T /mnt/local-storage-ssd/Musics/Artists
+systemctl status navidrome music-gateway music-gateway-tailscale
+tailscale serve status
+sm music lists login
+```
+
+Create the administrator locally at `http://127.0.0.1:4533`. From another computer, run `ssh -N -L 14533:127.0.0.1:4533 mjolnir` and open `http://127.0.0.1:14533`. Create a separate listener with library access. The setup script puts the mjolnir account name in `requestUsers` by default. Give the listener this name, or edit `matrix config mjolnir music-gateway` and rebuild. Only listed Navidrome logins get external results and on-demand acquisition. An empty list keeps library-only playback for everyone.
+
+**Try it before retiring MPD**
+
+1. Connect to Tailscale and enter the URL from Serve, such as `https://mjolnir.example.ts.net:4534`, as the server root. Use your Navidrome credentials. Try an existing track, seek through it and check an imported playlist on both Android and desktop.
+2. Use a player that sends interactive searches to `search3`. A player that only searches its offline cache sees the synced library. A client that requires Navidrome's private API needs a Subsonic mode. Server search returns local songs first and adds MusicBrainz recordings in the remaining slots. A more specific title or the next page can reveal additional results.
+3. Search for a track you have permission to acquire. Text searches of 2–160 characters go to MusicBrainz for allowed accounts. Empty library syncs stay local. Searching alone writes no audio. Players that prefetch a stream or request an offline download can start acquisition.
+4. Play a missing result. The worker checks recording links and ISRCs against Deezer using the existing Storage Manager account. If there is no matching source it checks MusicBrainz YouTube links or a unique artist Topic upload matching title and duration. Ambiguous matches and failed downloads leave the library unchanged. The worker tags, decodes and publishes into the SSD without replacing any file. The gateway waits up to 45 seconds for the worker and briefly for indexing. If the player times out, retry after the scan. Concurrent requests share a download. Save a new song to a playlist once Navidrome has indexed it.
+
+The gateway stores tags, cached results and request status in `/var/lib/music-gateway`. A missing disk keeps the music services from starting. After reconnecting it, check the mount and run `sudo systemctl restart navidrome music-gateway music-gateway-tailscale`. Use `journalctl -b -u music-gateway -u 'music-gateway-fetch@*' -u navidrome` for diagnostics.
+
+**Retire Logos MPD after both players work**
+
+```sh
+NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault retire-mpd
+NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault retire-mpd --apply
+```
+
+The preview lists only affected hosts and modules. Review any inherited targets it could not identify in `matrix config HOST main/host`. Set `enabled` to false for any remaining Logos rmpc or mpd-mpris module. The script leaves phone files, saved settings, unrelated servers and mirror schedules in place. Rebuild the affected computers including mjolnir, then `matrix build logos`. The assistant and `matrix voice` stop making MPD connections to Logos. The phone can still receive Snapcast audio. Super+Shift+U opens the media panel on desktops without rmpc.
+
+To pause acquisition, set `requestUsers` to an empty list and rebuild mjolnir. To roll back the switch, re-enable the saved Logos MPD and client modules with `matrix config`, restore the Storage Manager MPD settings shown in the preview, then rebuild the affected hosts.
+
+</details>
+
+<details>
 <summary><h3>n8n</h3></summary>
 
 </details>
@@ -416,18 +466,18 @@ If Docker reports that the endpoint already exists, check `journalctl -u docker-
 
 #### Edit Matrix and check a host
 
-Run **`matrix shell config`** from a Matrix checkout to edit it and check the running system in one shell. Like `pm shell`, it keeps your current folder, including a subfolder of a branch. Only the `config` shell follows the host folder. Other named shells start in `/sandbox`.
+Run **`matrix shell config`** anywhere in the Matrix project to edit it and check the running system in one shell. Like `pm shell`, it keeps your current folder, including a subfolder of a branch. Only the `config` shell follows the host folder. Other named shells start in `/sandbox`.
 
 ```sh
 cd ~/Projects/Matrix/branches/main
 matrix shell config
 ```
 
-From another folder, use `matrix shell config --path Matrix/branches/main`. The path is relative to the machine's projects folder, such as `~/Storage/Projects` on mjolnir. An absolute host path also works. Append a command to run it there, for example `matrix shell config --path Matrix/branches/main nvim flake.nix`. On hosts with a model relay, use `matrix shell config codex` or `matrix shell config claude`.
+From another folder, use `matrix shell config --path Matrix` for the project root or `matrix shell config --path Matrix/branches/main` for a checkout. The path is relative to the machine's projects folder, such as `~/Storage/Projects` on mjolnir. An absolute host path also works. Append a command to run it there, for example `matrix shell config --path Matrix/assets ls`. On hosts with a model relay, use `matrix shell config codex` or `matrix shell config claude`.
 
-The shell can edit **all checkouts under `Matrix/branches`** at `/sandbox/Projects/Matrix/branches`. Other projects and the project's `secrets/` folder stay outside. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
+The shell and its agents can read and change **the entire Matrix project** at `/sandbox/Projects/Matrix`, including `assets/`, `branches/`, `builds/`, `scripts/` and `secrets/`. Other projects stay outside. The [Matrix skill](matrix/skills/matrix/SKILL.md) shares edits with project shells on this machine. Use `pmc limited` for local checks. Run host builds and system changes in your host terminal.
 
-The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. From anywhere else the shell opens in `/sandbox` for diagnostics. If you first create `Matrix/branches` after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
+The host's `~/Matrix` stays **read-only** at `/sandbox/Matrix`. Starting there also keeps your current folder. Outside both locations the shell opens in `/sandbox` for diagnostics. If you create the Matrix project folder after the shell starts, finish any work in the shell and run `sudo systemctl restart matrix-openshell-shell-config` on the host to attach it.
 
 #### Reserve a NixOS test environment
 
@@ -1270,7 +1320,16 @@ On NetworkManager machines with Security Manager, Matrix looks for `key-wireguar
 
 To select the existing main key, run `matrix config <host> matrix/system/security-manager`. Under `options.services.security-manager`, set `"proton-key-vault": "key-wireguard-proton-main_free"`. Save and run `matrix build`. The service reads the key at runtime, including from the older item named `wireguard-proton-main-free`. The next build keeps any selection previously saved as `protonProfile`. Check `matrix security shield vpn status --json` for `"ready": true` before enabling auto-connect.
 
-Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
+Use a downloaded Proton WireGuard configuration in the item's hidden `config` field. Matrix also accepts a complete download in `key` or notes, or separate `key`, `pub` (server public key), `host` and `port` fields. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot.
+
+If `ready` is false, check `profileError` in the JSON status. A key pair alone lacks the server endpoint. On a trusted connection, download the complete WireGuard configuration from Proton and save it as a private file. To keep the existing fields on a Matrix vault note, add the download with the following commands. Substitute your file path and keep the file out of Git.
+
+```sh
+matrix vault item edit key-wireguard-proton-main_free config < ~/Downloads/proton.conf
+matrix security shield vpn status --json
+```
+
+The vault edit refreshes the local copy. Allow a few seconds for the service to import it. Check for `"ready": true` before enabling auto-connect. A successful handshake and route check change the state to `on` after you connect. If the item is a login, use a hidden custom field named `config` in Vaultwarden and run `matrix vault pull`.
 
 With auto-connect on (the default), the firewall starts before NetworkManager. Wi-Fi association and DHCP must work for the tunnel to start. On untrusted Wi-Fi the pre-up hook starts WireGuard and direct Wi-Fi traffic stays blocked, including forwarded traffic, DNS and IPv6. The tunnel carries IPv4 and uses the profile's DNS. A missing profile, a failed connection or a captive portal can leave the machine offline. Use trusted Wi-Fi or Ethernet to fix the profile and run `matrix vault pull`. Automatic connections stop when the machine leaves untrusted Wi-Fi.
 

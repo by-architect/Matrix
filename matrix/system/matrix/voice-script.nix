@@ -28,6 +28,7 @@
   # VOICE_REACHES: the machines it may reach, comma-separated (its
   # matrix.machine.access).
   declare -A VOICE_IP=() VOICE_SSHPORT=() VOICE_USER=() VOICE_KIND=() VOICE_REACHES=()
+  declare -A VOICE_NO_MPD=()
   # Each machine's answer (JSON, see voice_self_json), and what this run did
   # there.
   declare -A VOICE_STATE=() VOICE_DIDS=()
@@ -49,6 +50,9 @@
     VOICE_UNIT="$(voice_conf unit)"
     VOICE_PHONE_PORT="$(voice_conf phonePort)"
     VOICE_MPD_PORT="$(voice_conf mpdPort)"
+    while IFS= read -r host; do
+      [ -z "$host" ] || VOICE_NO_MPD[$host]=1
+    done < <(voice_conf withoutMpd)
     VOICE_STATE_DIR="$HOME/$(voice_conf dir)"
     while IFS=$'\t' read -r host ip port user system reaches; do
       [ -n "$host" ] || continue
@@ -422,6 +426,8 @@
   # music then). `outputs <on|off> <on|off>` sets those two.
   voice_ask_android() {
     local host="$1" action="$2" address="''${3:-}" port="''${4:-}" phone=on send=off out err errfile rc=0 paused
+    local mpd_port="''${VOICE_MPD_PORT:-6600}"
+    if [ -n "''${VOICE_NO_MPD[$host]:-}" ]; then mpd_port=0; fi
     if [ "$action" = outputs ]; then
       phone="$address"
       send="$port"
@@ -431,7 +437,7 @@
     errfile="$(mktemp)"
     out="$({
       printf 'VOICE_ACTION=%q\nVOICE_ADDRESS=%q\nVOICE_PORT=%q\nVOICE_SINCE=%q\nVOICE_PHONE=%q\nVOICE_SEND=%q\nVOICE_MPD_PORT=%q\n' \
-        "$action" "$address" "$port" "$(voice_since)" "$phone" "$send" "''${VOICE_MPD_PORT:-6600}"
+        "$action" "$address" "$port" "$(voice_since)" "$phone" "$send" "$mpd_port"
       cat "$VOICE_ANDROID"
     } | timeout 60 ssh "''${SSH_OPTS[@]}" -p "''${VOICE_SSHPORT[$host]}" "''${VOICE_USER[$host]}@''${VOICE_IP[$host]}" \
       bash -s 2>"$errfile")" || rc=$?
@@ -731,6 +737,11 @@
     local -A involved=()
     local self_named=0
 
+    if [ -n "$src" ] && [ -n "''${VOICE_NO_MPD[$src]:-}" ]; then
+      fail "$src can play another machine's sound, but has no MPD source"
+      return 1
+    fi
+
     for host in "$src" "$@"; do
       [ -n "$host" ] || continue
       if ! voice_known "$host"; then
@@ -849,6 +860,8 @@
           elif [ -n "$before_src" ] && [ "$(voice_get "$m" .playing)" != true ]; then
             voice_note "$m" "stopped playing $before_src's sound"
           fi
+        elif [ -n "''${involved[$m]:-}" ] && [ -n "''${VOICE_NO_MPD[$m]:-}" ]; then
+          voice_apply "$m" stop
         elif [ -n "''${involved[$m]:-}" ]; then
           voice_apply "$m" listen 127.0.0.1 "''${VOICE_PHONE_PORT:-1704}"
           voice_note_playing "$m" "plays its own music again"
@@ -930,6 +943,10 @@
     fi
     voice_gather
     [ -n "$src" ] || src="$(voice_pick_source "$action")"
+    if [ -n "''${VOICE_NO_MPD[$src]:-}" ]; then
+      fail "Use the media controls on $src for its own player"
+      return 1
+    fi
     if ! voice_ready "$src"; then
       fail "$src cannot take part: $(voice_get "$src" .did)"
       voice_print "voice: nothing changed"

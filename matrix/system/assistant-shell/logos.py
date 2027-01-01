@@ -71,6 +71,8 @@ def adb(*args):
 
 def music(args):
     """MPD playback only. A raw MPD connection can also erase saved playlists."""
+    if not os.environ.get("MPD_HOST"):
+        raise ValueError("Use logos media for the active Android player.")
     if any(not part.isprintable() or part.startswith("-") for part in args):
         raise ValueError("Use an mpc playback command without options.")
     match args:
@@ -152,17 +154,20 @@ def phone(args):
             number = re.sub(r"[ ()-]", "", number)
             if not re.fullmatch(r"\+?[0-9]{3,15}", number):
                 raise ValueError("Choose one telephone number with digits and an optional leading +.")
-        case ["apps"] | ["apps", _]:
+        case ["apps"] | ["apps", _] | ["media", ("play" | "pause" | "next" | "previous" | "stop")]:
             pass
         case ["install", ("play" | "fdroid"), package] | ["remove", package] if PACKAGE.fullmatch(package):
             pass
         case _:
-            raise ValueError("Use logos call NUMBER, apps [filter], search play|fdroid QUERY, "
+            raise ValueError("Use logos call NUMBER, media play|pause|next|previous|stop, apps [filter], search play|fdroid QUERY, "
                              "install play|fdroid PACKAGE or remove PACKAGE.")
 
     run("adb", "connect", os.environ["LOGOS_SERIAL"], timeout=10)
     if adb("get-state") != "device":
         raise ValueError("Logos is offline or has not authorized mjolnir.")
+    if args[0] == "media":
+        adb("shell", "cmd", "media_session", "dispatch", args[1])
+        return "Media command sent to the active player on Logos."
     if args[0] == "call":
         result = adb("shell", "am", "start", "-W", "-a", "android.intent.action.CALL", "-d", "tel:" + number)
         if "Status: ok" not in result:

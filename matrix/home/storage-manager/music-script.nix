@@ -19,7 +19,10 @@
   # Seconds since the index was built, or -1 when there isn't one.
   sm_music_index_age() {
     local built now then_
-    if [ ! -s "$SM_INDEX" ]; then printf '%s' "-1"; return 0; fi
+    if [ ! -s "$SM_INDEX" ] || [ "$SM_STATE_DIR/music-published" -nt "$SM_INDEX" ]; then
+      printf '%s' "-1"
+      return 0
+    fi
     built="$(jq -r '.built // empty' "$SM_INDEX" 2>/dev/null || true)"
     if [ -z "$built" ]; then printf '%s' "-1"; return 0; fi
     now="$(date +%s)"
@@ -327,6 +330,31 @@
         fail "unknown source: $src"
         return 1
         ;;
+    esac
+  }
+
+  # The gateway validates and tags the audio before publishing it. Keep its
+  # staging area out of the index, mirror and playlist update paths.
+  cmd_music_fetch() {
+    local src="''${1:-}" id="''${2:-}" work="''${3:-}" row
+    if [ "$#" -ne 3 ] || [[ "$work" != /* ]] || [ ! -d "$work" ] || [ -L "$work" ] \
+       || [ -n "$(find "$work" -mindepth 1 -print -quit)" ]; then
+      fail "sm music fetch needs a source, track id and empty absolute directory"
+      return 1
+    fi
+    case "$src" in
+      deezer)
+        [[ "$id" =~ ^[0-9]{1,16}$ ]] || return 1
+        sm_music_lock
+        row="$(jq -cn --arg id "$id" '{src:"deezer",link:("https://www.deezer.com/track/" + $id)}')"
+        sm_music_fetch "$row" "$work" "$work/.fetch.log"
+        ;;
+      youtube)
+        [[ "$id" =~ ^[a-zA-Z0-9_-]{11}$ ]] || return 1
+        sm_music_lock
+        sm_yt_fetch "https://www.youtube.com/watch?v=$id" "$work" "$work/.fetch.log" >/dev/null
+        ;;
+      *) fail "Expected deezer or youtube"; return 1 ;;
     esac
   }
 
@@ -2079,6 +2107,7 @@ tr '\n' '\0' | xargs -0 -r -P $SM_DEEP_JOBS -I{} sh -c 'e=\$(ffmpeg -v error -i 
     case "''${1:-}" in
       search)  shift; cmd_music_search "$@" ;;
       install) shift; cmd_music_install "$@" ;;
+      fetch)   shift; cmd_music_fetch "$@" ;;
       index)   shift; cmd_music_index "$@" ;;
       status)  shift; cmd_music_status "$@" ;;
       health)  shift; cmd_music_health "$@" ;;
