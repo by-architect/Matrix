@@ -232,3 +232,25 @@ fn record(line: &str) -> Option<Value> {
     }
     Some(v)
 }
+
+/// Follow only new file records. Opening the bar must not replay old changes.
+/// Sample live state even on machines without a configured journal export.
+pub fn files(ctx: &Ctx, emit: Emit) {
+    let mut tails: Vec<_> = crate::config::own_logs(&ctx.host).into_iter()
+        .filter(|(kind, _)| matches!(kind.as_str(), "file" | "file-changes" | "file-watch"))
+        .map(|(kind, path)| {
+            let (ino, offset) = std::fs::metadata(&path).map(|m| (m.ino(), m.len())).unwrap_or_default();
+            Follow { kind, path, ino, offset, partial: Vec::new() }
+        }).collect();
+    loop {
+        emit(Msg::Ops(super::extras::fct_ops(ctx)));
+        for tail in &mut tails {
+            for line in tail.poll() {
+                if let Some(r) = record(&line) {
+                    emit(Msg::Rec(Rec { kind: tail.kind.clone(), backlog: false, r }));
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(750));
+    }
+}

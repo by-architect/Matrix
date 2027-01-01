@@ -514,6 +514,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # matrix monitor --bar --json
   # Read local CPU, GPU and battery temperatures in Celsius for a panel.
   # matrix monitor --temperatures --json
+  # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.
+  # matrix monitor --tab files --json
   # List the commands available on each connected machine, including phones.
   # matrix monitor --tab commands --json
   # In `matrix monitor --tab security`, Outside shows where port knocks

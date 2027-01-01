@@ -278,6 +278,14 @@ Each line includes the host, temperatures in Celsius, disks with used and total 
 
 Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
 
+#### File activity across machines
+
+Run `matrix monitor --tab files --json` to follow FCT on this machine and permitted NixOS hosts over Matrix's SSH connections. Use `matrix monitor --tab files --json --demo` for an offline preview. The local `--bar` stream remains independent.
+
+Each JSON line contains `running` jobs and `changes`, the latest new file event per machine for four seconds. The stream follows configured file and file-watch logs from their current end. It skips historical records and clears jobs when their host disconnects.
+
+Each job identifies the initiating `host`, source `from` and destination `to`. All three can differ for a relay. Phones and mounted machines can be endpoints. A local operation has the same source and destination machine. The panel receives the filename, command, rate, ETA and percentage when known. Native scp can report both endpoints without a percentage, so `percent` can be `null`.
+
 #### Machine temperatures
 
 Open `matrix monitor --tab machines` to see the selected machine's CPU, GPU and battery temperatures when available. Linux reports the hottest sensor in each group. A sleeping GPU or a machine running an older agent may have fewer readings.
