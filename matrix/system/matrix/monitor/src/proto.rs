@@ -73,7 +73,10 @@ pub struct Sys {
     pub disks: Vec<Disk>,
     pub io: Vec<DiskIo>,
     pub nets: Vec<Iface>,
+    /// Hottest reading per component in Celsius. Keep the original CPU field for older agents.
     pub temp: Option<f32>,
+    pub gpu_temp: Option<f32>,
+    pub battery_temp: Option<f32>,
     pub battery: Option<Battery>,
     pub procs: u32,
     /// Tor and the VPN (matrix security shield tor / vpn), when the machine

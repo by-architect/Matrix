@@ -270,6 +270,12 @@ After a successful cleanup, the timer waits for usage to drop to 94% or less bef
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 
+#### Machine temperatures
+
+Open `matrix monitor --tab machines` to see the selected machine's CPU, GPU and battery temperatures when available. Linux reports the hottest sensor in each group. A sleeping GPU or a machine running an older agent may have fewer readings.
+
+Use `matrix monitor --temperatures --json` for a local panel. This reads only the current machine's sensors and returns Celsius values, such as `{"cpu":58.0,"gpu":47.0,"battery":null}`. A missing or unreadable sensor produces `null`.
+
 #### Search commands on every machine
 
 Run `matrix monitor --tab commands --json` for the same list as the Commands tab. Each item in `commands` includes the host, command ID, title, group, search words, switch state and confirmation risk. Match on both the host and ID when choosing a command. A nonempty `risk` means the monitor asks for confirmation.

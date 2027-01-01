@@ -93,6 +93,18 @@ fn info_line(f: &mut Frame, area: Rect, st: &State, i: usize) {
     let th = t();
     let h = &st.hosts[i];
     let mut info: Vec<Span> = vec![sb(format!(" {} ", h.dev.name), theme::host(i)), dim(format!("{} ", h.display_kind()))];
+    if let Some(sys) = h.sys.as_ref().filter(|_| h.online()) {
+        for (label, value, warn, hot) in [
+            ("CPU", sys.temp, 70.0, 85.0),
+            ("GPU", sys.gpu_temp, 75.0, 90.0),
+            ("Battery", sys.battery_temp, 45.0, 50.0),
+        ] {
+            if let Some(c) = value {
+                info.push(dim(format!("· {label} ")));
+                info.push(sb(format!("{c:.0}°C "), if c >= hot { th.fail } else if c >= warn { th.warn } else { th.ok }));
+            }
+        }
+    }
     if let Some(he) = h.hello.as_ref() {
         info.push(muted(format!("· {} · kernel {} ", he.os, he.kernel)));
         if !he.generation.is_empty() {

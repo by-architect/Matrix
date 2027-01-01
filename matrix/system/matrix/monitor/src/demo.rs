@@ -254,6 +254,8 @@ fn run(i: usize, dev: Device, fleet: Fleet, tx: Sender<Event>, slot: CmdSlot) {
             io: vec![DiskIo { dev: "nvme0n1".into(), read_bps: r.next() * 40_000_000.0, write_bps: r.next() * 9_000_000.0, busy: (r.next() * 30.0) as f32 }],
             nets,
             temp: Some(if phone { 39.0 } else { 48.0 + cpu as f32 * 0.4 }),
+            gpu_temp: (!server).then_some(51.0 + cpu as f32 * 0.35),
+            battery_temp: (!server).then_some(32.5),
             battery: if server { None } else { Some(Battery { pct: bat as f32, status: if phone { "discharging".into() } else { "charging".into() }, ac: !phone }) },
             procs: 412,
             privacy: if i == 0 { Some(Privacy { tor: "on".into(), tor_order: "first".into(), vpn: "work".into(), vpn_iface: "tunvpn0".into(), vpn_via: "tor".into() }) } else { None },
