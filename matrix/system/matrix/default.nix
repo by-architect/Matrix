@@ -637,6 +637,7 @@ let
           { action = "<any of these> --stop-force"; desc = "Use the original command to interrupt even during installation. This can leave the system partly configured."; }
           { action = "<any of these> --log"; desc = "Show the last log of that job, like matrix build --log"; }
           { action = "monitor"; desc = "The live screen: every machine at once, what moves, health, security, sync, history"; }
+          { action = "connections"; desc = "Local Wi-Fi, Bluetooth, audio devices and Tailscale"; }
           { action = "services"; desc = "Every matrix-* unit, on every NixOS host"; }
           { action = "devices"; desc = "Which devices answer over SSH, NixOS or not"; }
           { action = "status current"; desc = "What is running right now, on every device"; }
@@ -750,6 +751,21 @@ let
         };
       }];
     }) [ "build" "update" "security-update" "clean" ] ++ [
+      {
+        name = "connections";
+        description = "List local devices or change one setting in the current desktop session.";
+        usage = "matrix connections --json [--scan KIND | --toggle KIND | --select KIND ID]";
+        help = [{
+          section = "Options";
+          items = [
+            { action = "--json"; desc = "Show available devices, current selections and switch states"; }
+            { action = "--scan wifi|bluetooth"; desc = "Rescan Wi-Fi or turn on Bluetooth and discover nearby devices"; }
+            { action = "--toggle KIND"; desc = "Switch wifi, bluetooth or tailscale, or mute or unmute speaker or mic"; }
+            { action = "--select KIND ID"; desc = "Connect wifi or bluetooth by address, or set the default speaker or mic by ID"; }
+            { action = "--password-stdin"; desc = "Read a Wi-Fi passphrase from standard input for --select wifi"; }
+          ];
+        }];
+      }
       {
         name = "monitor";
         description = "A live screen of every machine at once, in tabs.";
@@ -1034,6 +1050,8 @@ let
       ANDROID_PROBE="''${MATRIX_ANDROID_PROBE_OVERRIDE:-${androidProbe}}"
       REPO_FLAKE="${toString ../../../..}"
       CURRENT_HOST="''${MATRIX_CURRENT_HOST_OVERRIDE:-${config.networking.hostName}}"
+      CONNECTIONS_PYTHON="${pkgs.python3}/bin/python3"
+      CONNECTIONS_SCRIPT="${./connections.py}"
       MONITOR_BIN="${monitorBin}"
       export MATRIX_SECURITY_UPDATES_ENABLED="${lib.boolToString cfg.securityUpdates.enable}"
       MONITOR_APPS="${androidAppsJson}"

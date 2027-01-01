@@ -270,6 +270,21 @@ After a successful cleanup, the timer waits for usage to drop to 94% or less bef
 
 Set `services.matrix.cleanAbovePercent = 94;` in a NixOS host's configuration to use this threshold. The default is `null`, which leaves automatic cleanup off. Run `journalctl --user -u matrix-auto-clean.service` on that host to see the results.
 
+#### Local connections
+
+Run `matrix connections --json` in the desktop session to list Wi-Fi networks, Bluetooth devices, audio outputs and inputs, and Tailscale status. Each available group has an `on` flag. A missing service or device returns `null`. The command reads local NetworkManager, BlueZ, PipeWire, WirePlumber and Tailscale state using the current user's permissions.
+
+| Command | Result |
+| --- | --- |
+| `matrix connections --json --scan wifi` | Request a Wi-Fi rescan. Read the list again for the results. |
+| `matrix connections --json --scan bluetooth` | Turn on Bluetooth and discover nearby devices for six seconds. |
+| `matrix connections --json --select wifi ID` | Connect using the access point ID from the list. If the response contains `passwordRequired`, retry with `--password-stdin` and provide one line through a private pipe. |
+| `matrix connections --json --select bluetooth ID` | Ask BlueZ to connect. Some devices require a pairing agent. |
+| `matrix connections --json --select speaker ID` | Set the default output. Use `mic` for an input. |
+| `matrix connections --json --toggle wifi` | Switch Wi-Fi. Other choices are `bluetooth`, `speaker`, `mic` and `tailscale`. Audio switches toggle mute. |
+
+Switching off Wi-Fi or Tailscale can interrupt remote sessions. Tailscale requires an existing sign-in and permission to change the connection.
+
 #### Desktop panel
 
 Run `matrix monitor --bar --json` to stream one JSON object every two seconds. The stream stays on the current machine and stops when the reader closes the pipe. It works without starting the fleet monitor or connecting to other hosts.
