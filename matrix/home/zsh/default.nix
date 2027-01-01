@@ -140,9 +140,9 @@ in
     default = { };
     example = lib.literalExpression "import ../../matrix/helpers/host-data.nix { }";
     description = ''
-      Every machine, by name, as matrix/helpers/host-data.nix gives them from
-      the vault (hostName, user.name, ssh.ip, ssh.port). Each machine
-      this one may reach gets an ssh-<machine> shortcut.
+      Machines used for ssh-<machine> shortcuts. Usually supplied by
+      matrix/helpers/host-data.nix in the host configuration. Each reachable
+      machine needs hostName, user.name, ssh.ip and ssh.port.
     '';
   };
 

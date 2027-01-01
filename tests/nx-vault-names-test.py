@@ -725,10 +725,77 @@ class VaultNames(unittest.TestCase):
             self.config("nebuchadnezzar", "--pick")
             self.assertEqual(edit.call_args.args[1], "nix")
             self.config("nebuchadnezzar", "--pick")
-            self.assertIn("glab", json.loads(edit.call_args.args[0])["options"]["programs"])
+            self.assertIn("glab", v.ConfigText(edit.call_args.args[0]).data["options"]["programs"])
             self.config("nebuchadnezzar", "--pick", fail=True)
             self.assertEqual(edit.call_count, 3)
         self.assertFalse(self.writes)
+
+    def test_config_previews_saved_options_without_pinning_inherited_values(self):
+        security = "matrix/system/security-manager"
+        zsh = "matrix/home/zsh"
+        earlyoom = "modules/system/apps/earlyoom"
+        source = '''{
+          "version": 2, "host": {}, "user": {"name": "example"},
+          "machine": {"system": "nixos", "architecture": "x86_64"},
+          "hostNix": "{ ... }: { services.security-manager.bootBackfill = 33; home-manager.users.example.programs.zsh.machines.peer.hostName = \\"peer\\"; }",
+          "modules": {
+            "matrix/system/security-manager": {"enabled": true, "options": {
+              "services": {"security-manager": {
+                "bootBackfill": /* inherit */ null, "watchers": [],
+                "protonAutoConnect": false, "proton-key-vault": null,
+                "networkScanInterval": "17min", "obsolete": 1,
+              }}
+            }},
+            "matrix/home/zsh": {"enabled": true, "options": {"programs":{"zsh":{"machines":null}}}},
+            "modules/system/apps/earlyoom": {"enabled":false,"options":{}}
+          }
+        }'''
+        item = self.add("host-example", fields=self.fields(settings=source))
+        self.add("key-wireguard-proton-main_free", fields=self.fields(key="hidden sample"))
+        with patch.object(v, "edit_config", return_value=None) as edit:
+            self.config("example", "system/security-manager")
+            preview = edit.call_args.args[0]
+            self.assertIn("/* inherit */ null /* Default 10 */", preview)
+            self.assertIn("key-wireguard-proton-main_free", preview)
+            self.assertIn("Removed option", preview)
+            self.assertNotIn("hidden sample", preview)
+            self.assertNotIn("peer", preview)
+            opts = v.ConfigText(preview).data["options"]["services"]["security-manager"]
+            self.assertIsNone(opts["bootBackfill"])
+            self.assertEqual(opts["watchers"], [])
+            self.assertIs(opts["protonAutoConnect"], False)
+            self.assertEqual(opts["retryDelay"], "10s")
+            self.assertEqual(opts["networkScanInterval"], "17min")
+            self.config("example", "zsh")
+            self.assertIn("Default {}. Machines used for ssh-", edit.call_args.args[0])
+            self.config("example", "ghostty")
+            self.assertIn("no editable options", edit.call_args.args[0])
+            with patch.object(v, "pick_config", return_value=earlyoom):
+                self.config("example", "--pick")
+            spec = v.ConfigText(edit.call_args.args[0]).data
+            self.assertFalse(spec["enabled"])
+            self.assertEqual(spec["options"]["programs"]["earlyoom"]["freeMemThreshold"], 15)
+        with patch.object(v, "edit_config", side_effect=lambda text: text):
+            self.config("example", security)
+        self.assertFalse(self.writes)
+        with patch.object(v, "edit_config", side_effect=lambda text: text.replace("17min", "19min")):
+            self.config("example", security)
+            self.config("example", security)
+        self.assertEqual(self.writes, [item])
+        saved = v.open_item(self.ciphers[item], self.key, {})["settings"]
+        self.assertIn("/* inherit */ null", saved)
+        self.assertNotIn("/* Default", saved)
+        self.assertNotIn("// matrix/system", saved)
+        for path in (earlyoom, zsh):
+            self.assertEqual(v.ConfigText(saved).module(path), v.ConfigText(source).module(path))
+        result = evaluate("""let
+          lib = import <nixpkgs/lib>;
+          host = import ./matrix/helpers/configured-host.nix { inherit lib; hostName = "example"; system = "nixos"; };
+          body = host {};
+          cfg = body.services.security-manager;
+        in builtins.toJSON [cfg.bootBackfill cfg.networkScanInterval cfg.watchers cfg.protonAutoConnect
+          body.home-manager.users.example.programs.zsh.machines.peer.hostName]""", self.cache)
+        self.assertEqual(json.loads(result), [33, "19min", [], False, "peer"])
 
     def test_config_nvim_edits_many_buffers_in_one_verified_write(self):
         source = """{
@@ -764,7 +831,8 @@ class VaultNames(unittest.TestCase):
                     self.assertEqual(file.stat().st_mode & 0o777, 0o600)
                     self.assertNotIn("hidden sample", file.read_text())
             self.assertNotIn("modules", json.loads((root / "main/matrix.jsonc").read_text()))
-            self.assertEqual(json.loads((root / "modules/server/ntfy.jsonc").read_text())
+            self.assertIn('"freeMemThreshold": 15', (root / "modules/system/apps/earlyoom.jsonc").read_text())
+            self.assertEqual(v.ConfigText((root / "modules/server/ntfy.jsonc").read_text()).data
                              ["options"]["services"]["ntfy"]["port"], 8018)
             # Run the packaged mappings and save real buffers, including
             # unsaved edits kept while navigating back to the index.
@@ -1347,7 +1415,8 @@ class VaultNames(unittest.TestCase):
             self.assertEqual(github["repos"], repos)
             self.assertEqual(github["follow"], [])
             self.assertIsNone(github["issueCommentOwners"])
-            self.assertEqual(github["defaults"], {"releases": False})
+            self.assertIs(github["defaults"]["releases"], False)
+            self.assertIs(github["defaults"]["commits"], False)
             self.assertEqual(github["token-vault"], "key-github")
 
         with patch.object(v, "edit_configs", return_value=None) as editor:
@@ -1686,7 +1755,7 @@ class VaultNames(unittest.TestCase):
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
             self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
             self.assertNotIn("hidden sample", path.read_text())
-            doc = json.loads(path.read_text())
+            doc = v.ConfigText(path.read_text()).data
             if len(editor) == 1:
                 self.assertEqual(doc["user"]["name"], "old")
                 self.assertEqual(doc["user"]["password-vault"], "host-samsung")
@@ -1864,6 +1933,7 @@ class VaultNames(unittest.TestCase):
             config = {
               networking = { inherit hostName; };
               services.matrix.monitor.enable = false;
+              services.matrix.securityUpdates.enable = false;
               programs.nx-vault.cli = "";
             };
             pkgs = {
@@ -2250,6 +2320,21 @@ class VaultNames(unittest.TestCase):
         """, self.cache)
         self.assertEqual(json.loads(result), [True, True])
 
+    def test_config_editor_hints_round_trip_across_all_systems(self):
+        for system in ("nixos", "nix", "android"):
+            machine = {"system": system}
+            paths = v.config_options(ROOT, "example", machine=machine)["paths"]
+            schemas = v.config_options(ROOT, "example", machine=machine, schemas=paths, editor=True)
+            plain = v.config_options(ROOT, "example", machine=machine, schemas=paths)
+            for path in paths:
+                with self.subTest(system=system, path=path):
+                    options = v.ConfigText.defaults(schemas[path])
+                    self.assertEqual(options, v.ConfigText.defaults(plain[path]))
+                    raw = json.dumps({"enabled": True, "options": options}, indent=2)
+                    view, clean = v.ConfigText(raw).module_view(path, schemas[path], False)
+                    self.assertEqual(v.ConfigText(view).data, json.loads(raw))
+                    self.assertEqual(clean(view), raw)
+
     def test_config_all_importable_modules_and_defaults_round_trip(self):
         result = evaluate("""let
           lib = import <nixpkgs/lib>;
@@ -2635,6 +2720,47 @@ class VaultNames(unittest.TestCase):
             run.return_value.stdout = b"not JSON"
             self.cli("create-key", "example", fail=True)
             self.assertEqual(len(self.writes), 1)
+
+    def test_clipboard_cached_logins_and_cards(self):
+        first = self.add_login("Example", "demo-a", "hidden sample")
+        second = self.add_login("Example", "demo-b", "different")
+        key = v.SymKey(b"b" * 64)
+        card = self.add("Travel", type=3, card={k: v.encrypt(x, key) for k, x in
+                        dict(number="0000", code="012", expMonth="3", expYear="2031").items()})
+        self.add("Note", fields=self.fields(password="hidden sample"))
+        self.add("Archived", type=1, archivedDate="2026-02-01", login={"username": v.encrypt("demo", key)})
+        self.cli("pull")
+        self.http.reset_mock()
+        fields = ["user", "password"]
+        self.assertEqual(json.loads(self.cli("clipboard", "--json")), {"items": [
+            dict(id=first, name="Example", kind="login", fields=fields),
+            dict(id=second, name="Example", kind="login", fields=fields),
+            dict(id=card, name="Travel", kind="card", fields=["number", "code", "date"]),
+        ]})
+        with patch.object(v.subprocess, "run") as run:
+            for ident, field, value in [(first, "user", b"demo-a"), (first, "password", b"hidden sample"),
+                                        (card, "number", b"0000"), (card, "code", b"012"), (card, "date", b"03/31")]:
+                self.assertEqual(self.cli("clipboard", "--copy", ident, field), "")
+                run.assert_called_once_with(["wl-copy", "--sensitive", "--type", "text/plain;charset=utf-8"],
+                                            input=value, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                            check=True, timeout=4)
+                run.reset_mock()
+            for ident, field in [(first, "notes"), (card, "password"), ("missing", "user")]:
+                self.cli("clipboard", "--copy", ident, field, fail=True)
+            run.assert_not_called()
+            run.side_effect = OSError("hidden sample")
+            self.cli("clipboard", "--copy", first, "password", fail=True)
+        self.http.assert_not_called()
+
+    def test_clipboard_incomplete_cache(self):
+        self.cli("clipboard", "--json", fail=True)
+        self.cache.write_text("{")
+        self.cli("clipboard", "--json", fail=True)
+        card = dict(kind="card", name="Travel", _id="sample", expMonth="13", expYear="2031", code="000")
+        self.cache.write_text(json.dumps({"items": {}, "blocks": {"Travel": [card]}}))
+        self.assertEqual(json.loads(self.cli("clipboard", "--json"))["items"][0]["fields"], ["code"])
+        self.cli("clipboard", "--copy", "sample", "date", fail=True)
+        self.http.assert_not_called()
 
     def test_wrapper_lists_makers_and_waits_for_hidden_input(self):
         makers = self.cache.with_name("makers.json")

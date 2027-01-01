@@ -280,6 +280,8 @@ The `securityUpdates` field reports whether automatic security updates are pause
 
 Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
 
+Run `matrix monitor --caffeine --host logos --json` to follow one device. Matrix checks DMS idle inhibition on desktops and the screen timeout on Android every eight seconds. It reads the current device locally and uses one SSH connection for a permitted remote device. Each JSON line contains `host` and `caffeine` (`true`, `false` or `null` when unavailable). Clear the indicator when the stream ends. Add `--demo` for one offline sample.
+
 #### File activity across machines
 
 Run `matrix monitor --tab files --json` to follow FCT on this machine and permitted NixOS hosts over Matrix's SSH connections. Use `matrix monitor --tab files --json --demo` for an offline preview. The local `--bar` stream remains independent.
@@ -2288,7 +2290,9 @@ After migration, `main/host` contains the root Nix module, any previous extra mo
 
 Matrix checks syntax on save and imports the module at build time. Normal Nix module merging applies. Before migration this is an optional extra module that can be removed by clearing the buffer. Its source stays in the same vault document, hidden from the JSONC editors. A pull writes a private `.nix` file beside the local vault cache. Anyone who can change that host note can supply code to the build. Treat it as trusted source, keep secrets out of it, and use `main/matrix` for settings other machines need before module evaluation.
 
-The module command opens only that module. When you first open it, Matrix reads its editable options from the Nix declarations in `~/Matrix`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
+The module command opens only that module. Each time you open it, Matrix checks the editable options in `~/Matrix` and previews missing defaults alongside your saved values. The header tells you whether the module is saved or new. Some modules only expose `enabled`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
+
+A saved `null` leaves the choice to `main/host` or the Nix module. Temporary comments show the module default when available. For example, `"bootBackfill": null /* Default 10 */` in `system/security-manager` still uses a value set in `main/host`. Replace `null` with a number to override it. In `zsh`, `machines` controls SSH shortcuts. Keep `null` to inherit the host's machine map or enter `{}` to clear it. The editor never runs the host's Nix code to compute these hints. Closing without edits leaves saved modules unchanged.
 
 For example, run `matrix vault key add demo` to store a token privately. In `matrix config workstation glab`, use the key’s name or its Vaultwarden item ID in the `-vault` field.
 
@@ -2327,6 +2331,10 @@ Lists show names from the local copy without revealing values. Run `matrix vault
 | `matrix vault item list` | See Matrix items and their field names, including host and service notes. |
 | `matrix vault item add service-demo key` | Create a note with a hidden field. Use `item edit service-demo key` to change it. |
 | `matrix vault item remove service-demo` | Move the item to the trash after confirmation. |
+| `matrix vault clipboard --json` | List cached login and card IDs, names, kinds and available fields without their values. |
+| `matrix vault clipboard --copy ID password` | Copy one field by ID. Logins support `user` and `password`. Cards support `number`, `code` and `date` (MM/YY). |
+
+Both clipboard commands work offline and skip archived items. Copying sends the value directly to `wl-copy --sensitive`. Clipboard managers can ignore that hint. Replace the clipboard after pasting if needed.
 
 Removing an item asks for confirmation unless you pass `--yes`.
 

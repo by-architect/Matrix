@@ -753,7 +753,7 @@ let
       {
         name = "monitor";
         description = "A live screen of every machine at once, in tabs.";
-        usage = "matrix monitor [--tab <tab>] [--host <name>] [--demo] [--print <tab>] [--temperatures | --bar] [--json]";
+        usage = "matrix monitor [--tab <tab>] [--host <name>] [--demo] [--print <tab>] [--temperatures | --bar | --caffeine] [--json]";
         help = [
           {
             section = "Tabs";
@@ -778,6 +778,7 @@ let
               { action = "--print <tab>"; desc = "Print one screen of a tab as text and exit (--size 160x48, --wait <seconds>, --panel <n>, --full)"; }
               { action = "--raw"; desc = "Every message every machine sends, as JSON lines"; }
               { action = "--bar --json"; desc = "Stream local panel readings every two seconds as JSON lines. Includes temperatures, disks, top processes, sync, sound, builds, automatic security update pauses, Wi-Fi trust and VPNs. Add --demo for one sample."; }
+              { action = "--caffeine --host <name> --json"; desc = "Stream Caffeine status for one reachable desktop or phone. Use --demo for one offline sample."; }
               { action = "--temperatures --json"; desc = "Read local CPU, GPU and battery temperatures in Celsius. Missing readings are null. No other machines are contacted."; }
               { action = "--tab files --json"; desc = "Stream FCT jobs and new file changes from permitted NixOS hosts. Shows both endpoints and the initiating host. Use --demo to try it offline."; }
               { action = "--tab commands --json"; desc = "List commands from all connected agents and the names of unavailable machines. Use --wait <seconds> to change the six-second deadline."; }

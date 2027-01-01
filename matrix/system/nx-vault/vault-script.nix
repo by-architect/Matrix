@@ -2121,6 +2121,7 @@ def import_settings(text, apply=False):
 
 
 ${builtins.readFile ./manage.py}
+${builtins.readFile ./clipboard.py}
 ${builtins.readFile ./jsonc.py}
 CONFIG_EDITOR = ${builtins.toJSON (if hostConfig then builtins.readFile ./config-editor.lua else "")}
 ${builtins.readFile ./config.py}
@@ -2133,6 +2134,7 @@ def main():
                                      "matrix/helpers/vault.nix as vault.<item>.<field>.")
     sub = parser.add_subparsers(dest="command", required=True)
     management_commands(sub)
+    clipboard_command(sub)
     sub.add_parser("pull", help="fetch every item into /run/matrix-vault/vault.json (sets up access the first time)")
     one = sub.add_parser("setup", help="give this machine access to a vault: address, email, master password")
     one.add_argument("server", nargs="?", help="the vault: bitwarden.com, eu, or an address like "
@@ -2163,6 +2165,8 @@ def main():
     try:
         if args.command in ("item", "key", "create-key"):
             return manage(args)
+        if args.command == "clipboard":
+            return vault_clipboard(args.copy)
         if args.command == "pull":
             return pull(build_host=os.environ.get("MATRIX_CONFIG_BUILD_HOST"))
         if args.command == "setup":
