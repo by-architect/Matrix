@@ -2616,16 +2616,19 @@ cannot undo changes already sent to Mozilla Sync.
 **Shortcuts only**
 
 Quit Zen and run `zen-qute-shortcuts`, optionally passing a profile directory
-from `about:profiles`. If Zen hasn't written its shortcuts yet, save a change
-in Settings → Keyboard Shortcuts, quit and retry. The command saves the original
-as `zen-keyboard-shortcuts.json.before-qute` and lists assigned and unavailable keys.
-An assigned key takes precedence over another action using that key.
+from `about:profiles`. On Zen 1.28b the command creates or updates
+`customKeys.json`. Existing settings are backed up with the suffix
+`.before-qute`. Older profiles with only `zen-keyboard-shortcuts.json` still
+use that file. Restart Zen and check the bindings in `about:keyboard`.
 
 The command matches Zen actions to the [qutebrowser](#qutebrowser) bindings,
 including Alt+T/W for new and close tab, Alt+Shift+T to reopen, Alt+H/L for back
-and forward, Alt+J/K for tab navigation and Ctrl+Alt+H/L for spaces where available.
-Zen controls which tabs it visits. qutebrowser's command line, runner, user scripts
-and normal-mode typing shortcuts stay in qutebrowser.
+and forward and Ctrl+Alt+H/L for spaces. These take priority over conflicting
+bindings, including Zen's Little Window (Alt+L) and horizontal split (Ctrl+Alt+H).
+Ctrl+L still focuses the address bar. The command lists assigned and unavailable
+keys. Zen 1.28b has no customizable next or previous tab action for Alt+J/K.
+qutebrowser's command line, runner, user scripts and normal-mode typing shortcuts
+stay in qutebrowser.
 
 </details>
 

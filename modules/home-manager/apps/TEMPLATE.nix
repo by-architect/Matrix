@@ -9,6 +9,7 @@
 # Zen opens links and starts at login when both browsers are imported.
 #   imports = [ ../../modules/home-manager/apps/zen ../../modules/home-manager/apps/qutebrowser ];
 # Quit Zen and run zen-qute-shortcuts to apply matching qutebrowser keys.
+# This creates customKeys.json on first use. Check about:keyboard after restarting Zen.
 # To retry just that step from the checkout, use python3 scripts/zen-cloud-start.py --shortcuts-only.
 # Set programs.qutebrowser.defaultBrowser = true; to prefer qutebrowser.
 #
