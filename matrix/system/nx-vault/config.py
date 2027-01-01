@@ -120,11 +120,41 @@ def host_login(host, item, opened):
     return user
 
 
+def option_aliases(doc):
+    # Rename the field in place before presenting the editor or comparing
+    # schemas. Reconciliation would otherwise retire the saved choice.
+    module = "matrix/system/security-manager"
+    path = ("options", "services", "security-manager")
+    old, new = "protonProfile", "proton-key-vault"
+    if module not in doc.data["modules"]:
+        return doc
+    pos = doc.members(doc.modules())[module][1]
+    for part in path:
+        fields = doc.members(pos)
+        if part not in fields:
+            return doc
+        pos = fields[part][1]
+        if doc.clean[pos] != "{":
+            raise Failure("Expected an object in the security manager settings.")
+    fields = doc.members(pos)
+    if old not in fields:
+        return doc
+    if new in fields:
+        raise Failure(f"Both {old} and {new} are set. Keep only {new}.")
+    start, value, end = fields[old]
+    _, after = doc.decoder.raw_decode(doc.clean, start)
+    ref, _ = doc.decoder.raw_decode(doc.clean, value)
+    if isinstance(ref, str):
+        ref = MATRIX_NAMES.get(ref, ref)
+    return ConfigText(doc.text[:start] + json.dumps(new) + doc.text[after:value] +
+                      json.dumps(ref) + doc.text[end:])
+
+
 def host_document(item, login):
     if "settings" in item:
         doc = ConfigText(item["settings"])
         check_host(doc.data)
-        return doc
+        return option_aliases(doc)
     return ConfigText(json.dumps({
         "enabled": True,
         "host": {k: item[k] for k in HOST_FIELDS if k in item},
@@ -258,6 +288,12 @@ def check_references(doc, opened, login):
                             if not item.get("pub"):
                                 raise Failure("For public keys, choose a key- item with a public key field.")
                             material = item["pub"]
+                        elif key == "proton-key-vault":
+                            # A complete WireGuard download may live in notes
+                            # or config instead of separate private/peer fields.
+                            material = next((item.get(k) for k in ("key", "privateKey", "config", "notes", "password")
+                                             if isinstance(item.get(k), str) and
+                                             (k in ("key", "privateKey") or "[Interface]" in item[k])), None)
                         else:
                             material = item.get("key") or item.get("password")
                         if isinstance(material, str) and material:
@@ -503,7 +539,7 @@ def changed_settings(host, item):
         return None
     repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
     schemas = config_options(repo, host, schemas=list(modules), machine=doc.data["machine"])
-    updated = doc.reconcile(schemas)
+    updated = option_aliases(doc).reconcile(schemas)
     if updated is doc:
         return None
     config_options(repo, host, check=updated.data["modules"], machine=updated.data["machine"])

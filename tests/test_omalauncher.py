@@ -3,6 +3,7 @@
 import asyncio
 from hashlib import sha256
 from pathlib import Path
+import re
 import socket
 import ssl
 from types import SimpleNamespace
@@ -41,6 +42,14 @@ class HomeTest(unittest.TestCase):
         self.widgets = self.root / "files/widgets"
         self.widgets.mkdir()
         self.layout.write_bytes(b"original")
+        self.style = self.root / "files/style/style.toml"
+        self.style.parent.mkdir()
+        self.style.write_text('version = 1\n[home]\nhome-page = 0\ncolumns = 6\n[bar]\nsize = 32\n')
+        self.enterContext(patch.object(home.time, "sleep"))
+
+    def install(self, tasks=b"tasks"):
+        home.install(tasks, (app / home.APPS).read_bytes(), (app / home.LAYOUT).read_bytes(),
+                     (app / home.STYLE).read_bytes(), self.root)
 
     def test_install_and_restore(self):
         for name in home.STOCK:
@@ -48,43 +57,94 @@ class HomeTest(unittest.TestCase):
         stock = self.widgets / "drawer.owl"
         stock.write_bytes(b"drawer")
         widget = self.widgets / "logos.owl"
-        home.install(b"first", b"tasks", self.root)
+        self.install(b"first")
         self.assertEqual(widget.read_bytes(), b"first")
         self.assertEqual(widget.stat().st_mode & 0o777, 0o600)
-        self.assertEqual(self.layout.read_bytes(), b"tasks")
+        self.assertEqual(self.layout.read_bytes(), (app / home.LAYOUT).read_bytes())
+        self.assertEqual((self.widgets / home.APPS).read_bytes(), (app / home.APPS).read_bytes())
         inode = self.layout.stat().st_ino
-        home.install(b"second", b"tasks", self.root)
+        self.install(b"second")
         self.assertEqual(inode, self.layout.stat().st_ino)
         self.assertEqual(widget.read_bytes(), b"second")
-        self.assertEqual(sorted(p.name for p in self.widgets.glob("*.owl")), ["drawer.owl", "logos.owl"])
+        self.assertEqual(sorted(p.name for p in self.widgets.glob("*.owl")),
+                         ["drawer.owl", "logos-apps.owl", "logos.owl"])
         home.restore(self.root)
         self.assertEqual(self.layout.read_bytes(), b"original")
         self.assertEqual(stock.read_bytes(), b"drawer")
         self.assertFalse(widget.exists())
+        self.assertFalse((self.widgets / home.APPS).exists())
         for name in home.STOCK:
             self.assertEqual((self.widgets / name).read_text(), name)
 
-    def test_one_tile(self):
+    def test_upgrade_from_tasks_only_and_preserve_other_style_changes(self):
+        (self.layout.parent / home.BACKUP).write_bytes(b"before tasks")
+        (self.widgets / home.TASKS).write_bytes(b"old tasks tile")
+        self.install()
+        style = tomllib.loads(self.style.read_text())
+        self.assertEqual(style["home"], {"home-page": 1, "empty-page-left": False,
+                                         "empty-page-right": True, "columns": 6})
+        self.style.write_text(self.style.read_text().replace("size = 32", "size = 40"))
+        self.install()
+        home.restore(self.root)
+        self.assertEqual(self.layout.read_bytes(), b"before tasks")
+        style = tomllib.loads(self.style.read_text())
+        self.assertEqual(style["home"], {"home-page": 0, "columns": 6})
+        self.assertEqual(style["bar"]["size"], 40)
+
+    def test_original_style_without_home_section(self):
+        original = b'version = 1\n# keep this comment\n[bar]\nsize = 22\n'
+        self.style.write_bytes(original)
+        self.install()
+        self.assertEqual(tomllib.loads(self.style.read_text())["home"]["home-page"], 1)
+        home.restore(self.root)
+        self.assertEqual(self.style.read_bytes(), original)
+
+    def test_unmanaged_apps_widget_is_preserved_on_upgrade(self):
+        (self.layout.parent / home.BACKUP).write_bytes(b"before tasks")
+        (self.widgets / home.APPS).write_bytes(b"mine")
+        with self.assertRaises(FileExistsError):
+            self.install()
+        home.restore(self.root)
+        self.assertEqual((self.widgets / home.APPS).read_bytes(), b"mine")
+
+    def test_tasks_face_left_of_apps(self):
         layout = tomllib.loads((app / "layout.toml").read_text())
-        page, = layout["page"]
+        left, page = layout["page"]
+        self.assertEqual(left, {"face": "logos.owl"})
         tile, = page["tiles"]
-        self.assertEqual(tile["widget"], "logos.owl")
+        self.assertEqual(tile["widget"], "logos-apps.owl")
         self.assertEqual(tile["w"], layout["columns"])
         widget = (app / "logos.owl").read_bytes()
+        self.assertTrue(widget.startswith(b'face "Nextcloud Tasks"'))
+        self.assertIn(b"page: 0", widget)
+        self.assertIn(b"screenInset", widget)
+        self.assertNotIn(b"minSize:", widget)
         self.assertNotIn(b"cmd(", widget)
         self.assertNotIn(b"Terminal", widget)
         with self.assertRaises(ValueError):
             home.render(widget, b'bad "inject"')
 
+    def test_app_rows(self):
+        widget = (app / home.APPS).read_text()
+        self.assertIn("androidApp(entry.id)", widget)
+        self.assertIn("columns: 6", widget)
+        rows = re.findall(r'\[([^\[\]]*id:.*?)\]', widget, re.S)
+        self.assertEqual([re.findall(r'id: "([^"]+)"', row) for row in rows], [
+            ["com.aurora.store", "org.fdroid.fdroid", "com.machiav3lli.fdroid",
+             "dev.nixup.manager", "io.github.muntashirakon.AppManager", "com.byarchitect.operator"],
+            ["com.byarchitect.dejavu", "com.byarchitect.linkstow", "im.vector.app", "io.element.android.x"],
+            ["com.onlyoffice.documents", "com.nextcloud.client", "app.rufin.rufin"],
+        ])
+
     def test_no_symlink_writes(self):
         (self.widgets / "logos.owl").symlink_to(self.layout)
         with self.assertRaises(OSError):
-            home.install(b"widget", b"tasks", self.root)
+            self.install()
         self.assertEqual(self.layout.read_bytes(), b"original")
         self.widgets.rename(self.root / "elsewhere")
         self.widgets.symlink_to(self.root / "elsewhere")
         with self.assertRaises(OSError):
-            home.install(b"widget", b"tasks", self.root)
+            self.install()
         self.assertEqual(self.layout.read_bytes(), b"original")
 
 

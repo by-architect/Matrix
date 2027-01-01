@@ -154,7 +154,10 @@ in
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
   # Run matrix config <name> main/host to edit the root Nix module.
-  # In matrix/system/security-manager, set "protonProfile" to "key-wireguard-proton-demo"
+  # After mounting a music disk by UUID, choose its artist tree in storage-manager.
+  # Example for the home module: services.storage-manager.music.artistsPath = "/mnt/ssd/Musics/Artists";
+  # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
+  # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
   # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
   # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
@@ -476,8 +479,8 @@ in
   # services.security-manager.namesPath = "~/.local/share/matrix/security-manager/<host>-network_device_names.json";  # Friendly names for MAC addresses
   # services.security-manager.networkScanInterval = "5min";  # How often the network-device watcher scans the local network
   # services.security-manager.notify.enable = true on a host that imports the desktop;  # Pop up every security alert, from every machine, on this desktop
+  # services.security-manager.proton-key-vault = <host Proton key or main_free on a Matrix VPN client>;  # Vault key for automatic Proton WireGuard on untrusted Wi-Fi
   # services.security-manager.protonAutoConnect = true;    # Connect Proton VPN on untrusted Wi-Fi by default
-  # services.security-manager.protonProfile = <host Proton key or main_free on a Matrix VPN client>;  # Vault item for automatic Proton WireGuard on untrusted Wi-Fi
   # services.security-manager.retryDelay = "10s";         # How long to wait before restarting a watcher that failed
   # services.security-manager.stateDir = "~/.local/share/matrix/security-manager";  # Where the device inventory lives
   # services.security-manager.statePath = "~/.local/share/matrix/security-manager/<host>-network_devices.json";  # This host's device inventory: first seen, last seen, join count

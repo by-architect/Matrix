@@ -1,4 +1,4 @@
-# Omalauncher with Kvaesitso as a fallback and Nextcloud tasks in Nixup.
+# Omalauncher with apps on Home, Nextcloud tasks on the left and Kvaesitso as a fallback.
 # Use it: imports = [ ../../modules/android/apps/omalauncher/logos.nix ];
 { config, lib, pkgs, ... }:
 let
@@ -16,13 +16,16 @@ let
   '';
 in
 {
-  imports = [ ./. ../kvaesitso ];
+  imports = [ ./. ../kvaesitso ../linkstow ../rufin ];
 
   android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];
 
   programs.omalauncher.files = {
     "widgets/logos.owl" = builtins.readFile ./logos.owl;
+    "widgets/logos-apps.owl" = builtins.readFile ./logos-apps.owl;
     "home/layout.toml" = builtins.readFile ./layout.toml;
+    # Merge only the page settings into the launcher's existing style.
+    "style/style.toml" = builtins.readFile ./style.toml;
   };
 
   environment = lib.mkIf enabled {
@@ -63,7 +66,7 @@ in
 
     # Only this installer needs Android app storage. The network service never runs as root.
     logos-home = {
-      description = "Install the tasks widget after unlock";
+      description = "Install the Logos Home and Tasks pages after unlock";
       wantedBy = [ "multi-user.target" ];
       after = [ "logos-tasks.service" ];
       restartTriggers = [

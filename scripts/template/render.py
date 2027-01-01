@@ -430,7 +430,10 @@ EVERY_MACHINE_SETTINGS = r'''
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
   # Run matrix config <name> main/host to edit the root Nix module.
-  # In matrix/system/security-manager, set "protonProfile" to "key-wireguard-proton-demo"
+  # After mounting a music disk by UUID, choose its artist tree in storage-manager.
+  # Example for the home module: services.storage-manager.music.artistsPath = "/mnt/ssd/Musics/Artists";
+  # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
+  # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
   # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
   # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".

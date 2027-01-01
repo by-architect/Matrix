@@ -2,6 +2,9 @@ version = 1
 columns = 6
 
 [[page]]
+face = "logos.owl"
+
+[[page]]
 tiles = [
-  { widget = "logos.owl", x = 0, y = 0, w = 6, h = 9 },
+  { widget = "logos-apps.owl", x = 0, y = 0, w = 6, h = 4 },
 ]
