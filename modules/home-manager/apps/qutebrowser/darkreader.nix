@@ -30,16 +30,9 @@
 # a black layer invisible over its whole vault, which then showed nothing but
 # black. The library is patched to keep that part as the page wrote it
 # (keepAlpha below; tests/qutebrowser-darkreader-test.sh checks it).
-{ lib, pkgs }:
+{ lib, pkgs, ui ? (import ../../theme/palette.nix).dark.ui }:
 
 let
-  # Its colors (dark).
-  ui = {
-    bg = "#232324";
-    fg = "#c6c6c6";
-    selectionBg = "#4a4d56";
-  };
-
   version = "4.9.135";
   src = pkgs.fetchurl {
     url = "https://registry.npmjs.org/darkreader/-/darkreader-${version}.tgz";

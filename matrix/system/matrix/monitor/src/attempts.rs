@@ -149,6 +149,15 @@ pub fn inside(st: &State) -> Vec<Inside> {
 
 // --- outside -------------------------------------------------------------------------
 
+/// A packet's destination and the Ethernet hop observed at the receiving card.
+#[derive(Default, PartialEq)]
+pub struct KnockLink {
+    pub via: String,
+    pub dst: String,
+    pub src_mac: String,
+    pub dst_mac: String,
+}
+
 /// One address that is not trusted, and what it tried on one machine.
 pub struct Outside {
     pub host: usize,
@@ -162,6 +171,7 @@ pub struct Outside {
     greeted: u64,
     users: Vec<String>,
     ports: Vec<(u16, u64)>,
+    pub links: Vec<KnockLink>,
     pub last: f64,
 }
 
@@ -243,7 +253,7 @@ pub fn outside(st: &State) -> Vec<Outside> {
                 } else {
                     ("the internet", String::new())
                 };
-                out.push(Outside { host: i, ip: ip.clone(), who, place, logged_in: 0, refused: 0, unknown: 0, greeted: 0, users: vec![], ports: vec![], last: 0.0 });
+                out.push(Outside { host: i, ip: ip.clone(), who, place, logged_in: 0, refused: 0, unknown: 0, greeted: 0, users: vec![], ports: vec![], links: vec![], last: 0.0 });
                 out.len() - 1
             });
             let n = |k: &str| src.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
@@ -254,6 +264,24 @@ pub fn outside(st: &State) -> Vec<Outside> {
             o.greeted += n("probes");
             o.last = o.last.max(src.get("last").and_then(|x| x.as_f64()).unwrap_or(0.0));
             o.users.extend(src.get("users").and_then(|u| u.as_array()).into_iter().flatten().filter_map(|u| u.as_str().map(String::from)));
+            for link in src.get("links").and_then(Value::as_array).into_iter().flatten() {
+                let dst = field(link, "dst");
+                let link = KnockLink {
+                    via: field(link, "via"),
+                    dst: dst.parse::<IpAddr>().map(|a| a.to_string()).unwrap_or(dst),
+                    src_mac: field(link, "srcMac"),
+                    dst_mac: field(link, "dstMac"),
+                };
+                if !o.links.contains(&link) {
+                    o.links.push(link);
+                }
+            }
+            // Older agents report only the list of receiving interfaces.
+            for via in src.get("via").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
+                if !via.is_empty() && !o.links.iter().any(|l| l.via == via) {
+                    o.links.push(KnockLink { via: via.into(), ..Default::default() });
+                }
+            }
             for p in src.get("ports").and_then(|p| p.as_array()).into_iter().flatten() {
                 let get = |k: &str| p.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
                 o.ports.push((get("port") as u16, get("count")));

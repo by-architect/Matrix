@@ -131,7 +131,10 @@ let
   ) otherConfigs;
 in
 {
-  imports = [ ../../../modules/home-manager/projects.nix ];   # home.projectsDirectory
+  imports = [
+    ../../../modules/home-manager/projects.nix
+    ../../../modules/home-manager/theme
+  ];
   options.programs.zsh.machines = lib.mkOption {
     type = lib.types.attrsOf lib.types.anything;
     default = { };
@@ -144,6 +147,8 @@ in
   };
 
   config = {
+    programs.matrix-theme.templates."zsh.zsh" = ./theme.zsh;
+
     # Install packages
     home.packages = [ lx ] ++ (with pkgs; [
       tree
@@ -458,6 +463,21 @@ in
         # Keep these entries first without duplicating them on every reload.
         typeset -gU path
         path=( "${config.home.projectsDirectory}/Common/scripts" "$HOME/.local/bin/" $path )
+
+        # Save strug once per .zshrc load. A theme switch only rereads this
+        # small file, without restarting plugins or clearing scrollback.
+        typeset -g _matrix_strug_prompt="$PROMPT" _matrix_strug_rprompt="$RPROMPT"
+        _matrix_theme_prompt() {
+          local file=${lib.escapeShellArg "${config.xdg.configHome}/matrix/theme/current/zsh.zsh"}
+          if [[ -r $file && ''${file:A} != "$_matrix_loaded_theme" ]]; then
+            _matrix_loaded_theme=''${file:A}
+            source "$file"
+          fi
+        }
+        _matrix_loaded_theme=
+        autoload -Uz add-zsh-hook
+        add-zsh-hook precmd _matrix_theme_prompt
+        _matrix_theme_prompt
 
         ${builtins.readFile ./tmux-reload.zsh}
       '';

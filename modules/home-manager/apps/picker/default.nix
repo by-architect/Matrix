@@ -23,20 +23,9 @@
 
 let
   cfg = config.programs.picker;
-  # Its colors (dark).
-  ui = {
-    accent = "#4aa5f0";
-    accentAlt = "#4dc4ff";
-    bg = "#232324";
-    border = "#3a3d45";
-    fg = "#c6c6c6";
-    fgDim = "#8a8d95";
-    selectionBg = "#4a4d56";
-    selectionFg = "#c6c6c6";
-  };
-
-  # fuzzel takes colors as RRGGBBAA, without the "#".
-  color = hex: lib.removePrefix "#" hex + "ff";
+  # fuzzel takes RRGGBBAA without the leading "#".
+  ui = builtins.mapAttrs (name: _: "@ui.${name}:hex@ff") (import ../../theme/palette.nix).ui;
+  themePath = "${config.xdg.configHome}/matrix/theme/current/picker.ini";
 
   # Read only by the picker's own fuzzel (--config), so fuzzel started any
   # other way keeps its own settings.
@@ -49,17 +38,17 @@ let
       inner-pad = 6;
     };
     colors = {
-      background = color ui.bg;
-      text = color ui.fg;
-      prompt = color ui.accent;
-      placeholder = color ui.fgDim;
-      input = color ui.fg;
-      match = color ui.accent;
-      selection = color ui.selectionBg;
-      selection-text = color ui.selectionFg;
-      selection-match = color ui.accentAlt;
-      counter = color ui.fgDim;
-      border = color ui.border;
+      background = ui.bg;
+      text = ui.fg;
+      prompt = ui.accent;
+      placeholder = ui.fgDim;
+      input = ui.fg;
+      match = ui.accent;
+      selection = ui.selectionBg;
+      selection-text = ui.selectionFg;
+      selection-match = ui.accentAlt;
+      counter = ui.fgDim;
+      border = ui.border;
     };
     # Alt+j / Alt+k go down / up, as Alt+j / Alt+k go to the next / previous
     # tab in qutebrowser. Setting a key replaces fuzzel's own, so those stay.
@@ -83,12 +72,14 @@ let
   };
 in
 {
+  imports = [ ../../theme ];
+
   options.programs.picker = {
     command = lib.mkOption {
       type = lib.types.nonEmptyListOf lib.types.str;
       default = [
         "${pkgs.fuzzel}/bin/fuzzel"
-        "--config=${fuzzelConfig}"
+        "--config=${themePath}"
         "--dmenu"
         "--only-match"
         "--minimal-lines"
@@ -115,7 +106,7 @@ in
       type = lib.types.nonEmptyListOf lib.types.str;
       default = [
         "${pkgs.fuzzel}/bin/fuzzel"
-        "--config=${fuzzelConfig}"
+        "--config=${themePath}"
         "--dmenu"
         "--prompt-only={prompt}"
         "--placeholder={placeholder}"
@@ -149,5 +140,6 @@ in
     };
   };
 
+  config.programs.matrix-theme.templates."picker.ini" = fuzzelConfig;
   config.home.packages = [ picker ];
 }

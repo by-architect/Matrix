@@ -18,17 +18,7 @@
 # Everything else (passwords saved in the browser, a request with no
 # passkey) goes on to the browser's own code. Written without the two
 # sequences a Nix '' string treats specially, so nothing here is escaped.
-{ lib }:
-
-let
-  # Its colors (dark).
-  ui = {
-    accent = "#4aa5f0";
-    bg = "#232324";
-    border = "#3a3d45";
-    fg = "#c6c6c6";
-  };
-in
+{ lib, ui ? (import ../../theme/palette.nix).dark.ui }:
 ''
 // ==UserScript==
 // @name         Matrix passkeys

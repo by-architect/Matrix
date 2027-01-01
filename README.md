@@ -282,6 +282,10 @@ Each successful scan refreshes `~/.local/state/matrix/security-open.json`, even 
 
 Open `matrix monitor --tab security` and use **←/→** to select a machine. The **No fix yet** panel refreshes when that machine finishes a scheduled or manual security check. It shows packages still waiting for a fix in the configured Nixpkgs branches, worst first. Select the panel and press **Enter** for the individual reports and when each package was first flagged. Fixes found in an update that could not be installed appear separately as **held back**.
 
+Press **End** in that panel to see **Last updated** at the bottom. Green rows show the 20 most recent packages updated by `matrix security-update`, newest first. Expand the panel to see the old and new versions and when each update was installed. History starts with the first successful switch to a checked system after this feature is installed. Later scans keep the installation times.
+
+In **Outside**, a port knock shows the destination IP and receiving interface when recorded. **Now** names the network currently on that interface. **Hop MAC** shows the source and destination MAC addresses on the local link. For internet traffic the source MAC usually belongs to the router. Tailscale drops have no Ethernet header. For local addresses without a recorded MAC, the monitor labels neighbour and inventory matches separately because addresses can change.
+
 Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart.
 
 **NixOS release upgrades are manual.** The security job compares the Nixpkgs branches in the checkout with the running system's lock file before updating. It also checks the release in both systems' `etc/os-release` before approving a switch. It leaves `flake.nix` alone. [NixOS 26.11 is available and 26.05 stops receiving security updates after December 31, 2026](https://nixos.org/blog/announcements/2026/nixos-2611/).
@@ -2404,6 +2408,66 @@ Commands: `:ws-tab-route tor|vpn:NAME|dns|off`, `:ws-route tor|vpn:NAME|dns|off`
 
 <details>
 <summary><h3>theme</h3></summary>
+
+Run `matrix theme --pick` to switch colors while you work. The selection belongs to your user on this machine and survives logins and Home Manager rebuilds. Once the updated modules are installed, switching profiles needs no rebuild.
+
+| Profile | Appearance |
+| --- | --- |
+| `dark` | The original Matrix palette, 12-point terminal text and the strug prompt |
+| `salt` | Muted gray and green, 12-point text and a compact prompt with the working directory and Git branch |
+| `presentation` | High contrast, 18-point text and a short prompt that leaves out the path and branch |
+
+```sh
+matrix theme list
+matrix theme apply salt
+matrix theme apply presentation
+matrix theme add work --from salt
+matrix theme edit work
+matrix theme apply work
+matrix theme current
+matrix theme apply dark
+matrix theme remove work
+```
+
+`apply` without a name opens fzf. You can also use `apply --pick`, `edit --pick` or `remove --pick`. Escape cancels. `list --pick` prints one name without switching. `add work` copies the current settings and `add work --pick` lets you choose the source.
+
+**Editing a profile**
+
+`matrix theme edit` opens the active profile in `$VISUAL`, `$EDITOR` or Vim. Saving a valid change to the active profile applies it immediately. Personal copies live in `$XDG_CONFIG_HOME/matrix/theme/profiles/`, normally `~/.config/matrix/theme/profiles/`. Editing a built-in creates a personal override. Switch to another profile before removing a copy. Removing an override restores the built-in.
+
+Use `#RRGGBB` for colors in `ui` and `ansi`. Choose a `fontSize` from 6 to 72 and a `prompt` of `strug`, `compact` or `minimal`. To give one app different settings, edit the `modules` section. For example, this changes the tmux accent and makes only Ghostty's font larger.
+
+```json
+{
+  "modules": {
+    "tmux": { "ui": { "accent": "#92c9b1" } },
+    "ghostty": { "fontSize": 16 }
+  }
+}
+```
+
+**When apps change**
+
+| Module | When it picks up the profile |
+| --- | --- |
+| `zsh`, `tmux` | The current or default tmux server reloads colors and notifies its Matrix zsh prompts. Other zsh sessions update at the next prompt. Commands and unfinished input stay in place. |
+| `ghostty`, `wezterm` | Ghostty receives a reload request when it supports one. Ctrl+Alt+0 also reloads it. WezTerm watches the theme folder. A new window may be needed for a changed font size. |
+| `nvim`, `monitor` | Neovim updates editor highlights over Darcula. Matrix Monitor reads changed colors on redraw. |
+| `picker`, `path-picker`, `gtk` | Open the next dialog or relaunch the GTK app. GTK colors apply to widgets that use the theme's named colors. |
+| `rmpc` | Matrix requests a theme reload from running players. Reopen the player if needed. |
+| `qutebrowser` | Press Alt+0, then reload open pages to update Dark Reader and passkey prompts. Each workspace keeps its own Zen colors. |
+
+**QuickShell and scripts**
+
+```sh
+matrix theme list --json
+matrix theme current --json
+matrix theme apply presentation --json
+```
+
+`list --json` returns `current` and a `themes` array of names. `current --json` returns the applied `name`, `ui`, `ansi`, `fontSize`, `prompt` and per-app `modules` overrides. Pass a selected name to `apply` and read `current` again. For changes made elsewhere, watch the `matrix/theme` directory under your config home for replacement of the `current` link, then reread `current/theme.json`. Matrix prepares every app file before replacing that link.
+
+An app registers its own template in [Home Manager](modules/home-manager/apps/TEMPLATE.nix). Its file name begins with the module name. Templates accept `@ui.accent@`, `@ansi.red@`, `@ui.bg:hex@` (without the leading hash), `@fontSize@`, `@prompt@` and `@palette@` for the app's resolved JSON. Edit the profile to keep changes across switches. Files under `current/` are generated.
 
 </details>
 

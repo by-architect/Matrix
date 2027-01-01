@@ -618,6 +618,8 @@ let
   defaultLoggerDir = host:
     "/home/${(net.hosts.${host} or { user = "nobody"; }).user}/.local/share/matrix/${host}-journalctllogs";
 
+  themeApp = import ./theme.nix { inherit pkgs printer; };
+
   matrixApp = printer.mkApp {
     name = "matrix";
     description = "Build, maintain and monitor the machines in this repo.";
@@ -648,6 +650,7 @@ let
           { action = "security"; desc = "Every machine compared, network devices, and the shield: firewall, ports, logins, VPN"; }
           { action = "voice"; desc = "Where the sound plays: one machine's sound on others, paused, resumed"; }
           { action = "config <host> [module | --pick | --nvim]"; desc = "Edit a host or module. Choose one with fzf or edit several together in Neovim"; }
+          { action = "theme"; desc = "Switch colors with --pick, list themes or edit a personal profile"; }
           { action = "vault"; desc = "Manage Vaultwarden items, refresh keys and update the local copy"; }
           { action = "miracast"; desc = "Miracast: send this screen to a TV, receive a phone's screen here, status"; }
         ];
@@ -655,7 +658,7 @@ let
       {
         section = "Options";
         items = [
-          { action = "--json"; desc = "Machine-readable output (status, log and --help)"; }
+          { action = "--json"; desc = "Machine-readable output (status, log, theme and --help)"; }
           { action = "-h, --help"; desc = "Show this help; every command and subcommand has its own"; }
         ];
       }
@@ -679,7 +682,7 @@ let
 
     paths = [
       { name = "builds"; path = "~/.local/state/matrix/builds"; desc = "The last three builds and updates, plus three security checks"; }
-      { name = "no fix yet"; path = "~/.local/state/matrix/security-open.json"; desc = "Packages with a known security problem that no update fixes yet"; }
+      { name = "no fix yet"; path = "~/.local/state/matrix/security-open.json"; desc = "Open security reports and recent package fixes installed on this machine"; }
       { name = "logs"; path = cfg.logger.directory; desc = "File copies matrix-logger keeps, one <name>.json per target"; }
       { name = "live state"; path = "$XDG_RUNTIME_DIR/matrix/fct"; desc = "Operations running right now, read by `matrix status current`"; }
       { name = "hosts"; path = "the vault notes host-<name>"; desc = "Which hosts to fan out to"; }
@@ -752,7 +755,7 @@ let
               { action = "2 Network"; desc = "Traffic between machines, how each reaches the internet (Tor, VPN, DNS; red on a Wi-Fi you do not trust without a VPN or Tor), ports, the devices on each local network and who saw them"; }
               { action = "3 Machines"; desc = "One machine in depth: graphs, cores, disks, every process (sort, search), timers, services by area (full screen says what each does)"; }
               { action = "4 Health"; desc = "The checks about each machine, in the same groups on every one, and every secret's and key's days left"; }
-              { action = "5 Security"; desc = "Every machine side by side, what failed inside (passwords, sudo, logins, root), who tried from outside, and packages with no fix yet"; }
+              { action = "5 Security"; desc = "Compare machines, see failed logins and knocks with network and MAC details, and review open and recently installed package fixes"; }
               { action = "6 Sync"; desc = "Every disk and its folders with the pairs, backups and Syncthing between them, live; each pair hour by hour"; }
               { action = "7 Files"; desc = "Copies, syncs and downloads as they run, what arrived in each download folder, every file change"; }
               { action = "8 History"; desc = "Every record from every machine, with filters and search"; }
@@ -1007,6 +1010,7 @@ let
       VPN_CLI="${vpnCli}"
       TOR_CLI="${torCli}"
       CONFIG_CLI="${lib.getExe config.programs.nx-vault.configCli}"
+      THEME_CLI="${themeApp}/bin/matrix-theme"
       VAULT_CLI="${config.programs.nx-vault.cli}/bin/matrix-vault"
       MIRACAST_CLI="${miracastCli}"
       SHELL_CLI="${shellCli}"

@@ -683,7 +683,7 @@ struct Dev {
 }
 
 /// What security-manager writes for a network that is no Wi-Fi.
-const CABLE: &str = "unknown";
+pub(super) const CABLE: &str = "unknown";
 
 impl Dev {
     fn seen(&mut self, host: usize, at: f64, wifi: &str) {
@@ -730,7 +730,7 @@ fn sightings(st: &State, v: &serde_json::Value) -> Vec<(usize, f64, String)> {
 /// The Wi-Fi of the network each machine's card is on, by (machine, card). A
 /// cable has no name, but its router does: the Wi-Fi another machine saw that
 /// router on.
-fn networks(st: &State) -> HashMap<(usize, String), String> {
+pub(super) fn networks(st: &State) -> HashMap<(usize, String), String> {
     let mut out = HashMap::new();
     for (i, h) in st.hosts.iter().enumerate() {
         for n in h.sys.iter().flat_map(|s| &s.nets).filter(|n| matches!(n.kind.as_str(), "wifi" | "ethernet")) {

@@ -414,3 +414,7 @@ MATRIX_NAME=$names
 EOF
 fi
 pmc limited sudo -n "$MATRIX_SYSTEM_JOB" switch
+if [[ $action == security-update ]]; then
+  pmc limited "$MATRIX_SECURITY_CHECK" installed "$trial" ||
+    echo "The switch succeeded but the package history could not be saved." >&2
+fi

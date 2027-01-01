@@ -83,6 +83,23 @@ class MatrixSecurity(unittest.TestCase):
             {"proto": "tcp", "port": 22, "count": 2}, {"proto": "tcp", "port": 23, "count": 1}])
         self.assertIn("tcp 22 x2, tcp 23", self.shield("knock"))
 
+    def test_knocks_keep_the_destination_and_both_macs_together(self):
+        wlan = refused("192.168.1.89", 22, "wlan0", 20).replace(
+            "MAC=aa:bb", "MAC=02:00:00:00:00:01:02:00:00:00:00:AB:08:00")
+        cable = refused("192.168.1.89", 22, "eth0", 10).replace("192.0.2.1", "192.0.2.2")
+        (self.folder / "knocks").write_text(wlan + wlan + cable)
+        [knock] = json.loads(self.shield("knock", "--json"))["sources"]
+        self.assertEqual(knock["count"], 3)
+        self.assertCountEqual(knock["links"], [
+            dict(via="wlan0", dst="192.0.2.1", srcMac="02:00:00:00:00:ab", dstMac="02:00:00:00:00:01"),
+            dict(via="eth0", dst="192.0.2.2"),
+        ])
+        named = cable.replace("MAC=aa:bb", "MACSRC=02:00:00:00:00:AB MACDST=02:00:00:00:00:01 MACPROTO=0800")
+        (self.folder / "knocks").write_text(named)
+        [knock] = json.loads(self.shield("knock", "--json"))["sources"]
+        self.assertEqual(knock["links"], [
+            dict(via="eth0", dst="192.0.2.2", srcMac="02:00:00:00:00:ab", dstMac="02:00:00:00:00:01")])
+
     def test_who_the_tailnets_rules_keep_out_counts_too(self):
         # They are dropped before the firewall sees them.
         (self.folder / "drops").write_text(
@@ -90,7 +107,10 @@ class MatrixSecurity(unittest.TestCase):
             + entry("2026/12/28 14:02:11 Drop: UDP{[fd7a:115c:a1e0::14]:5353 > [fd7a:115c:a1e0::11]:53} 80 no rules matched", 20)
             + entry("Drop: ICMPv4{100.64.0.14:0 > 100.64.0.11:0} 84 no rules matched", 10))
         (self.folder / "knocks").write_text(refused("100.64.0.14", 22, "tailscale0", 40))
-        found = [(s["ip"], s["class"], s["via"], [(p["proto"], p["port"]) for p in s["ports"]]) for s in json.loads(self.shield("knock", "--json"))["sources"]]
+        sources = json.loads(self.shield("knock", "--json"))["sources"]
+        self.assertEqual(sources[0]["links"], [dict(via="tailscale0", dst="fd7a:115c:a1e0::11")])
+        self.assertIn(dict(via="tailscale0", dst="100.64.0.11"), sources[1]["links"])
+        found = [(s["ip"], s["class"], s["via"], [(p["proto"], p["port"]) for p in s["ports"]]) for s in sources]
         self.assertEqual(found, [
             ("fd7a:115c:a1e0::14", "tailnet", ["tailscale0"], [("udp", 53)]),
             ("100.64.0.14", "tailnet", ["tailscale0"], [("tcp", 22), ("tcp", 2422)]),
@@ -105,6 +125,7 @@ class MatrixSecurity(unittest.TestCase):
 
     def test_packages_without_a_fix_worst_first(self):
         never = json.loads(self.shield("packages", "--json"))
+        self.assertEqual(never["updated"], [])
         self.assertEqual((never["checked"], never["run"], never["packages"]), (None, None, []))
         self.assertIn("not checked yet", self.shield("packages"))
 
@@ -116,8 +137,10 @@ class MatrixSecurity(unittest.TestCase):
                 problem("small", "CVE-2026-1001", None, 700), problem("big", "CVE-2026-1002", 5.0, 600),
                 problem("big", "CVE-2026-1003", 9.8, 650), problem("held", "CVE-2026-1004", 7.0, 500, True)]},
         }
-        (self.folder / "open").write_text(json.dumps({"systems": systems}))
+        updates = [dict(name="example", previous="1", version="2", at=500)]
+        (self.folder / "open").write_text(json.dumps({"systems": systems, "updated": updates}))
         answer = json.loads(self.shield("packages", "--json"))
+        self.assertEqual(answer["updated"], updates)
         self.assertEqual((answer["checked"], answer["current"]), (800, True))
         self.assertEqual([(p["name"], p["score"], p["held"], p["since"], [x["cve"] for x in p["problems"]]) for p in answer["packages"]], [
             ("big", 9.8, False, 600, ["CVE-2026-1003", "CVE-2026-1002"]),

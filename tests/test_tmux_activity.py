@@ -34,7 +34,7 @@ let
   activity = import ./modules/home-manager/services/tmux-activity { inherit config lib pkgs; };
 in {
   inherit (config.programs.tmux) sharedConfig extraConfig;
-  ghostty = (import ./modules/home-manager/apps/ghostty { inherit config lib; }).config.programs.ghostty.settings.keybind;
+  ghostty = (import ./modules/home-manager/apps/ghostty { inherit config lib pkgs; }).config.programs.ghostty.settings.keybind;
   watcher = activity.config.systemd.user.services.tmux-activity-watcher.Service.ExecStart;
 }
 """

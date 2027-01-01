@@ -4,10 +4,16 @@
 # The theme's name, once: it is used three times below.
 let
   gtkTheme = "Adwaita-dark";
+  colors = ''@import url("file://${config.xdg.configHome}/matrix/theme/current/gtk.css");'';
 in
 {
+  imports = [ ../../../theme ];
+
   config = {
+    programs.matrix-theme.templates."gtk.css" = ./theme.css;
     gtk = {
+      gtk3.extraCss = lib.mkBefore colors;
+      gtk4.extraCss = lib.mkBefore colors;
       enable = true;
 
       theme = {

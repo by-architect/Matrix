@@ -504,8 +504,9 @@ EVERY_MACHINE_SETTINGS = r'''
   # To check / every minute and clean locally once usage goes above 94%, set
   # services.matrix.cleanAbovePercent = 94;
 
-  # Each security check refreshes the list of packages waiting for fixes.
-  # See No fix yet in `matrix monitor --tab security`.
+  # In `matrix monitor --tab security`, Outside shows where port knocks
+  # arrived and the MAC addresses recorded on the local link. No fix yet
+  # lists open reports, then recent security updates in green.
   # services.matrix.securityUpdates.enable = true;
 
   # The main user: its name and password from the vault (the item

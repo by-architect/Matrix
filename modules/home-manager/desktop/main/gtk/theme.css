@@ -1,0 +1,17 @@
+/* Adwaita's named colors. The installed theme still supplies the widgets. */
+@define-color theme_bg_color @ui.bg@;
+@define-color theme_fg_color @ui.fg@;
+@define-color theme_base_color @ui.bgAlt@;
+@define-color theme_text_color @ui.fg@;
+@define-color theme_selected_bg_color @ui.selectionBg@;
+@define-color theme_selected_fg_color @ui.selectionFg@;
+@define-color window_bg_color @ui.bg@;
+@define-color window_fg_color @ui.fg@;
+@define-color view_bg_color @ui.bgAlt@;
+@define-color view_fg_color @ui.fg@;
+@define-color accent_color @ui.accent@;
+@define-color accent_bg_color @ui.accent@;
+@define-color accent_fg_color @ui.bgAlt@;
+@define-color success_color @ui.success@;
+@define-color warning_color @ui.warning@;
+@define-color error_color @ui.error@;

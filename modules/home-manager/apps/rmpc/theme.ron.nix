@@ -74,9 +74,9 @@
       components: {
           "state": Pane(Property(
               content: [
-                  (kind: Text("["), style: (fg: "yellow", modifiers: "Bold")),
-                  (kind: Property(Status(StateV2( ))), style: (fg: "yellow", modifiers: "Bold")),
-                  (kind: Text("]"), style: (fg: "yellow", modifiers: "Bold")),
+                  (kind: Text("["), style: (fg: "@ui.warning@", modifiers: "Bold")),
+                  (kind: Property(Status(StateV2( ))), style: (fg: "@ui.warning@", modifiers: "Bold")),
+                  (kind: Text("]"), style: (fg: "@ui.warning@", modifiers: "Bold")),
               ], align: Left,
           )),
           "title": Pane(Property(
@@ -90,8 +90,8 @@
               panes: [
                   (size: "1", pane: Pane(Property(content: [(kind: Text(""))]))),
                   (size: "100%", pane: Pane(Volume(kind: Slider(symbols: (filled: "─", thumb: "●", track: "─"))))),
-                  (size: "3", pane: Pane(Property(content: [(kind: Property(Status(Volume)), style: (fg: "blue"))], align: Right))),
-                  (size: "2", pane: Pane(Property(content: [(kind: Text("%"), style: (fg: "blue"))]))),
+                  (size: "3", pane: Pane(Property(content: [(kind: Property(Status(Volume)), style: (fg: "@ui.accent@"))], align: Right))),
+                  (size: "2", pane: Pane(Property(content: [(kind: Text("%"), style: (fg: "@ui.accent@"))]))),
               ]
           ),
           "elapsed_and_bitrate": Pane(Property(
@@ -109,8 +109,8 @@
           )),
           "artist_and_album": Pane(Property(
               content: [
-                  (kind: Property(Song(Artist)), style: (fg: "yellow", modifiers: "Bold"),
-                      default: (kind: Text("Unknown"), style: (fg: "yellow", modifiers: "Bold"))),
+                  (kind: Property(Song(Artist)), style: (fg: "@ui.warning@", modifiers: "Bold"),
+                      default: (kind: Text("Unknown"), style: (fg: "@ui.warning@", modifiers: "Bold"))),
                   (kind: Text(" - ")),
                   (kind: Property(Song(Album)), default: (kind: Text("Unknown Album"))),
               ], align: Center, scroll_speed: 1
@@ -120,43 +120,43 @@
               direction: Horizontal,
               panes: [
                   (size: "1", pane: Pane(Empty())),
-                  (size: "100%", pane: Pane(Property(content: [(kind: Property(Status(InputBuffer())), style: (fg: "blue"), align: Left)]))),
+                  (size: "100%", pane: Pane(Property(content: [(kind: Property(Status(InputBuffer())), style: (fg: "@ui.accent@"), align: Left)]))),
                   (
                       size: "34",
                       pane: Pane(Property(content: [
-                          (kind: Text("[", ), style: (fg: "blue", modifiers: "Bold")),
+                          (kind: Text("[", ), style: (fg: "@ui.accent@", modifiers: "Bold")),
                           (kind: Property(Status(RepeatV2(
                               on_label: "Repeat",
                               off_label: "Repeat",
-                              on_style: (fg: "yellow", modifiers: "Bold"),
-                              off_style: (fg: "blue", modifiers: "Dim"),
+                              on_style: (fg: "@ui.warning@", modifiers: "Bold"),
+                              off_style: (fg: "@ui.accent@", modifiers: "Dim"),
                           )))),
                           (kind: Text(" ")),
                           (kind: Property(Status(RandomV2(
                               on_label: "Random",
                               off_label: "Random",
-                              on_style: (fg: "yellow", modifiers: "Bold"),
-                              off_style: (fg: "blue", modifiers: "Dim"),
+                              on_style: (fg: "@ui.warning@", modifiers: "Bold"),
+                              off_style: (fg: "@ui.accent@", modifiers: "Dim"),
                           )))),
                           (kind: Text(" ")),
                           (kind: Property(Status(ConsumeV2(
                               on_label: "Consume",
                               off_label: "Consume",
                               oneshot_label: "Consume",
-                              on_style: (fg: "yellow", modifiers: "Bold"),
-                              off_style: (fg: "blue", modifiers: "Dim"),
-                              oneshot_style: (fg: "red", modifiers: "Dim"),
+                              on_style: (fg: "@ui.warning@", modifiers: "Bold"),
+                              off_style: (fg: "@ui.accent@", modifiers: "Dim"),
+                              oneshot_style: (fg: "@ui.error@", modifiers: "Dim"),
                           )))),
                           (kind: Text(" ")),
                           (kind: Property(Status(SingleV2(
                               on_label: "Single",
                               off_label: "Single",
                               oneshot_label: "Single",
-                              on_style: (fg: "yellow", modifiers: "Bold"),
-                              off_style: (fg: "blue", modifiers: "Dim"),
-                              oneshot_style: (fg: "red", modifiers: "Bold"),
+                              on_style: (fg: "@ui.warning@", modifiers: "Bold"),
+                              off_style: (fg: "@ui.accent@", modifiers: "Dim"),
+                              oneshot_style: (fg: "@ui.error@", modifiers: "Bold"),
                           )))),
-                          (kind: Text("]"), style: (fg: "blue", modifiers: "Bold")),
+                          (kind: Text("]"), style: (fg: "@ui.accent@", modifiers: "Bold")),
                       ], align: Right))
                   ),
               ]
@@ -164,8 +164,8 @@
           "input_mode": Pane(Property(
               content: [
                   (kind: Transform(Replace(content: (kind: Property(Status(InputMode()))), replacements: [
-                      (match: "Normal", replace: (kind: Text(" NORMAL "), style: (fg: "black", bg: "blue"))),
-                      (match: "Insert", replace: (kind: Text(" INSERT "), style: (fg: "black", bg: "green"))),
+                      (match: "Normal", replace: (kind: Text(" NORMAL "), style: (fg: "@ui.bgAlt@", bg: "@ui.accent@"))),
+                      (match: "Insert", replace: (kind: Text(" INSERT "), style: (fg: "@ui.bgAlt@", bg: "@ui.success@"))),
                   ])))
               ], align: Center
           )),

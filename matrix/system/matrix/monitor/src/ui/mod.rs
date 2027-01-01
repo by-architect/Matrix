@@ -86,6 +86,7 @@ pub fn frame<'a>(app: &App, k: usize, name: &str, extra: Vec<Span<'a>>) -> Block
 }
 
 pub fn draw(f: &mut Frame, app: &mut App, st: &mut State) {
+    theme::refresh();
     let area = f.area();
     app.panel_rects.clear();
     if area.width < 60 || area.height < 16 {

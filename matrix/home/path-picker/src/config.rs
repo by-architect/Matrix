@@ -34,6 +34,7 @@ pub struct Config {
     /// This machine's name among `machines`.
     pub this_machine: String,
     pub theme: ThemeHex,
+    pub theme_file: Option<PathBuf>,
     /// The file this was read from: a job (jobs.rs) reads it too.
     #[serde(skip)]
     pub path: Option<PathBuf>,
@@ -87,6 +88,7 @@ impl Default for Config {
             machines: Vec::new(),
             this_machine: String::new(),
             theme: ThemeHex::default(),
+            theme_file: None,
             path: None,
         }
     }
@@ -100,6 +102,14 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .with_context(|| format!("reading {}", path.display()))?;
         let mut cfg: Self = serde_json::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        // Read only the colors from the active profile. The paths, commands
+        // and machine registry still come from the immutable config.
+        if let Some(file) = &cfg.theme_file
+            && let Ok(text) = std::fs::read_to_string(file)
+            && let Ok(colors) = serde_json::from_str(&text)
+        {
+            cfg.theme = colors;
+        }
         cfg.path = Some(path.clone());
         Ok(cfg)
     }

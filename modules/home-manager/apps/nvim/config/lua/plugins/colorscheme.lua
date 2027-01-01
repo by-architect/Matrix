@@ -268,6 +268,7 @@ return {
 		priority = 1000, -- Load early
 		config = function()
 			vim.cmd("colorscheme darcula-solid")
+			theme.setup()
 		end,
 	},
 }

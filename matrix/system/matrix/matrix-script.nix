@@ -1,7 +1,7 @@
 # matrix-script — the `matrix` command itself (./default.nix puts it last).
 #
 # The fleet views (services, devices), the hand-off to the commands
-# matrix fronts (sync, shell, security, vpn, tor, config, vault, miracast), the live screen (monitor), and the
+# matrix fronts (sync, shell, security, vpn, tor, config, vault, theme, miracast), the live screen (monitor), and the
 # dispatcher (`matrix voice` is voice-script.nix). The other views
 # live in common-, log-, status- and health-script.nix, which default.nix
 # puts in front of this. Returns the script text.
@@ -106,6 +106,7 @@
       # The vault the builds read, and new keys made into it (matrix/system/nx-vault).
       config) cmd_delegate "$CONFIG_CLI" config programs.nx-vault "$@" ;;
       vault) cmd_delegate "$VAULT_CLI" vault programs.nx-vault "$@" ;;
+      theme) exec "$THEME_CLI" "$@" ;;
       # Miracast: this screen on a TV, a phone's here (modules/system/apps/miracast).
       miracast) cmd_delegate "$MIRACAST_CLI" miracast programs.miracast "$@" ;;
     esac
@@ -120,7 +121,7 @@
       i=$((i + 1))
       case "$arg" in
         -*) continue ;;
-        sync | shell | shells | security | vpn | tor | config | vault | miracast)
+        sync | shell | shells | security | vpn | tor | config | vault | theme | miracast)
           shift "$i"
           delegate_group "$arg" "$@" --help
           return $?
@@ -140,7 +141,7 @@
   # Every command and subcommand answers -h. The commands matrix fronts get
   # the whole line first, so `matrix sync restore -h` is theirs to answer.
   case "''${1:-}" in
-    sync | shell | shells | security | vpn | tor | config | vault | miracast)
+    sync | shell | shells | security | vpn | tor | config | vault | theme | miracast)
       group="$1"
       shift
       delegate_group "$group" "$@"

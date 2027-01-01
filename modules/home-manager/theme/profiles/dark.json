@@ -1,0 +1,47 @@
+{
+  "fontSize": 12,
+  "prompt": "strug",
+  "ui": {
+    "bg": "#232324",
+    "bgAlt": "#1a1a1a",
+    "inactivePane": "#141415",
+    "surface": "#2a2a2a",
+    "surfaceAlt": "#33363e",
+    "fg": "#c6c6c6",
+    "fgDim": "#8a8d95",
+    "fgMuted": "#4f5666",
+    "border": "#3a3d45",
+    "borderDim": "#2a2a2a",
+    "cursor": "#2a7a7a",
+    "selectionBg": "#4a4d56",
+    "selectionFg": "#c6c6c6",
+    "accent": "#4aa5f0",
+    "accentAlt": "#4dc4ff",
+    "success": "#8cc265",
+    "warning": "#d18f52",
+    "error": "#e05561",
+    "info": "#42b3c2",
+    "claudeOrange": "#d97757"
+  },
+  "ansi": {
+    "black": "#3f4451",
+    "red": "#e05561",
+    "green": "#8cc265",
+    "yellow": "#d18f52",
+    "blue": "#4aa5f0",
+    "magenta": "#c162de",
+    "cyan": "#42b3c2",
+    "white": "#e6e6e6",
+    "brightBlack": "#4f5666",
+    "brightRed": "#ff616e",
+    "brightGreen": "#a5e075",
+    "brightYellow": "#f0a45d",
+    "brightBlue": "#4dc4ff",
+    "brightMagenta": "#de73ff",
+    "brightCyan": "#4cd1e0",
+    "brightWhite": "#ffffff"
+  },
+  "modules": {
+    "monitor": { "ui": { "fgMuted": "#6c717c" } }
+  }
+}

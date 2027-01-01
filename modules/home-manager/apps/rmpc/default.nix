@@ -22,6 +22,8 @@ let
       "${cfg.address}:${toString cfg.port}";
 in
 {
+  imports = [ ../../theme ];
+
   options.programs.rmpc = {
     host = lib.mkOption {
       type = lib.types.str;
@@ -62,7 +64,9 @@ in
 
     home.packages = [ pkgs.rmpc ];
 
-    home.file.".config/rmpc/config.ron".text = rmpcConfig { inherit address lib; };
-    home.file.".config/rmpc/themes/main.ron".text = rmpcTheme { inherit lib; };
+    xdg.configFile."rmpc/config.ron".text = rmpcConfig { inherit address lib; };
+    programs.matrix-theme.templates."rmpc.ron" = pkgs.writeText "rmpc-theme.ron" (rmpcTheme { inherit lib; });
+    xdg.configFile."rmpc/themes/main.ron".source =
+      config.lib.file.mkOutOfStoreSymlink "${config.xdg.configHome}/matrix/theme/current/rmpc.ron";
   };
 }
