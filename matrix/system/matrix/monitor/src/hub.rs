@@ -175,7 +175,7 @@ fn local_link(i: usize, tx: Sender<Event>, ctl: Arc<Ctl>, files_only: bool) {
 }
 
 /// ssh with the options every matrix fan-out uses, to a device.
-fn ssh_base(dev: &Device) -> Command {
+pub(crate) fn ssh_base(dev: &Device) -> Command {
     let mut c = Command::new("ssh");
     c.args([
         "-T",

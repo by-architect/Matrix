@@ -280,6 +280,8 @@ The `securityUpdates` field reports whether automatic security updates are pause
 
 Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
 
+Run `matrix monitor --caffeine --host logos --json` to follow one device. Matrix checks DMS idle inhibition on desktops and the screen timeout on Android every eight seconds. It reads the current device locally and uses one SSH connection for a permitted remote device. Each JSON line contains `host` and `caffeine` (`true`, `false` or `null` when unavailable). Clear the indicator when the stream ends. Add `--demo` for one offline sample.
+
 #### File activity across machines
 
 Run `matrix monitor --tab files --json` to follow FCT on this machine and permitted NixOS hosts over Matrix's SSH connections. Use `matrix monitor --tab files --json --demo` for an offline preview. The local `--bar` stream remains independent.
@@ -2187,6 +2189,55 @@ Edit the installed files for future changes. The files under `scripts/hardware/`
 
 If interrupted, rerun the same command before rebuilding. A different local file or customized hardware block needs manual review. Preserve your changes in the local file and remove the corresponding import or inline block from `main/host` once the file is in place. Leave offline machines until they return.
 
+#### Copy mjolnir’s music to the SSD
+
+Run this one-time migration on mjolnir as its Matrix user. The example assumes the 233 GiB NTFS or ext4 partition is mounted at `/mnt/empty-ssd`. Substitute its current mount point. The preview reads the active Storage Manager paths, checks the disk and validates the proposed settings.
+
+**Switching from NTFS to ext4 erases the entire target partition.** First resolve any USB disconnects and verify that the originals and any other data you need are safe elsewhere. With the SSD connected, record its NTFS UUID and partition UUID before changing it. Match the partition to the current mount entry by device, size and filesystem.
+
+```sh
+findmnt --fstab --evaluate -M /mnt/empty-ssd -o SOURCE,TARGET,FSTYPE
+lsblk -o NAME,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS
+```
+
+The script never formats disks. If you choose ext4, preserve the partition table, format only the verified unmounted partition and mount it manually at the old location. The partition UUID stays the same. Set `old_uuid` and `partuuid` to the recorded values in your shell. Append `--from-ntfs "$old_uuid" "$partuuid"` to the preview and apply commands below, including retries. Matrix checks both IDs and saves the new filesystem UUID after verification. The script leaves `lost+found` alone and creates `Musics` for the Matrix user. A fresh filesystem requires a full copy.
+
+Leave the SSD mounted for both the preview and the copy. If its current path is already in `fstab`, the script disables that mount in `main/host` for the next build and keeps the hardware file intact. It updates matching entries in the automount, ownership and recovery drive lists. A conflicting mount point or multiple entries for the partition stop the migration before copying.
+
+```sh
+cd ~/Matrix
+NX_VAULT_TOOL="$PWD/scripts/music-ssd.py" nx-vault /mnt/empty-ssd
+```
+
+Keep the library idle during the transfer. Pause the music room and list timer and let any running list sync finish. Stay in a terminal that will remain connected. The copy can take hours.
+
+```sh
+systemctl --user stop matrix-storage-manager-music-lists.timer matrix-storage-manager-music-room.service
+while systemctl --user is-active --quiet matrix-storage-manager-music-lists.service; do sleep 10; done
+NX_VAULT_TOOL="$PWD/scripts/music-ssd.py" nx-vault /mnt/empty-ssd --apply
+```
+
+The script copies the contents of `/mnt/local-storage/Storage/Voice/Music/` into `Musics/` and leaves the originals in place. It skips existing files, flushes the copy and compares both trees before saving the UUID mount and Storage Manager paths in mjolnir’s host note. Repeat the same command after an interruption. If a comparison fails, inspect the differing files before retrying. To resume the old setup before saving, start the two paused units again.
+
+If the SSD disconnects during a write, stop the transfer and unmount the stale mount. Check the USB connection and repair the NTFS volume before mounting it again at its original configured path. A disconnected mount can still show free space. Check `lsblk -f` and the kernel journal. Never force a dirty NTFS volume to mount.
+
+After filesystem repair, use the following recovery mode only when the source remains authoritative. It replaces differing destination files, including ones with matching sizes and timestamps. The progress counter can stay at zero while rsync reads existing files. The script checks the drive identity again after comparing the trees. It leaves extra files alone and stops if the trees differ.
+
+```sh
+NX_VAULT_TOOL="$PWD/scripts/music-ssd.py" nx-vault /mnt/empty-ssd --repair-copy --apply
+```
+
+After the script confirms the save, unmount the old location and run `matrix build` on mjolnir. Confirm the new mount and library before restarting the music services.
+
+```sh
+sudo umount /mnt/empty-ssd && matrix build
+ls -d /mnt/local-storage-ssd/Musics/Artists
+findmnt -T /mnt/local-storage-ssd/Musics/Artists
+sm music -h
+sm music index
+systemctl --user start matrix-storage-manager-music-lists.timer matrix-storage-manager-music-room.service
+```
+
 #### Edit a host or one module
 
 Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to search both main sections and every compatible module with fzf. Press Enter to edit or Esc to cancel. Saving writes one hidden `settings` field on the host note. The next build applies the changes.
@@ -2280,6 +2331,10 @@ Lists show names from the local copy without revealing values. Run `matrix vault
 | `matrix vault item list` | See Matrix items and their field names, including host and service notes. |
 | `matrix vault item add service-demo key` | Create a note with a hidden field. Use `item edit service-demo key` to change it. |
 | `matrix vault item remove service-demo` | Move the item to the trash after confirmation. |
+| `matrix vault clipboard --json` | List cached login and card IDs, names, kinds and available fields without their values. |
+| `matrix vault clipboard --copy ID password` | Copy one field by ID. Logins support `user` and `password`. Cards support `number`, `code` and `date` (MM/YY). |
+
+Both clipboard commands work offline and skip archived items. Copying sends the value directly to `wl-copy --sensitive`. Clipboard managers can ignore that hint. Replace the clipboard after pasting if needed.
 
 Removing an item asks for confirmation unless you pass `--yes`.
 
@@ -2373,7 +2428,7 @@ Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.co
 Nixup installs stable GitHub releases and checks the developer's signing certificate.
 Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
 
-Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) installs both apps, assigns Home to Omalauncher and stages the [Nextcloud task widget](#nextcloud-tasks-on-logos) and its layout. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
+Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) assigns Home to Omalauncher and adds Linkstow from ByArchitect and Rufin from F-Droid. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
 
 Use `programs.omalauncher.files` to prepare an OWL face or TOML settings.
 Each key is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
@@ -2390,7 +2445,13 @@ The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets
 
 ### Nextcloud tasks on Logos
 
-With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset installs a single task widget after the first unlock and launch of Omalauncher. The drawer, controls, wallpapers and fallback launcher stay available. The widget uses Android's HTTP and input controls. You can skip the Arch download.
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right to see Nextcloud Tasks full screen on the left. The right page is empty. The drawer, controls, wallpapers and fallback launcher stay available. Neither page needs Arch.
+
+The [Apps widget](modules/android/apps/omalauncher/logos-apps.owl) keeps three rows in a fixed order. The other shortcuts use apps already configured on Logos.
+
+1. Aurora Store, F-Droid, Neo Store, Nixup, App Manager, Operator
+2. Dejavu, Linkstow, Element, Element X
+3. Documents (ONLYOFFICE), Nextcloud, Rufin
 
 - Tap the list heading to switch lists. Type a title and press **Add** or Return.
 - Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
@@ -2402,7 +2463,7 @@ Nixup runs `logos-tasks` as a separate user. It gets the existing account passwo
 
 In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
 
-Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves `home/.layout.before-matrix` in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout and page preferences in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 

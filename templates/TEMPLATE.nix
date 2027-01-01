@@ -154,6 +154,9 @@ in
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
   # Run matrix config <name> main/host to edit the root Nix module.
+  # After mounting a music disk by UUID, choose its artist tree in storage-manager.
+  # Example for the home module: services.storage-manager.music.artistsPath = "/mnt/ssd/Musics/Artists";
+  # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
   # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
   # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
   # Set "protonAutoConnect" to false for direct Wi-Fi by default. Monitor can override it.
@@ -241,6 +244,8 @@ in
   # matrix monitor --bar --json
   # Preview a paused security schedule alongside a running job.
   # matrix monitor --bar --json --demo
+  # Follow Caffeine on one reachable device. Add --demo for one offline sample.
+  # matrix monitor --caffeine --host logos --json
   # Read local CPU, GPU and battery temperatures in Celsius for a panel.
   # matrix monitor --temperatures --json
   # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.

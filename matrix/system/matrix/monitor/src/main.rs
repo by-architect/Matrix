@@ -33,6 +33,7 @@ mod android;
 mod app;
 mod attempts;
 mod bar;
+mod caffeine;
 mod checks;
 mod config;
 mod demo;
@@ -60,6 +61,8 @@ health, security, sync and history, and the commands each can run, in tabs.
   matrix monitor --raw           every message every machine sends, as JSON lines
   matrix monitor --bar --json     stream local panel readings every two seconds (JSON lines)
                                  add --demo for one sample with automatic security updates paused
+  matrix monitor --caffeine --host <name> --json
+                                 stream one device's Caffeine status (--demo for one sample)
   matrix monitor --temperatures --json
                                  local CPU, GPU and battery in Celsius (null if unavailable)
   matrix monitor --tab files --json [--demo]
@@ -85,6 +88,7 @@ fn main() {
     let mut raw = false;
     let mut json = false;
     let mut bar = false;
+    let mut caffeine = false;
     let mut temperatures = false;
     let mut ask = String::new();
     let mut panel: Option<usize> = None;
@@ -100,6 +104,7 @@ fn main() {
             "--raw" => raw = true,
             "--json" => json = true,
             "--bar" => bar = true,
+            "--caffeine" => caffeine = true,
             "--temperatures" => temperatures = true,
             "--ask" => {
                 ask = next();
@@ -147,6 +152,18 @@ fn main() {
             }
         }
         i += 1;
+    }
+
+    if caffeine {
+        if !json || host.is_empty() || bar || temperatures || raw || print.is_some() || !tab.is_empty() || !ask.is_empty() {
+            eprintln!("Use matrix monitor --caffeine --host <name> --json");
+            std::process::exit(2);
+        }
+        if let Err(e) = caffeine::stream(&host, demo) {
+            eprintln!("matrix monitor: {e}");
+            std::process::exit(1);
+        }
+        return;
     }
 
     if bar {
