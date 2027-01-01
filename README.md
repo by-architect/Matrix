@@ -548,7 +548,7 @@ Insert `adb` after the phone name to use the builder's existing ADB server on lo
 
 The same fixed checks work over either connection. Nixup logs return the last 350 lines for selected services. The phone must already permit `su` for the selected login to read protected information. See the [command guide](matrix/shell-skills/system-helper/SKILL.md#read-only-android-diagnostics) for allowed checks, manual SSH and ADB equivalents and Linux kernel diagnostics. Keep private logs out of shared reports.
 
-**Android screenshots and launcher checks** are off by default. The computer hosting the config shell must list the phone in `matrix.systemHelper.androidUi`, and the usual access rules still apply. For example, `matrix.systemHelper.androidUi = [ "logos" ];` in `matrix config nebuchadnezzar main/host` allows these checks for Logos. Rebuild the computer and reopen the config shell after changing this list.
+**Android screenshots and launcher checks** are off by default. On the computer hosting the config shell, run `matrix config nebuchadnezzar system-helper` and add `"logos"` to `options.matrix.systemHelper.androidUi`. Keep the module enabled. The usual access rules still apply. Rebuild the computer and reopen the config shell after changing this list.
 
 ```sh
 system-helper --host logos launcher
@@ -2264,8 +2264,10 @@ Import `modules/android/apps/omalauncher` to use [Omalauncher](https://github.co
 Nixup installs stable GitHub releases and checks the developer's signing certificate.
 Logos keeps Kvaesitso installed as a fallback. Only one launcher can claim `home`.
 
-Use `matrix config logos omalauncher` for the launcher and its files. If Kvaesitso is still installed, clear its Home role in `matrix config logos main/host` with `android.apps."de.mm20.launcher2.release".defaultFor = lib.mkForce [ ];`. The [example clock](templates/omalauncher.nix) can be used from that same Nix module with `programs.omalauncher.files = import (matrixRoot + "/templates/omalauncher.nix");` when the module’s JSONC value for `files` is `null`.
-Each key under `programs.omalauncher.files` is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
+Run `matrix config logos omalauncher/logos`, set `"enabled": true` and save. The [Logos launcher module](modules/android/apps/omalauncher/logos.nix) installs both apps, assigns Home to Omalauncher and stages an example clock. An existing Kvaesitso import can stay. Rebuild Logos to apply the change.
+
+Use `programs.omalauncher.files` to prepare an OWL face or TOML settings.
+Each key is a relative path. Values can be Nix strings or files read with `builtins.readFile`.
 
 ```nix
 programs.omalauncher.files = {
