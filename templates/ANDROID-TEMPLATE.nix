@@ -73,6 +73,8 @@
   # programs.omalauncher.files."widgets/clock.owl" = builtins.readFile ./clock.owl;
   # Apps on Home and full-screen Tasks on the left. Enable services.caldav and
   # configure accounts.nextcloud below. The preset imports linkstow and rufin.
+  # All apps replaces swipe-up. Search grants Contacts and Phone, denies
+  # microphone and call logs. With "call NAME", Check tests and Enter calls.
   # Run logos-tasks lists in the root Nixup shell to check the connection.
   # Use logos-home-restore before removing the preset to bring back the stock layout.
   # imports = [ ../modules/android/apps/omalauncher/logos.nix ];

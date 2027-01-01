@@ -51,7 +51,7 @@ assert lib.all (name: (withFiles example).environment.etc."omalauncher/${name}".
 assert lib.all rejected [ "../a" "widgets/../test.owl" "/widgets/file.owl" "home/other.toml" ];
 assert lib.sort builtins.lessThan (map (file: file.target) files) == [
   "omalauncher/home/layout.toml" "omalauncher/style/style.toml"
-  "omalauncher/widgets/logos-apps.owl" "omalauncher/widgets/logos.owl"
+  "omalauncher/widgets/logos-apps.owl" "omalauncher/widgets/logos-blank.owl" "omalauncher/widgets/logos.owl"
 ];
 assert lib.all (file: file.text == cfg.programs.omalauncher.files.${lib.removePrefix "omalauncher/" file.target}) files;
 assert !(cfg.systemd.services ? logos-tasks);

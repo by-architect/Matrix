@@ -2435,15 +2435,23 @@ programs.omalauncher.files = {
 
 The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets out of the profile.
 
-### Nextcloud tasks on Logos
+### Home search on Logos
 
-With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right to see Nextcloud Tasks full screen on the left. The right page is empty. The drawer, controls, wallpapers and fallback launcher stay available. Neither page needs Arch.
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right to see Nextcloud Tasks full screen on the left. The right page shows the wallpaper. All three pages use full-screen faces so the stock agent, microphone and recent strip stay off Home. The preset disables swipe-up and denies microphone and call log permissions. It keeps the stock drawer files for restoration. The pages run without Arch.
 
-The [Apps widget](modules/android/apps/omalauncher/logos-apps.owl) keeps three rows in a fixed order. The other shortcuts use apps already configured on Logos.
+The [Apps face](modules/android/apps/omalauncher/logos-apps.owl) keeps three rows in a fixed order.
 
 1. Aurora Store, F-Droid, Neo Store, Nixup, App Manager, Operator
 2. Dejavu, Linkstow, Element, Element X
 3. Documents (ONLYOFFICE), Nextcloud, Rufin
+
+Tap **All apps** to browse, or type an app name and press Enter to open the highlighted match. **Clear** returns to the shortcuts.
+
+Type `call ` followed by part of a name or phone number. Search uses Android contacts on the phone. The bar selects a single match automatically. For multiple matches, tap a number or keep typing. **Enter or the keyboard's Send key requests an immediate phone call to the displayed number.** To test without calling, tap **Check**. It checks permissions, the saved number, the unlocked foreground launcher and Android's call handler. A successful check cannot guarantee that the carrier will connect the call.
+
+Omalauncher 2.5 allows its own direct call action only on a tap or long press. For Enter, Nixup runs `logos-calls` as a separate user on `127.0.0.1:18762` with its own HTTPS pairing. Only the selected contact ID and number go to this service on Check or Enter. The root worker `logos-dial` accepts requests over a local Unix socket from that service's UID. It checks the launcher's Contacts and Phone grants and checks user 0's contacts database read-only before requesting Android's `ACTION_CALL`. It rejects stale requests, service codes and numbers outside 7–15 digits. Calls have an eight-second cooldown and never retry automatically. Android may still ask which SIM to use.
+
+### Nextcloud tasks on Logos
 
 - Tap the list heading to switch lists. Type a title and press **Add** or Return.
 - Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
@@ -2451,11 +2459,11 @@ The [Apps widget](modules/android/apps/omalauncher/logos-apps.owl) keeps three r
 - The widget checks Nextcloud every 15 seconds while active. Pull down or tap **Refresh** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
 - Offline, the widget keeps the last result in memory. It does not queue writes. If the server did not confirm a change, refresh before retrying. If a task changed elsewhere, cancel the edit and reopen it.
 
-Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs the private widget copy with the local HTTPS certificate and a token. **Do not share the installed OWL file.** Share the template from this checkout instead.
+Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs each private client with its own local HTTPS certificate and token. **Keep the installed Apps and Tasks OWL files private.** Share the templates from this checkout.
 
 In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
 
-Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout and page preferences in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout, page preferences and swipe-up gesture in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 
