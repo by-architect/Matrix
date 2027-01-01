@@ -550,6 +550,7 @@ in
     logPath = lib.mkOption {
       type = lib.types.str;
       default = "${userConfig.homeDirectory}/.local/share/matrix/${currentHost}-network_device_log.json";
+      defaultText = lib.literalExpression ''"~/.local/share/matrix/<host>-network_device_log.json"'';
       description = ''
         File every watcher event is appended to, one JSON record per line.
 
@@ -616,6 +617,7 @@ in
     user = lib.mkOption {
       type = lib.types.str;
       default = userConfig.userName;
+      defaultText = lib.literalExpression "the host's main user";
       description = ''
         Who owns the watchers' state files.
 
@@ -628,6 +630,7 @@ in
     stateDir = lib.mkOption {
       type = lib.types.str;
       default = "${userConfig.homeDirectory}/.local/share/matrix/security-manager";
+      defaultText = lib.literalExpression ''"~/.local/share/matrix/security-manager"'';
       description = ''
         Where the device inventory lives.
 
@@ -640,6 +643,7 @@ in
     statePath = lib.mkOption {
       type = lib.types.str;
       default = "${cfg.stateDir}/${currentHost}-network_devices.json";
+      defaultText = lib.literalExpression ''"<stateDir>/<host>-network_devices.json"'';
       description = ''
         This host's device inventory: first seen, last seen, join count.
 
@@ -651,6 +655,7 @@ in
     namesPath = lib.mkOption {
       type = lib.types.str;
       default = "${cfg.stateDir}/${currentHost}-network_device_names.json";
+      defaultText = lib.literalExpression ''"<stateDir>/<host>-network_device_names.json"'';
       description = ''
         Friendly names for MAC addresses.
 

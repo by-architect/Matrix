@@ -2239,7 +2239,9 @@ After migration, `main/host` contains the root Nix module, any previous extra mo
 
 Matrix checks syntax on save and imports the module at build time. Normal Nix module merging applies. Before migration this is an optional extra module that can be removed by clearing the buffer. Its source stays in the same vault document, hidden from the JSONC editors. A pull writes a private `.nix` file beside the local vault cache. Anyone who can change that host note can supply code to the build. Treat it as trusted source, keep secrets out of it, and use `main/matrix` for settings other machines need before module evaluation.
 
-The module command opens only that module. When you first open it, Matrix reads its editable options from the Nix declarations in `~/Matrix`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
+The module command opens only that module. Each time you open it, Matrix checks the editable options in `~/Matrix` and previews missing defaults alongside your saved values. The header tells you whether the module is saved or new. Some modules only expose `enabled`. Set `MATRIX_CONFIG_REPO` to use another trusted checkout. If a name matches several modules, use a path such as `modules/server/openshell` or `modules/system/apps/openshell`.
+
+A saved `null` leaves the choice to `main/host` or the Nix module. Temporary comments show the module default when available. For example, `"bootBackfill": null /* Default 10 */` in `system/security-manager` still uses a value set in `main/host`. Replace `null` with a number to override it. In `zsh`, `machines` controls SSH shortcuts. Keep `null` to inherit the host's machine map or enter `{}` to clear it. The editor never runs the host's Nix code to compute these hints. Closing without edits leaves saved modules unchanged.
 
 For example, run `matrix vault key add demo` to store a token privately. In `matrix config workstation glab`, use the key’s name or its Vaultwarden item ID in the `-vault` field.
 
