@@ -36,6 +36,16 @@ pub fn fleet() -> Fleet {
     }
 }
 
+/// Scheduled security checks can be paused while a manual update runs.
+pub fn bar() -> Value {
+    json!({
+        "host": "mjolnir", "temperatures": {"cpu": 58, "gpu": 47, "battery": null},
+        "paused": false, "build": {"action": "security-update", "target": "mjolnir"},
+        "securityUpdates": {"paused": true, "until": now() as u64 + 3600},
+        "processes": [], "vpn": [], "wifi": [], "voice": null, "disks": []
+    })
+}
+
 /// The laptop's and the server's address at home.
 fn home_ip(server: bool) -> &'static str {
     if server { "192.168.1.150" } else { "192.168.1.149" }

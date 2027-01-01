@@ -238,6 +238,8 @@ in
 
   # Stream local panel readings as JSON lines every two seconds.
   # matrix monitor --bar --json
+  # Preview a paused security schedule alongside a running job.
+  # matrix monitor --bar --json --demo
   # Read local CPU, GPU and battery temperatures in Celsius for a panel.
   # matrix monitor --temperatures --json
   # Follow FCT progress and new file changes across hosts. Add --demo for sample jobs.

@@ -276,6 +276,8 @@ Run `matrix monitor --bar --json` to stream one JSON object every two seconds. T
 
 Each line includes the host, temperatures in Celsius, disks with used and total bytes, and the busiest processes with names, PIDs and CPU percentages (100% is one core). Process rates need two samples. The stream also reports the sync pause flag, sound bridge endpoints, connected Wi-Fi networks with their trust status and active VPNs. A running build, update, security update or cleanup includes its action and target. A saved log alone does not count as a running job.
 
+The `securityUpdates` field reports whether automatic security updates are paused. During a pause, `until` is the expiry time in Unix seconds. Once the pause expires or is cleared, `paused` is false and `until` is null. An unreadable deadline gives a null `paused` value. When the automatic timer is disabled in the host configuration, `securityUpdates` is null. Run `matrix monitor --bar --json --demo` for one sample showing a pause alongside a running security update.
+
 Disk, Wi-Fi and sound information refreshes separately about every five seconds. A missing reading or unknown trust status is `null`. Empty lists indicate no reported entries.
 
 #### File activity across machines
@@ -906,6 +908,19 @@ Leftover conflict markers block the merge. Resolve and stage binary, deletion an
 
 Use `pm c "message"` for one manual commit across the checkout and its nested repositories. This leaves drafts in place. Use `pm sent <branch>` to commit the draft, sync with the branch and push, or `pm sent "message" <branch>` for a manual message.
 
+#### Open a project in tmux
+
+Run **`pm --pick`** in a host terminal. Search by project or machine in fzf and press Enter. The list includes local projects and projects on reachable machines in `services.t3code.projectHosts`. Each machine needs the updated `pm` and lists folders with a `branches/main` checkout under its own projects directory. Remote sessions run over SSH.
+
+If the project session already exists, `pm` attaches to it or switches the current tmux client to it. Your windows and running commands stay as you left them. A new session starts on **main** with these windows in order.
+
+| Window | Folder | What opens |
+| --- | --- | --- |
+| 1. EDITOR | `branches/main` | `nvim .` |
+| 2. build | `branches/main` | Host shell |
+| 3. main | `branches/main` | `pm shell codex resume --last` on the left and a host shell on the right |
+| 4 onward | Each other checkout under `branches*` | The same split in that checkout |
+
 #### OpenShell projects on nebuchadnezzar and mjolnir
 
 **Each machine has one shell and one T3 environment per project.** Run `pm shell` in `~/Projects/Kaizen` or any folder below it. Both `Kaizen/branches/debug2/src` and `Kaizen/assets` open the same `kaizen` sandbox. The terminal keeps your current directory. T3 opens `/sandbox/Projects/Kaizen`. Running `pm shell` in `~/Projects` itself or outside a project exits with a message.
@@ -985,6 +1000,7 @@ After changing selected skills, packages, access or environment variables, finis
 | `pm shell list --host mjolnir` | Show mjolnir's projects and sandbox status |
 | `pm shell` | Use this project's shell from the current folder |
 | `pm shell claude` or `pm shell codex` | Start an agent in that sandbox |
+| `pm shell codex resume --last` | Continue the most recent Codex conversation in the current folder |
 | `pm shell codex --host nebuchadnezzar MatrixProject/branches/debug` | Use the named checkout on the laptop |
 | `pm shell config` | Show defaults and changes for this project |
 | `pm shell config network off` | Keep Claude and Codex model access while blocking other outbound access, including GitHub, GitLab and Android devices |

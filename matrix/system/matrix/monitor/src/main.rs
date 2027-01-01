@@ -59,6 +59,7 @@ health, security, sync and history, and the commands each can run, in tabs.
                                  --panel <n> to focus a panel, --full to fill the screen with it)
   matrix monitor --raw           every message every machine sends, as JSON lines
   matrix monitor --bar --json     stream local panel readings every two seconds (JSON lines)
+                                 add --demo for one sample with automatic security updates paused
   matrix monitor --temperatures --json
                                  local CPU, GPU and battery in Celsius (null if unavailable)
   matrix monitor --tab files --json [--demo]
@@ -149,9 +150,13 @@ fn main() {
     }
 
     if bar {
-        if !json || temperatures || raw || demo || print.is_some() || !tab.is_empty() || !ask.is_empty() || !host.is_empty() {
+        if !json || temperatures || raw || print.is_some() || !tab.is_empty() || !ask.is_empty() || !host.is_empty() {
             eprintln!("Use matrix monitor --bar --json for this machine");
             std::process::exit(2);
+        }
+        if demo {
+            println!("{}", demo::bar());
+            return;
         }
         return bar::stream();
     }

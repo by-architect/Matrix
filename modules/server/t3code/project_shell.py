@@ -1138,7 +1138,7 @@ class Session:
         else:
             print(f"One use within 10 minutes. Saved in {dest}\n{link}")
 
-    def enter(self, action):
+    def enter(self, action, *, resume_last=False):
         # The shared daemon runs a writable copy under CODEX_HOME. Only the
         # packaged Codex may use OpenShell's model provider.
         commands = {"open": ["bash", "-i"], "claude": ["claude"], "codex": ["codex", "--no-daemon"],
@@ -1150,6 +1150,8 @@ class Session:
                     ''']}
         if action in commands:
             command = commands[action]
+            if action == "codex" and resume_last:
+                command += ["resume", "--last"]
             if self.cfg.get("persistentTerminals"):
                 label = f"{action}-{time.strftime('%H%M%S')}-{os.getpid()}"
                 command = ["tmux", "new-session", "-s", label, "--", *command]
@@ -1175,6 +1177,7 @@ def main(config, argv):
     parser = argparse.ArgumentParser(prog="pm shell", formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""One shell per project. Run inside a project or select one explicitly with --pick.
 Codex and Claude default to max effort. Local builds and checks work with builds off.
+Run pm shell codex resume --last to continue the latest conversation in this folder.
 Paste an image with Ctrl+V in pm shell codex or Alt+V in pm shell.
 Paste a Clipboard Runner image path alone with Ctrl+Shift+V and press Y to send it.
 Over SSH, the host needs a configured clipboard desktop and a single client on the tmux pane.
@@ -1205,7 +1208,13 @@ Use OpenShell providers for secrets.""")
     parser.add_argument("--project", help="Project name for host-side settings")
     parser.add_argument("--host", choices=config["projectHosts"])
     parser.add_argument("--pick", action="store_true", help="Choose machine and project")
+    parser.add_argument("--last", action="store_true", help="Use with codex resume")
     args = parser.parse_intermixed_args(argv)
+    if args.last:
+        if args.action != "codex" or args.path != "resume":
+            parser.error("Use pm shell codex resume --last [folder]")
+        # Without --last, 'resume' can still be a project folder.
+        args.path = args.values.pop(0) if args.values else None
     if not args.host:
         args.host = pick(config["projectHosts"], "Machine > ") if args.pick else gateway.host
     settings = args.action == "config" or args.action in groups
@@ -1240,6 +1249,8 @@ Use OpenShell providers for secrets.""")
         if settings:
             command += ["--project", path, "--", setting, *args.values]
         elif path and not listing:
+            if args.last:
+                command += ["resume", "--last"]
             command += ["--", path]
         interactive = not listing and args.action not in ("connect", "pair-running")
         tty = "-t" if sys.stdin.isatty() and interactive else "-T"
@@ -1271,7 +1282,7 @@ Use OpenShell providers for secrets.""")
         validate(gateway.root, path)
     session = Session(gateway, path)
     session.ensure(args.action)
-    session.enter(args.action)
+    session.enter(args.action, resume_last=args.last)
 
 
 if __name__ == "__main__":
