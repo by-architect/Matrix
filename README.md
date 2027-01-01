@@ -1270,7 +1270,16 @@ On NetworkManager machines with Security Manager, Matrix looks for `key-wireguar
 
 To select the existing main key, run `matrix config <host> matrix/system/security-manager`. Under `options.services.security-manager`, set `"proton-key-vault": "key-wireguard-proton-main_free"`. Save and run `matrix build`. The service reads the key at runtime, including from the older item named `wireguard-proton-main-free`. The next build keeps any selection previously saved as `protonProfile`. Check `matrix security shield vpn status --json` for `"ready": true` before enabling auto-connect.
 
-Use a downloaded Proton WireGuard configuration in the item's `key` field or notes. Separate `key`, `pub` (server public key), `host` and `port` fields also work. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot. Check `matrix security shield vpn status` on a trusted connection before travelling.
+Use a downloaded Proton WireGuard configuration in the item's hidden `config` field. Matrix also accepts a complete download in `key` or notes, or separate `key`, `pub` (server public key), `host` and `port` fields. Use a numeric IPv4 endpoint. Matrix reads the vault on the host after a pull and keeps only the validated configuration in a root-only file under `/var/lib/matrix-proton` for the next boot.
+
+If `ready` is false, check `profileError` in the JSON status. A key pair alone lacks the server endpoint. On a trusted connection, download the complete WireGuard configuration from Proton and save it as a private file. To keep the existing fields on a Matrix vault note, add the download with the following commands. Substitute your file path and keep the file out of Git.
+
+```sh
+matrix vault item edit key-wireguard-proton-main_free config < ~/Downloads/proton.conf
+matrix security shield vpn status --json
+```
+
+The vault edit refreshes the local copy. Allow a few seconds for the service to import it. Check for `"ready": true` before enabling auto-connect. A successful handshake and route check change the state to `on` after you connect. If the item is a login, use a hidden custom field named `config` in Vaultwarden and run `matrix vault pull`.
 
 With auto-connect on (the default), the firewall starts before NetworkManager. Wi-Fi association and DHCP must work for the tunnel to start. On untrusted Wi-Fi the pre-up hook starts WireGuard and direct Wi-Fi traffic stays blocked, including forwarded traffic, DNS and IPv6. The tunnel carries IPv4 and uses the profile's DNS. A missing profile, a failed connection or a captive portal can leave the machine offline. Use trusted Wi-Fi or Ethernet to fix the profile and run `matrix vault pull`. Automatic connections stop when the machine leaves untrusted Wi-Fi.
 

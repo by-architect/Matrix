@@ -2277,6 +2277,31 @@ class VaultNames(unittest.TestCase):
         edit("key-missing", fail=True)
         edit("hidden sample", fail=True)
 
+    def test_proton_complete_download_repairs_a_key_pair_without_an_endpoint(self):
+        worker = runpy.run_path(str(ROOT / "matrix/system/security-manager/proton.py"))
+        stored = "wireguard-proton-main-free"
+        name = "key-wireguard-proton-main_free"
+        original = {"key": v.b64(b"a" * 32), "pub": v.b64(b"b" * 32)}
+        item = self.add(stored, fields=self.fields(**original))
+        self.cli("pull")
+        with self.assertRaisesRegex(ValueError, "Missing WireGuard endpoint"):
+            worker["profile"](self.saved(stored))
+        secret = v.b64(b"c" * 32)
+        peer = v.b64(b"d" * 32)
+        download = (f"[Interface]\nPrivateKey = {secret}\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n"
+                    f"[Peer]\nPublicKey = {peer}\nEndpoint = 192.0.2.7:51820\nAllowedIPs = 0.0.0.0/0")
+        output = self.cli("item", "edit", name, "config", stdin=download + "\n")
+        self.assertNotIn(secret, output + self.message)
+        self.assertEqual(self.writes, [item])
+        saved = self.saved(stored)
+        self.assertEqual(saved["config"], download)
+        self.assertEqual({k: saved[k] for k in original}, original)
+        self.assertEqual(self.ciphers[item]["fields"][-1]["type"], 1)
+        profile = worker["profile"](saved)
+        self.assertIn(f"PrivateKey = {secret}", profile)
+        self.assertIn(f"PublicKey = {peer}", profile)
+        self.assertIn("Endpoint = 192.0.2.7:51820", profile)
+
     def test_proton_option_rename_keeps_saved_reference_and_comments_once(self):
         source = '''{
           "host": {}, "user": {"name": "riley"}, "machine": {},
