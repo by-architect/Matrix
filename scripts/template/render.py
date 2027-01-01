@@ -428,6 +428,9 @@ EVERY_MACHINE_SETTINGS = r'''
   # Under user, "password-vault": "key-<name>-password" uses this host's stored password.
   # Use "hashedPassword-vault": "key-<name>-hashed-password" for a stored hash.
   # Run matrix config <name> main/host to edit the root Nix module.
+  # After mounting a music disk by UUID, choose its artist tree in storage-manager.
+  # Example for the home module: services.storage-manager.music.artistsPath = "/mnt/ssd/Musics/Artists";
+  # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
   # Run matrix config <name> modules/home-manager/apps/glab and set "token-vault" to "key-demo".
   # Set "enabled" to false to keep its settings without the import. Save with :wq.
   # The next matrix build adds new options and comments out removed ones.

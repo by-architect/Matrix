@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import select
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -1077,6 +1078,192 @@ class VaultNames(unittest.TestCase):
         github.update(lists)
         self.assertEqual(json.loads(self.saved("matrix-host-mjolnir")["settings"]), doc)
         self.assertNotIn("example/app", out.getvalue())
+
+    def test_music_ssd_ext4(self):
+        script = runpy.run_path(str(ROOT / "scripts/music-ssd.py"))
+        uuid = "10203040-abcd-4321-8000-123456789abc"
+        old = "ABCD1234ABCD1234"
+        part = "12345678-0000-4000-8000-123456789abc"
+        mount = "/mnt/test"
+        entry = {"source": "/dev/disk/by-uuid/" + old, "target": mount, "fstype": "ntfs3"}
+
+        def output(cmd, *args):
+            if cmd == "findmnt":
+                self.assertNotIn("--evaluate", args)
+                return json.dumps({"filesystems": [entry]})
+            self.assertEqual((cmd, args), ("lsblk", ("-dnro", "PARTUUID", "/dev/example")))
+            return part
+
+        previous = script["previous_mount"]
+        with patch.dict(previous.__globals__, output=output):
+            self.assertEqual(previous("/dev/example", uuid, mount, (old, part)), mount)
+            with self.assertRaises(ValueError):
+                previous("/dev/example", uuid, mount, (old, "another-partition"))
+            with self.assertRaises(ValueError):
+                previous("/dev/example", uuid, mount, ("1111111111111111", part))
+            with patch.dict(entry, fstype="ext4"), self.assertRaises(ValueError):
+                previous("/dev/example", uuid, mount, (old, part))
+
+        module = {"enabled": True, "options": {"services": {"storage-manager": {"music": {}}}}}
+        doc = {"version": 2, "hostNix": "{ ... }: {}", "modules": {script["STORAGE"]: module}}
+        updated = script["configure"](v, v.ConfigText(json.dumps(doc)), uuid, 1000, 100, mount)
+        (ROOT / "ext4-music.nix").write_text(updated.data["hostNix"])
+        fstab = evaluate('''(import <nixpkgs/nixos/lib/eval-config.nix> {
+          system = "x86_64-linux";
+          modules = [ ./ext4-music.nix {
+            fileSystems."/mnt/test" = { device = "/dev/disk/by-uuid/ABCD1234ABCD1234"; fsType = "ntfs3"; };
+            system.stateVersion = "26.11";
+          } ];
+        }).config.environment.etc.fstab.text''')
+        self.assertNotIn(old, fstab)
+        self.assertIn(uuid + " /mnt/local-storage-ssd ext4 ", fstab)
+        self.assertIn("x-systemd.automount", fstab)
+        self.assertNotRegex(fstab, r"(?:uid|gid|umask)=")
+
+        with tempfile.TemporaryDirectory() as work, contextlib.chdir(work), \
+                patch.object(subprocess, "run") as call, contextlib.redirect_stdout(io.StringIO()):
+            Path("lost+found").mkdir()
+            script["copy_music"](False, ext4=True)
+            commands = [args.args[0] for args in call.call_args_list]
+            self.assertEqual(commands[0][:3], ["sudo", "install", "-d"])
+            self.assertEqual(commands[0][-1], "./Musics")
+            self.assertEqual([cmd[0] for cmd in commands[1:]], ["rsync", "sync", "diff"])
+
+    def test_music_ssd(self):
+        script = runpy.run_path(str(ROOT / "scripts/music-ssd.py"))
+        old, new = str(script["SOURCE"]), script["LIBRARY"]
+        storage, auto = script["STORAGE"], script["AUTO"]
+        music = {"artistsPath": None, "playlistsPath": old + "/playlists",
+                 "libraryPaths": [old + "/Artists", old + "Archive", "peer:/Music"],
+                 "mirror": {"playlistsPath": "peer:/Music/playlists"}}
+        drives = {"drives": ["/mnt/local-storage", "/mnt/test"]}
+        modules = {
+            storage: {"enabled": True, "options": {"services": {"storage-manager": {"music": music}}}},
+            auto: {"enabled": True, "options": {"services": {"drive-automount": drives}}},
+        }
+        for name in ("drive-owner", "drive-recover"):
+            modules["matrix/system/" + name] = {
+                "enabled": True, "options": {"services": {name: {"drives": ["/mnt/test"]}}}}
+        doc = {"version": 2, "hostNix": "{ ... }: { networking.hostName = \"mjolnir\"; }",
+               "host": {}, "user": {"name": "example"}, "modules": modules,
+               "machine": {"system": "nixos", "architecture": "x86_64"}}
+        source = json.dumps(doc).replace('"artistsPath":', '"artistsPath": /* inherited */')
+        item = self.add("matrix-host-mjolnir", fields=self.fields(settings=source))
+        uuid = "ABCD1234ABCD1234"
+        paths = {"paths": [{"name": "install to", "path": old + "/Artists"}]}
+        entry = {"source": "/dev/example", "target": "/mnt/test"}
+        table = {"filesystems": [entry]}
+
+        def output(cmd, *args):
+            if cmd == "findmnt":
+                return json.dumps(table)
+            return "example" if cmd == "id" else json.dumps(paths)
+
+        def run(*flags, disconnected=False):
+            def disks(mount, repair_copy):
+                self.assertEqual(repair_copy, "--repair-copy" in flags)
+                if disconnected and mount == ".":
+                    raise OSError("Device offline")
+                return uuid, "/dev/example"
+
+            with patch.dict(script["main"].__globals__, check_disks=disks,
+                            output=output), patch.object(Path, "cwd", return_value=Path("/mnt/test")), \
+                    patch.object(socket, "gethostname", return_value="mjolnir"), \
+                    patch.object(os, "geteuid", return_value=1000), \
+                    patch.object(runpy, "run_path", return_value=dict(migration, load_vault=lambda _: v)), \
+                    patch.object(sys, "argv", ["music-ssd", "/mnt/test", *flags]), \
+                    patch.dict(os.environ), contextlib.redirect_stdout(io.StringIO()):
+                script["main"]()
+
+        real_run = subprocess.run
+        operations = []
+        transfers = []
+
+        def fake_run(cmd, **kwargs):
+            if cmd[0] == "sudo":
+                cmd = cmd[1:]
+            if cmd[0] in ("rsync", "sync", "diff"):
+                operations.append(cmd[0])
+                if cmd[0] == "rsync":
+                    transfers.append(cmd)
+                if cmd[0] == "diff" and len(operations) == 3:
+                    raise subprocess.CalledProcessError(1, cmd)
+                return subprocess.CompletedProcess(cmd, 0)
+            return real_run(cmd, **kwargs)
+
+        with patch.object(subprocess, "run", side_effect=fake_run):
+            for extra in (entry, {"source": "/dev/other", "target": script["SSD"]},
+                          {"source": "/dev/other", "target": "/mnt/test"}):
+                with patch.dict(table, filesystems=[entry, extra]), self.assertRaises(ValueError):
+                    run("--apply")
+            with patch.dict(table, filesystems=[]):
+                run()
+                with self.assertRaisesRegex(ValueError, "original fstab"):
+                    run("--repair-copy", "--apply")
+            with patch.dict(entry, target="/mnt/other"), self.assertRaises(ValueError):
+                run("--apply")
+            run()
+            self.assertEqual(operations, [])
+            with self.assertRaises(subprocess.CalledProcessError):
+                run("--apply")
+            run("--repair-copy")
+            with self.assertRaisesRegex(OSError, "Device offline"):
+                run("--repair-copy", "--apply", disconnected=True)
+            self.assertEqual(self.writes, [])
+            run("--repair-copy", "--apply")
+            run("--apply")
+        self.assertEqual(self.writes, [item])
+        self.assertEqual(operations, ["rsync", "sync", "diff"] * 3)
+        self.assertIn("--ignore-existing", transfers[0])
+        for command in transfers[1:]:
+            self.assertIn("--checksum", command)
+            self.assertNotIn("--ignore-existing", command)
+            self.assertNotIn("--delete", command)
+            self.assertEqual(command[-2:], [old + "/", "./Musics/"])
+        saved = v.ConfigText(v.open_item(self.ciphers[item], self.key, {})["settings"])
+        self.assertIn("/* inherited */", saved.text)
+        self.assertIn("/dev/disk/by-uuid/" + uuid, saved.data["hostNix"])
+        self.assertIn('fsType = "ntfs3"', saved.data["hostNix"])
+        self.assertIn('fileSystems."/mnt/test".enable = false;', saved.data["hostNix"])
+        changed = saved.data["modules"]
+        actual = changed[storage]["options"]["services"]["storage-manager"]["music"]
+        self.assertEqual(actual["artistsPath"], new + "/Artists")
+        self.assertEqual(actual["playlistsPath"], new + "/playlists")
+        self.assertEqual(actual["libraryPaths"], [new + "/Artists", old + "Archive", "peer:/Music"])
+        self.assertEqual(actual["mirror"], music["mirror"])
+        self.assertEqual(changed[auto]["options"]["services"]["drive-automount"]["drives"],
+                         ["/mnt/local-storage", script["SSD"]])
+        for name in ("drive-owner", "drive-recover"):
+            self.assertEqual(changed["matrix/system/" + name]["options"]["services"][name]["drives"],
+                             [script["SSD"]])
+
+        # Exercise the generated host module alongside an unchanged hardware file.
+        (ROOT / "sample-music.nix").write_text(saved.data["hostNix"])
+        (ROOT / "sample-disk.nix").write_text('''{ ... }: {
+          fileSystems."/mnt/test" = { device = "/dev/disk/by-uuid/ABCD1234ABCD1234"; fsType = "ntfs3"; };
+          fileSystems."/mnt/local-storage" = { device = "/dev/other"; fsType = "exfat"; };
+        }''')
+        (ROOT / "sample-auto.json").write_text(json.dumps(changed[auto]["options"]))
+        fstab = evaluate('''(import <nixpkgs/nixos/lib/eval-config.nix> {
+          system = "x86_64-linux";
+          modules = [
+            (import ./matrix/helpers/hardware-configuration.nix ./sample-disk.nix)
+            ./sample-music.nix ./matrix/system/drive-automount
+            (builtins.fromJSON (builtins.readFile ./sample-auto.json))
+            { system.stateVersion = "26.11"; }
+          ];
+        }).config.environment.etc.fstab.text''')
+        self.assertNotIn("/mnt/test", fstab)
+        self.assertIn("/dev/other /mnt/local-storage exfat", fstab)
+        self.assertEqual(fstab.count(uuid), 1)
+        self.assertRegex(fstab, r"ABCD1234ABCD1234 /mnt/local-storage-ssd ntfs3 .*x-systemd.automount")
+        drives["drives"] = None
+        music["libraryPaths"] = []
+        fallback = script["configure"](v, v.ConfigText(json.dumps(doc)), uuid, 1000, 100)
+        self.assertIn("x-systemd.automount", fallback.data["hostNix"])
+        self.assertEqual(fallback.data["modules"][auto], modules[auto])
+        self.assertEqual(fallback.data["modules"][storage]["options"]["services"]
+                         ["storage-manager"]["music"]["libraryPaths"], [])
 
     def test_migrate_existing_service_lists_and_edit_github_watches(self):
         path = "modules/server/synapse/github.nix"
