@@ -282,6 +282,10 @@ Each successful scan refreshes `~/.local/state/matrix/security-open.json`, even 
 
 Open `matrix monitor --tab security` and use **←/→** to select a machine. The **No fix yet** panel refreshes when that machine finishes a scheduled or manual security check. It shows packages still waiting for a fix in the configured Nixpkgs branches, worst first. Select the panel and press **Enter** for the individual reports and when each package was first flagged. Fixes found in an update that could not be installed appear separately as **held back**.
 
+Press **End** in that panel to see **Last updated** at the bottom. Green rows show the 20 most recent packages updated by `matrix security-update`, newest first. Expand the panel to see the old and new versions and when each update was installed. History starts with the first successful switch to a checked system after this feature is installed. Later scans keep the installation times.
+
+In **Outside**, a port knock shows the destination IP and receiving interface when recorded. **Now** names the network currently on that interface. **Hop MAC** shows the source and destination MAC addresses on the local link. For internet traffic the source MAC usually belongs to the router. Tailscale drops have no Ethernet header. For local addresses without a recorded MAC, the monitor labels neighbour and inventory matches separately because addresses can change.
+
 Nixpkgs pins whole package collections. An update can also move other packages on those branches and apply changes already on `main`. No automatic reboot occurs. A new kernel takes effect on reboot and open applications may need a restart.
 
 **NixOS release upgrades are manual.** The security job compares the Nixpkgs branches in the checkout with the running system's lock file before updating. It also checks the release in both systems' `etc/os-release` before approving a switch. It leaves `flake.nix` alone. [NixOS 26.11 is available and 26.05 stops receiving security updates after December 31, 2026](https://nixos.org/blog/announcements/2026/nixos-2611/).

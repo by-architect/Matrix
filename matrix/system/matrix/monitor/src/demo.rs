@@ -615,8 +615,12 @@ fn answer(cmd: &str, host: &str, fleet: &Fleet, server: bool) -> Value {
                 {"ip": "185.220.101.4", "class": "outside", "accepted": 0, "failed": 0, "invalid": if server { 7 } else { 0 }, "probes": 12, "users": ["oracle", "admin"], "first": now() - 90000.0, "last": now() - 8000.0}
             ]});
             let knocks = json!({"logged": true, "sources": if server { json!([
-                {"ip": "192.168.1.89", "class": "lan", "via": ["wlp0s20f3"], "count": 4, "ports": [{"proto": "tcp", "port": 22000, "count": 4}], "first": now() - 9000.0, "last": now() - 1200.0},
-                {"ip": "185.220.101.4", "class": "outside", "via": ["wlp0s20f3"], "count": 3, "ports": [{"proto": "tcp", "port": 22, "count": 2}, {"proto": "tcp", "port": 23, "count": 1}], "first": now() - 9000.0, "last": now() - 8000.0}
+                {"ip": "192.168.1.89", "class": "lan", "via": ["enp3s0"], "count": 4,
+                 "links": [{"via": "enp3s0", "dst": home_ip(server), "srcMac": "4a:5f:f4:32:6b:10", "dstMac": "3c:a9:f4:00:11:22"}],
+                 "ports": [{"proto": "tcp", "port": 22000, "count": 4}], "first": now() - 9000.0, "last": now() - 1200.0},
+                {"ip": "185.220.101.4", "class": "outside", "via": ["enp3s0"], "count": 3,
+                 "links": [{"via": "enp3s0", "dst": home_ip(server), "srcMac": "6c:11:ba:a1:1e:e7", "dstMac": "3c:a9:f4:00:11:22"}],
+                 "ports": [{"proto": "tcp", "port": 22, "count": 2}, {"proto": "tcp", "port": 23, "count": 1}], "first": now() - 9000.0, "last": now() - 8000.0}
             ]) } else { json!([]) }});
             let sudo = json!({"uses": [
                 {"t": now() - 3600.0, "user": "sam", "as": "root", "command": "/run/current-system/sw/bin/nixos-rebuild switch --flake .#nebuchadnezzar --impure", "ok": true, "problem": ""},
@@ -649,6 +653,10 @@ fn answer(cmd: &str, host: &str, fleet: &Fleet, server: bool) -> Value {
             });
             let day = 86400.0;
             let packages = json!({"checked": now() - 1500.0, "current": true,
+                "updated": [
+                    {"name": "libpng", "previous": "1.6.50", "version": "1.6.51", "at": now() - 7200.0},
+                    {"name": "zlib", "previous": "1.3", "version": "1.3.1", "at": now() - 3.0 * day}
+                ],
                 "run": {"ok": !server, "at": now() - 1500.0, "why": if server { "The Nixpkgs sources changed. NixOS release upgrades are manual." } else { "" }},
                 "packages": [
                     {"name": "openssl", "version": "3.6.0", "score": 9.8, "held": false, "since": now() - 12.0 * day, "problems": [
