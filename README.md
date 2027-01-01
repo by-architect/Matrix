@@ -2575,6 +2575,39 @@ After installing this shortcut for the first time, press **Alt+0** to load the n
 <details>
 <summary><h3>zen</h3></summary>
 
+Zen opens web links and HTML files, sets `$BROWSER` and starts on workspace 10.
+With both browsers installed, set `programs.qutebrowser.defaultBrowser = true;`
+to use qutebrowser instead.
+
+**Start from Mozilla Sync**
+
+After activating the configuration, quit Zen and qutebrowser. On the desktop,
+run `python3 scripts/zen-cloud-start.py` from this checkout before the next login.
+It moves `~/.zen`, the Zen cache and qutebrowser's `zen-sync` directory to
+siblings ending in `.before-cloud`. Keep those backups private. This disconnects
+qutebrowser locally so its existing tabs cannot sync back. Its workspace file stays in place.
+
+1. Skip browser imports. In Zen's Sync settings, sign in to the intended Mozilla account.
+2. Enable **Spaces** and **normal tabs**, sync and check your cloud spaces. Zen uses
+   normal two-way sync from sign-in. A fresh profile keeps old local browsing data out.
+3. Quit Zen so the script can apply shortcuts. Reopen it to use them.
+   If interrupted, run the same command again. It records completed moves in
+   `$XDG_STATE_HOME/zen-cloud-start` (normally `~/.local/state/zen-cloud-start`).
+
+**Shortcuts only**
+
+Quit Zen and run `zen-qute-shortcuts`, optionally passing a profile directory
+from `about:profiles`. If Zen hasn't written its shortcuts yet, save a change
+in Settings → Keyboard Shortcuts, quit and retry. The command saves the original
+as `zen-keyboard-shortcuts.json.before-qute` and lists assigned and unavailable keys.
+An assigned key takes precedence over another action using that key.
+
+The command matches Zen actions to the [qutebrowser](#qutebrowser) bindings,
+including Alt+T/W for new and close tab, Alt+Shift+T to reopen, Alt+H/L for back
+and forward, Alt+J/K for tab navigation and Ctrl+Alt+H/L for spaces where available.
+Zen controls which tabs it visits. qutebrowser's command line, runner, user scripts
+and normal-mode typing shortcuts stay in qutebrowser.
+
 </details>
 
 <details>

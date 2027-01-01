@@ -5,7 +5,7 @@
     if lib.attrByPath [ "programs" "qutebrowser" "defaultBrowser" ] false config then {
       command = "qutebrowser";
       appId = "^(org[.]qutebrowser[.])?qutebrowser$";
-    } else if lib.hasAttrByPath [ "programs" "zen" "vpn" ] options then {
+    } else if lib.hasAttrByPath [ "programs" "zen" "package" ] options then {
       command = "zen-beta";
       # Umbriel rejects the inline (?i) flag accepted by Niri.
       appId = "^(app[.]zen_browser[.])?[Zz][Ee][Nn](-[Bb][Ee][Tt][Aa])?$";

@@ -6,6 +6,11 @@
 #   3. Import it in the hosts that want it, in the main user's home-manager:
 #        home-manager.users.${user}.imports = [ ../../modules/home-manager/apps/<app> ];
 #
+# Zen opens links and starts at login when both browsers are imported.
+#   imports = [ ../../modules/home-manager/apps/zen ../../modules/home-manager/apps/qutebrowser ];
+# Quit Zen and run zen-qute-shortcuts to apply matching qutebrowser keys.
+# Set programs.qutebrowser.defaultBrowser = true; to prefer qutebrowser.
+#
 # For Codex, pass pkgs-unstable through Home Manager's extraSpecialArgs.
 #   imports = [ ../../modules/home-manager/apps/codex ../../modules/home-manager/apps/nvim ];
 #   programs.codex.cliproxyapi.url = "http://localhost:8017/v1";
@@ -264,7 +269,7 @@ in
 # The WezTerm terminal
 #
 # ---- modules/home-manager/apps/zen -------------------------------------
-# The Zen web browser, the default for web pages and links when no
+# The default web browser for the desktop, links and web pages
 # programs.zen.package = <Zen from the zen-browser flake input; with fct's browser part on, the build that installs fct's add-on>;  # The Zen build to install; a host may set its own copy
 #
 # ==== END GENERATED OPTION LIST ====

@@ -1388,7 +1388,7 @@ in
       # ../../modules/home-manager/apps/vdirsyncer        # Keeps a local copy of the Nextcloud calendars and tasks
       # ../../modules/home-manager/apps/vim               # Vim with clipboard shortcuts for selections and lines
       # ../../modules/home-manager/apps/wezterm           # The WezTerm terminal
-      # ../../modules/home-manager/apps/zen               # The Zen web browser, the default for web pages and links when no
+      # ../../modules/home-manager/apps/zen               # The default web browser for the desktop, links and web pages
 
       # ── Services ────────────────────────────────────────────────────────
       # ../../modules/home-manager/services/mpd-mpris     # Media keys and players control an MPD on another machine

@@ -61,8 +61,8 @@
 #      Ctrl+L as in a browser (address-hook.nix): the address, or a search
 #      page's words after its shortcut, selected; typing replaces them, and
 #      Enter opens it in this tab.
-#  14. It is the default browser (defaultBrowser): pages and links open in
-#      it, and the desktop starts it at login instead of Zen. p and P open
+#  14. It is the default browser unless Zen is installed too. Set
+#      defaultBrowser to true to prefer it even then. p and P open
 #      the clipboard in this tab and in a new one.
 #  15. A network that wants a sign-in first (a captive portal) gets a warning
 #      with an "Open login page" button, as Firefox and Zen give: a thread in
@@ -402,7 +402,8 @@ in
 
     defaultBrowser = lib.mkOption {
       type = lib.types.bool;
-      default = true;
+      default = !lib.hasAttrByPath [ "programs" "zen" "package" ] options;
+      defaultText = lib.literalExpression "true unless the Zen module is imported";
       description = ''
         Make qutebrowser the default browser, and start it at login instead of Zen.
         Web pages and http/https links open in it, BROWSER is qutebrowser, and

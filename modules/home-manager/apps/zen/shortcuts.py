@@ -1,0 +1,143 @@
+"""Apply the qutebrowser chords to the actions in Zen's own shortcut list."""
+
+import argparse
+import configparser
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+# Use actions present in this version of Zen. Do not invent entries or
+# replace the shortcut catalogue with one from a different browser version.
+KEYS = {
+    "Alt-j": ("key_nextTab", "zen-next-tab"),
+    "Alt-k": ("key_prevTab", "key_previousTab", "zen-previous-tab"),
+    "Alt-Shift-j": ("key_moveTabForward", "zen-move-tab-down"),
+    "Alt-Shift-k": ("key_moveTabBackward", "zen-move-tab-up"),
+    "Alt-t": ("key_newNavigatorTab",),
+    "Alt-w": ("key_close",),
+    "Alt-Shift-t": ("key_undoCloseTab",),
+    "Alt-u": ("zen-reset-pinned-tab", "zen-pinned-tab-reset"),
+    "Alt-f": ("key_searchTabs", "zen-search-tabs"),
+    "Alt-p": ("zen-toggle-pin-tab", "key_pinTab"),
+    "Alt-m": ("key_toggleMute",),
+    "Alt-h": ("key_back", "goBackKb"),
+    "Alt-l": ("key_forward", "goForwardKb"),
+    "Alt-o": ("key_openLocation", "key_openLocation2", "focusURLBar"),
+    "Alt-Shift-o": ("key_openLocation2", "focusURLBar"),
+    "Alt-r": ("key_reload",),
+    "Alt-Shift-r": ("key_reload_skip_cache",),
+    "Alt-s": ("key_find",),
+    "Alt-y": ("zen-copy-url", "zen-copy-current-url"),
+    "Alt-n": ("key_newNavigator",),
+    "Alt-Shift-n": ("key_privatebrowsing",),
+    "Alt-q": ("key_closeWindow",),
+    "Ctrl-Alt-h": ("zen-workspace-backward", "zen-workspace-prev"),
+    "Ctrl-Alt-l": ("zen-workspace-forward", "zen-workspace-next"),
+    "Ctrl-Alt-Shift-j": ("zen-move-tab-to-previous-workspace",),
+    "Ctrl-Alt-Shift-k": ("zen-move-tab-to-next-workspace",),
+    "Alt-Shift-s": ("zen-workspace-switcher",),
+    "Alt-Shift-a": ("zen-new-workspace", "zen-workspace-new"),
+    "Alt-Shift-p": ("zen-toggle-essential", "zen-toggle-essentials"),
+    "Alt-Shift-g": ("zen-toggle-folder",),
+    "Alt-Shift-w": ("zen-unload-tab", "key_unloadTab"),
+    "Alt-a": ("zen-toggle-sidebar", "zen-compact-mode-toggle"),
+}
+for index in range(1, 10):
+    KEYS[f"Alt-{index}"] = (f"zen-essential-{index}", f"zen-select-essential-{index}")
+    KEYS[f"Ctrl-{index}"] = (f"zen-workspace-switch-{index}", f"zen-workspace-{index}")
+
+
+def chord(entry):
+    mods = entry.get("modifiers", {})
+    if entry.get("disabled") or mods.get("meta"):
+        return None
+    return (("Ctrl-" if mods.get("accel") or mods.get("control") else "")
+            + ("Alt-" if mods.get("alt") else "")
+            + ("Shift-" if mods.get("shift") else "")
+            + (entry.get("key") or "").lower())
+
+
+def remap(entries):
+    by_id = {entry["id"]: entry for entry in entries}
+    if len(by_id) != len(entries):
+        raise ValueError("Duplicate shortcut IDs")
+    targets = {}
+    for keys, ids in KEYS.items():
+        for action in ids:
+            # Ctrl+L is also a qutebrowser key. Keep the primary address
+            # shortcut on versions with only one location action.
+            if action in by_id and action not in targets and chord(by_id[action]) != "Ctrl-l":
+                targets[action] = keys
+                break
+    if not targets:
+        raise ValueError("No matching Zen actions")
+    for action, entry in by_id.items():
+        if action in targets:
+            keys = targets[action]
+            mods = entry.setdefault("modifiers", {})
+            mods.update(alt="Alt-" in keys, shift="Shift-" in keys,
+                        control="Ctrl-" in keys, meta=False, accel=False)
+            entry.update(key=keys.split("-")[-1], keycode="", disabled=False)
+        elif chord(entry) in targets.values():
+            print(f"Reassigned {chord(entry)} from {action}")
+            entry["disabled"] = True
+    return targets
+
+
+def default_profile():
+    root = Path.home() / ".zen"
+    ini = configparser.ConfigParser(interpolation=None)
+    ini.read(root / "profiles.ini")
+    defaults = {root / ini[name]["Default"] for name in ini
+                if name.startswith("Install") and ini[name].get("Default")}
+    if not defaults:
+        defaults = {root / ini[name]["Path"] for name in ini
+                    if name.startswith("Profile") and ini[name].get("Default") == "1"}
+    if len(defaults) != 1:
+        raise ValueError("Specify the Zen profile directory shown in about:profiles")
+    return defaults.pop()
+
+
+def apply(profile):
+    path = profile / "zen-keyboard-shortcuts.json"
+    if path.is_symlink():
+        raise ValueError("This profile's shortcuts are managed by a symlink")
+    if not path.is_file():
+        raise ValueError("In Zen, save a change in Settings → Keyboard Shortcuts, "
+                         "quit Zen and run zen-qute-shortcuts again")
+    original = path.read_bytes()
+    data = json.loads(original)
+    entries = data if isinstance(data, list) else data["shortcuts"]
+    if not isinstance(entries, list):
+        raise ValueError("Unknown Zen shortcut format")
+    before = json.dumps(entries)
+    targets = remap(entries)
+    if before != json.dumps(entries):
+        backup = path.with_suffix(".json.before-qute")
+        if not backup.exists():
+            with backup.open("xb") as output:
+                output.write(original)
+        with tempfile.TemporaryDirectory(dir=profile) as work:
+            tmp = Path(work) / path.name
+            tmp.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
+            tmp.chmod(0o600)
+            tmp.replace(path)
+    print("Zen shortcuts:", " ".join(targets.values()))
+    missing = [keys for keys in KEYS if keys not in targets.values()]
+    if missing:
+        print("Unavailable in this Zen profile:", " ".join(missing))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("profile", nargs="?", type=Path, help="Zen profile directory")
+    args = parser.parse_args()
+    if subprocess.run(["pgrep", "-u", str(os.getuid()), "-x", "zen(-beta)?(-bin)?"],
+                      stdout=subprocess.DEVNULL).returncode != 1:
+        parser.error("Quit Zen before changing shortcuts")
+    try:
+        apply(args.profile or default_profile())
+    except (KeyError, TypeError, AttributeError, ValueError, OSError, configparser.Error) as exc:
+        parser.error(str(exc))

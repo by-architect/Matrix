@@ -1,19 +1,18 @@
-# zen — the Zen web browser, the default for web pages and links when no
-# other browser module takes them.
+# zen — the default web browser for the desktop, links and web pages.
 #
 # How it works:
 #   1. Installs Zen from the zen-browser flake input (`package`; the host
 #      file may set a copy of it that goes through the VPN).
 #   2. Makes Zen (zen-beta.desktop) open web pages and http/https links,
-#      with lib.mkDefault: qutebrowser (apps/qutebrowser, defaultBrowser)
-#      takes them when it is imported too.
+#      unless programs.qutebrowser.defaultBrowser is explicitly enabled.
 #   3. With fct (apps/fct) imported, Zen installs fct's downloads add-on by
 #      itself, through its policies: every download is done by aria2c and
 #      shows in `fct status` and the bar. The add-on is not signed by
 #      Mozilla, so the policies also turn Zen's signature check off
 #      (xpinstall.signatures.required; Zen, unlike Firefox, honours it).
 #      Other add-ons are left as they are.
-#   4. The settings in user-js.nix are not loaded (the import is commented out).
+#   4. Run zen-qute-shortcuts with Zen closed to use qutebrowser keys.
+#      The command keeps a backup alongside the native shortcuts file.
 #
 # Use it:      import it in a host's home-manager.users.<user>: imports = [ …/modules/home-manager/apps/zen ];
 { lib, config, pkgs, inputs, system, ... }:
@@ -61,13 +60,17 @@ in
   config = {
     home.packages = [
       cfg.package
+      (pkgs.writeShellApplication {
+        name = "zen-qute-shortcuts";
+        runtimeInputs = [ pkgs.python3 pkgs.procps ];
+        text = ''exec python3 -I ${./shortcuts.py} "$@"'';
+      })
     ];
 
-    # imports = [ ./user-js.nix ];
+    home.sessionVariables.BROWSER = lib.mkDefault "zen-beta";
 
     xdg.mimeApps = {
       enable = true;
-      # mkDefault: a browser that wants these (qutebrowser) wins.
       defaultApplications = lib.mapAttrs (_: lib.mkDefault) {
         "text/html" = "zen-beta.desktop";
         "text/xml" = "zen-beta.desktop";
@@ -77,10 +80,5 @@ in
         "x-scheme-handler/https" = "zen-beta.desktop";
       };
     };
-
-    # home.file.".zen" = {
-    #   source = ./config;
-    #   recursive = true;
-    # };
   };
 }
