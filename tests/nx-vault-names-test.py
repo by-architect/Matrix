@@ -705,7 +705,10 @@ class VaultNames(unittest.TestCase):
            assert phone.systemd.services.logos-calls.serviceConfig.DynamicUser;
            assert !(phone.systemd.services.logos-calls.serviceConfig ? LoadCredential);
            assert phone.systemd.services.logos-dial.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/dial.py";
-           assert phone.environment.etc."omalauncher/widgets/logos-search.owl".text != "";
+           assert lib.hasPrefix "app " phone.environment.etc."omalauncher/widgets/logos-search.owl".text;
+           assert lib.hasPrefix "face " phone.environment.etc."omalauncher/widgets/logos-entry.owl".text;
+           assert phone.systemd.services.logos-control.serviceConfig.StateDirectory == "logos-control";
+           assert phone.systemd.services.logos-control.serviceConfig.StateDirectoryMode == "0700";
            assert phone.environment.etc."omalauncher/widgets/logos-matrix.owl".text != "";
            assert phone.systemd.services.logos-hub.serviceConfig.DynamicUser;
            assert phone.systemd.services.logos-fleet.serviceConfig.User == "example";
@@ -719,7 +722,7 @@ class VaultNames(unittest.TestCase):
            assert lib.hasInfix "nebuchadnezzar ssh-ed25519 EXAMPLE" phone.environment.etc."logos-tasks/known_hosts".text;
            assert !(phone.systemd.services.logos-hub.serviceConfig ? LoadCredential);
            assert phone.environment.etc."logos-tasks/agenda.py".text != "";
-           assert phone.environment.etc."logos-tasks/launch.py".text != "";
+           assert lib.hasInfix "dev.nixup.manager/.terminal.TerminalActivity" phone.environment.etc."logos-tasks/launch.py".text;
            assert lib.all (file: phone.environment.etc."logos-tasks/${file}.py".text != "") [ "dial" "calls" "pairing" ];
            assert phone.systemd.services.logos-home.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/home.py";
            assert !(lib.hasInfix "/private/sample" (builtins.toJSON phone.environment.etc));

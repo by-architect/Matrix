@@ -11,4 +11,4 @@ face = "logos.owl"
 face = "logos-apps.owl"
 
 [[page]]
-face = "logos-search.owl"
+face = "logos-entry.owl"

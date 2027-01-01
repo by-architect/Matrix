@@ -13,7 +13,7 @@ from fleet import terminal
 from local import CONFIG, account, ask, serve
 
 ADDRESS = b"\0matrix.logos.terminal"
-MANAGER = "dev.nixup.manager"
+TERMINAL = "dev.nixup.manager/.terminal.TerminalActivity"
 _lock = threading.Lock()
 _pending = None
 
@@ -21,26 +21,20 @@ _pending = None
 def launch(config, host, session):
     global _pending
     terminal(config, host, session)  # Validate before waking the app.
+    # Nixup exports two LAUNCHER activities. Only the terminal runs nixup-shell.
+    # Block a fast shell's claim until Android has accepted the launch.
     with _lock:
-        selection = (time.monotonic() + 30, host, session)
-        _pending = selection
-    try:
-        # Prefer a dedicated terminal activity where the installed version has
-        # one. Otherwise let the user open the terminal from the manager.
-        for args in (("-n", MANAGER + "/.TerminalActivity"),
-                     ("-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", MANAGER)):
-            try:
-                output = android("/system/bin/cmd", "activity", "start-activity", "--user", "0", *args)
-            except (OSError, subprocess.CalledProcessError):
-                continue
-            if "Starting: Intent" in output and "Error" not in output:
-                return {"opened": True}
-        raise OSError
-    except (OSError, subprocess.SubprocessError):
-        with _lock:
-            if _pending is selection:
-                _pending = None
-        raise
+        _pending = None
+        try:
+            output = android("/system/bin/cmd", "activity", "start-activity", "--user", "0",
+                             "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER",
+                             "-n", TERMINAL)
+            if "Starting: Intent" not in output or "Error" in output:
+                raise OSError
+        except (OSError, subprocess.SubprocessError):
+            return dict(error="Could not open Nixup Terminal. Check that it is installed and enabled.")
+        _pending = (time.monotonic() + 30, host, session)
+        return {"opened": True}
 
 
 def claim(data):
@@ -51,8 +45,14 @@ def claim(data):
             return {}
         report = android("/system/bin/dumpsys", "activity", "activities")
         top = re.findall(r"(?m)^ *(?:topResumedActivity|mTopResumedActivity)[:=] *(.*)$", report)
-        if lock_state(report) != b"unlocked" or len(top) != 1 or not re.match(
-                r"ActivityRecord\{\S+ +u0 +dev\.nixup\.manager/", top[0]):
+        if lock_state(report) != b"unlocked":
+            return {}
+        if len(top) != 1 or not re.match(
+                r"ActivityRecord\{\S+ +u0 +dev\.nixup\.manager/(?:dev\.nixup\.manager)?\.terminal\.TerminalActivity[ }]", top[0]):
+            # On cold start /etc/zshrc can run before Android updates focus.
+            return {"waiting": True}
+        if time.monotonic() > _pending[0]:
+            _pending = None
             return {}
         _, host, session = _pending
         _pending = None
@@ -63,7 +63,7 @@ def listen():
     serve(ADDRESS, lambda: account().pw_uid, claim)
 
 
-def connect():
+def connect(*, auto=False):
     if not os.isatty(0) or any(os.environ.get(k) for k in ("SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY")):
         return "Use the local terminal in Nixup."
     try:
@@ -82,7 +82,18 @@ def connect():
             os.environ.update(HOME=user.pw_dir, USER=user.pw_name, LOGNAME=user.pw_name)
             os.chdir(user.pw_dir)
         selected = ask(ADDRESS, 0, {})
+        for _ in range(5):
+            if not selected.get("waiting"):
+                break
+            time.sleep(0.2)
+            selected = ask(ADDRESS, 0, {})
+        if selected.get("waiting"):
+            return "Keep Nixup Terminal in front and run logos-connect again."
+        if selected.get("error"):
+            return "Nixup could not verify the terminal. Run logos-connect to retry."
         if not selected.get("host"):
+            if auto:
+                return None
             return "No active selection. Choose ssh or tmux in Search, then return to Nixup within 30 seconds."
         argv = terminal(config, selected["host"], selected["session"])
         os.execv(argv[0], argv)
@@ -91,6 +102,6 @@ def connect():
 
 
 if __name__ == "__main__":
-    message = connect()
-    if "--auto" not in sys.argv:
+    message = connect(auto="--auto" in sys.argv)
+    if message:
         print(message, file=sys.stderr)

@@ -54,9 +54,10 @@ in
       "widgets/logos-apps.owl" = lib.replaceStrings [ "    // @HOME_CARDS@" ]
         [ (lib.concatStringsSep "\n" config.programs.omalauncher.homeCards) ] (builtins.readFile ./logos-apps.owl);
       "widgets/logos-search.owl" = builtins.readFile ./logos-search.owl;
+      "widgets/logos-entry.owl" = builtins.readFile ./logos-entry.owl;
       "widgets/logos-matrix.owl" = builtins.readFile ./logos-matrix.owl;
       "home/layout.toml" = builtins.readFile ./layout.toml;
-      # Merge only the page and swipe-up settings into the launcher's style.
+      # Merge only the managed page and vertical swipe settings.
       "style/style.toml" = builtins.readFile ./style.toml;
     };
 
@@ -174,11 +175,14 @@ in
         };
       };
       logos-control = {
-        description = "Check foreground launcher actions and address Android media sessions";
+        description = "Check launcher actions and control Android media and Home shortcuts";
         wantedBy = [ "multi-user.target" ];
         after = [ "logos-hub.service" ];
         restartTriggers = changes [ "control.py" "local.py" "dial.py" "launch.py" "fleet.py" "peers.json" ];
         serviceConfig = {
+          StateDirectory = "logos-control";
+          StateDirectoryMode = "0700";
+          UMask = "0077";
           ExecStart = command "control";
           Restart = "on-failure";
           RestartSec = 5;

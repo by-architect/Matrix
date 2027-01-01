@@ -7,11 +7,34 @@ let
   fallback = ../modules/android/apps/kvaesitso;
   id = "dev.omalauncher";
   old = "de.mm20.launcher2.release";
+  repos = {
+    fdroid.de.mm20.launcher2.release = { _repo = "fdroid"; _id = old; };
+    fdroid.app.rufin.rufin = { _repo = "fdroid"; _id = "app.rufin.rufin"; };
+    byarchitect.com.byarchitect.linkstow = { _repo = "byarchitect"; _id = "com.byarchitect.linkstow"; };
+  };
   evaluate = modules: (import "${toString inputs.nixup}/nix/eval.nix" {
     inherit lib modules;
-    specialArgs.pkgs.fdroid.de.mm20.launcher2.release = { _repo = "fdroid"; _id = old; };
-    specialArgs.pkgs.fdroid.app.rufin.rufin = { _repo = "fdroid"; _id = "app.rufin.rufin"; };
-    specialArgs.pkgs.byarchitect.com.byarchitect.linkstow = { _repo = "byarchitect"; _id = "com.byarchitect.linkstow"; };
+    specialArgs.pkgs = repos;
+  }).config;
+  # Evaluate the actual service profile as well as the unpaired launcher.
+  paired = (import "${toString inputs.nixup}/nix/eval.nix" {
+    inherit lib;
+    inherit (inputs) nixpkgs;
+    modules = [ preset {
+      nixpkgs.overlays = [ (_: _: repos) ];
+      android.backup = {
+        repository = "/storage/emulated/0/Backup";
+        passwordFile = "/data/adb/nixup/secrets/test-password";
+      };
+      services.caldav = {
+        enable = true;
+        accounts.nextcloud = {
+          url = "https://example.invalid/remote.php/dav";
+          userName = "example";
+          passwordFile = "/data/adb/nixup/secrets/caldav-nextcloud";
+        };
+      };
+    } ];
   }).config;
   cfg = evaluate [
     {
@@ -51,11 +74,15 @@ assert lib.all (name: (withFiles example).environment.etc."omalauncher/${name}".
 assert lib.all rejected [ "../a" "widgets/../test.owl" "/widgets/file.owl" "home/other.toml" ];
 assert lib.sort builtins.lessThan (map (file: file.target) files) == [
   "omalauncher/home/layout.toml" "omalauncher/style/style.toml"
-  "omalauncher/widgets/logos-apps.owl" "omalauncher/widgets/logos-matrix.owl"
+  "omalauncher/widgets/logos-apps.owl" "omalauncher/widgets/logos-entry.owl"
+  "omalauncher/widgets/logos-matrix.owl"
   "omalauncher/widgets/logos-search.owl" "omalauncher/widgets/logos.owl"
 ];
 assert lib.all (file: file.text == cfg.programs.omalauncher.files.${lib.removePrefix "omalauncher/" file.target}) files;
 assert !(cfg.systemd.services ? logos-tasks);
+assert paired.system.build.profile.android.units.logos-control.stateDirectories == [ "logos-control" ];
+assert paired.system.build.profile.android.units.logos-control.directoryModes.State == "0700";
+assert launcherFiles paired == files;
 assert phone.apps.${id}.defaultFor == [ "home" ];
 assert (phone.apps.${old}.defaultFor or []) == [];
 assert lib.sort builtins.lessThan phone.packages.fdroid == [ "app.rufin.rufin" old ];

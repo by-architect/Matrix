@@ -20,6 +20,9 @@ STYLE = "style.toml"
 STYLE_BACKUP = ".style.before-matrix"
 APPS = "logos-apps.owl"
 SEARCH = "logos-search.owl"
+ENTRY = "logos-entry.owl"
+DOWN_BACKUP = ".style.before-notifications"
+DOWN_KEYS = ("swipe-down", "swipe-down-left", "swipe-down-right")
 SEARCH_BACKUP = ".style.before-drawer"
 FACE_BACKUP = ".style.before-search"
 RECENTS_BACKUP = ".style.before-recents"
@@ -126,14 +129,16 @@ def merge_style(current, source, table, keys):
     return result.encode()
 
 
-def page_style(current, source, gestures=None):
+def page_style(current, source, gestures=None, down=None):
     result = merge_style(current, source, "home", PAGE_KEYS)
     if gestures is not None:
         result = merge_style(result, gestures, "gestures", ("swipe-up",))
+    if down is not None:
+        result = merge_style(result, down, "gestures", DOWN_KEYS)
     return result
 
 
-def install(tasks, apps, search, matrix, layout, page_settings, root=APP):
+def install(tasks, apps, search, entry, matrix, layout, page_settings, root=APP):
     with directory(root) as app, directory("files", app) as files, \
             directory("home", files) as home, directory("widgets", files) as widgets, \
             directory("style", files) as style:
@@ -143,7 +148,10 @@ def install(tasks, apps, search, matrix, layout, page_settings, root=APP):
             raise FileNotFoundError("Waiting for Omalauncher to initialize")
         if max(len(original), len(current)) > 1024 * 1024:
             raise ValueError("Unexpected Home configuration size")
-        updated = page_style(current, page_settings, page_settings)
+        updated = page_style(current, page_settings, page_settings, page_settings)
+        first_entry = read(style, DOWN_BACKUP) is None
+        if first_entry and read(widgets, ENTRY) is not None:
+            raise FileExistsError("Refusing to overwrite an unmanaged search entry")
         if read(home, MATRIX_MARKER) is None and read(widgets, MATRIX) is not None:
             raise FileExistsError("Refusing to overwrite an unmanaged Matrix page")
         first_search = read(style, SEARCH_BACKUP) is None
@@ -166,7 +174,11 @@ def install(tasks, apps, search, matrix, layout, page_settings, root=APP):
         # Earlier presets left the recent apps strip under the user's control.
         if read(style, RECENTS_BACKUP) is None:
             publish(style, RECENTS_BACKUP, current)
+        # The right-hand entry face and swipe-down overrides arrived together.
+        if first_entry:
+            publish(style, DOWN_BACKUP, current)
         publish(widgets, SEARCH, search)
+        publish(widgets, ENTRY, entry)
         publish(widgets, APPS, apps)
         publish(widgets, TASKS, tasks)
         publish(home, MATRIX_MARKER, b"1")
@@ -194,14 +206,21 @@ def restore(root=APP):
             if before is not None:
                 current = read(style, STYLE)
                 search = read(style, SEARCH_BACKUP)
+                down = read(style, DOWN_BACKUP)
                 recents = read(style, RECENTS_BACKUP)
                 if recents is not None and recents != before:
                     before = merge_style(before, recents, "home", ("recent-apps",))
                 # Restore the exact original unless other style settings changed.
-                if current and (page_style(before, current, current if search is not None else None) != current
-                                or (search is not None and search != before)):
-                    before = page_style(current, before, search)
+                if current and (page_style(before, current, current if search is not None else None,
+                                           current if down is not None else None) != current
+                                or (search is not None and search != before)
+                                or (down is not None and down != before)):
+                    before = page_style(current, before, search, down)
                 publish(style, STYLE, before)
+                if down is not None:
+                    if read(widgets, ENTRY) is not None:
+                        os.unlink(ENTRY, dir_fd=widgets)
+                    os.unlink(DOWN_BACKUP, dir_fd=style)
                 if recents is not None:
                     os.unlink(RECENTS_BACKUP, dir_fd=style)
                 if search is not None:
@@ -247,6 +266,7 @@ if __name__ == "__main__":
         template = (sources / "widgets" / TASKS).read_bytes()
         apps = (sources / "widgets" / APPS).read_bytes()
         search = (sources / "widgets" / SEARCH).read_bytes()
+        entry = (sources / "widgets" / ENTRY).read_bytes()
         matrix = (sources / "widgets" / MATRIX).read_bytes()
         layout = (sources / "home/layout.toml").read_bytes()
         page_settings = (sources / "style" / STYLE).read_bytes()
@@ -260,7 +280,7 @@ if __name__ == "__main__":
                     hub = read(state, "pair")
                 if pair and calls and hub:
                     install(render(template, pair), client(apps, hub, "apps"),
-                            client(render(search, calls), hub, "search"), client(matrix, hub, "matrix"),
+                            client(render(search, calls), hub, "search"), entry, client(matrix, hub, "matrix"),
                             layout, page_settings)
                     break
             except FileNotFoundError:
