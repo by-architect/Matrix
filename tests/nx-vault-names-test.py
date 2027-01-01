@@ -685,7 +685,15 @@ class VaultNames(unittest.TestCase):
            assert phone.environment.etc."omalauncher/widgets/logos-apps.owl".text != "";
            assert phone.environment.etc."omalauncher/style/style.toml".text != "";
            assert phone.environment.etc."omalauncher/home/layout.toml".text != "";
+           assert phone.android.apps."dev.omalauncher".permissions == {
+             contacts = true; phone = true; microphone = false; callLogs = false;
+           };
            assert phone.systemd.services.logos-tasks.serviceConfig.DynamicUser;
+           assert phone.systemd.services.logos-calls.serviceConfig.DynamicUser;
+           assert !(phone.systemd.services.logos-calls.serviceConfig ? LoadCredential);
+           assert phone.systemd.services.logos-dial.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/dial.py";
+           assert phone.environment.etc."omalauncher/widgets/logos-search.owl".text != "";
+           assert lib.all (file: phone.environment.etc."logos-tasks/${file}.py".text != "") [ "dial" "calls" "pairing" ];
            assert phone.systemd.services.logos-home.serviceConfig.ExecStart == "/python/bin/python3 -I -B /etc/logos-tasks/home.py";
            assert !(lib.hasInfix "/private/sample" (builtins.toJSON phone.environment.etc));
            assert lib.hasInfix "aiohttp:cryptography" phone.environment.etc."logos-tasks/bridge.py".text;

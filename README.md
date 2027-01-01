@@ -2209,7 +2209,21 @@ findmnt --fstab --evaluate -M /mnt/empty-ssd -o SOURCE,TARGET,FSTYPE
 lsblk -o NAME,SIZE,FSTYPE,UUID,PARTUUID,MOUNTPOINTS
 ```
 
-The script never formats disks. If you choose ext4, preserve the partition table, format only the verified unmounted partition and mount it manually at the old location. The partition UUID stays the same. Set `old_uuid` and `partuuid` to the recorded values in your shell. Append `--from-ntfs "$old_uuid" "$partuuid"` to the preview and apply commands below, including retries. Matrix checks both IDs and saves the new filesystem UUID after verification. The script leaves `lost+found` alone and creates `Musics` for the Matrix user. A fresh filesystem requires a full copy.
+For a dedicated NTFS SSD, leave the partition unmounted. From the development checkout on nebuchadnezzar, run the following with its original mount point from `fstab`. Keep the terminal open for the copy and verification.
+
+```sh
+bash scripts/prepare-music-ssd.sh --on-mjolnir /mnt/empty-ssd
+```
+
+SSH runs both scripts in a private temporary directory on mjolnir. The remote shell removes the copies on exit, including cancellation and errors. The resumable disk IDs stay in the state directory. If both scripts are already in the checkout on mjolnir, run them there directly.
+
+```sh
+bash scripts/prepare-music-ssd.sh /mnt/empty-ssd
+```
+
+**Confirming the erase deletes everything on that NTFS partition.** The preparation script checks the original music disk, verifies the NTFS UUID and tests 2 GiB of reads. A short read test cannot guarantee a reliable USB connection. If `mkfs.ext4` is missing, the script gets `e2fsprogs` from Nix for this run without changing the system profile. The script asks for the displayed UUID before formatting the partition as ext4. It records the partition ID and new filesystem UUID under `~/.local/state/matrix/music-ssd`, mounts the disk, previews the settings, pauses music downloads and runs the verified copy. Repeat the command after interruption. It reuses the recorded ext4 volume. After success, go directly to the unmount and build step below.
+
+For manual preparation, `music-ssd.py` itself never formats disks. Preserve the partition table and mount the new ext4 filesystem manually at the old location. Set `old_uuid` and `partuuid` to the recorded values in your shell. Append `--from-ntfs "$old_uuid" "$partuuid"` to the preview and apply commands below, including retries. Matrix checks both IDs and saves the new filesystem UUID after verification. The script leaves `lost+found` alone and creates `Musics` for the Matrix user. A fresh filesystem requires a full copy.
 
 Leave the SSD mounted for both the preview and the copy. If its current path is already in `fstab`, the script disables that mount in `main/host` for the next build and keeps the hardware file intact. It updates matching entries in the automount, ownership and recovery drive lists. A conflicting mount point or multiple entries for the partition stop the migration before copying.
 
@@ -2452,15 +2466,25 @@ programs.omalauncher.files = {
 
 The base module stages these sources in Nixup's `/etc/omalauncher`. Keep secrets out of the profile.
 
-### Nextcloud tasks on Logos
+### Home search on Logos
 
-With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right to see Nextcloud Tasks full screen on the left. The right page is empty. The drawer, controls, wallpapers and fallback launcher stay available. Neither page needs Arch.
+With `services.caldav.enable` and `services.caldav.accounts.nextcloud` configured, the Logos preset applies the layout after unlock and the first launch of Omalauncher. Home opens on the center page. Swipe right for Nextcloud Tasks on the left or swipe left for [Search](modules/android/apps/omalauncher/logos-search.owl) on the right. All three pages run without Arch.
 
-The [Apps widget](modules/android/apps/omalauncher/logos-apps.owl) keeps three rows in a fixed order. The other shortcuts use apps already configured on Logos.
+The [Apps card](modules/android/apps/omalauncher/logos-apps.owl) sits at the top of Home with wallpaper below. Omalauncher 2.5 puts the native prompt bar on every page of tiles. The preset uses a fixed card on a custom page to hide that bar, the agent and microphone buttons, and recent apps. The card keeps the three shortcut rows and cannot be dragged or resized.
 
 1. Aurora Store, F-Droid, Neo Store, Nixup, App Manager, Operator
-2. Dejavu, Linkstow, Element, Element X
-3. Documents (ONLYOFFICE), Nextcloud, Rufin
+2. Dejavu, Element, Element X
+3. Documents (ONLYOFFICE), Nextcloud, Rufin, Linkstow
+
+Search opens a full-screen view and requests keyboard focus after a short pause on the right page. Back or ✕ closes the view. If you return quickly, tap **Search apps and contacts** to reopen it. Type an app name and press Enter to open the highlighted match. Swipe-up search is disabled. The preset denies microphone and call log access.
+
+Type `call ` with a trailing space to browse all phone contacts supplied by Omalauncher (up to 5,000). Enter alone at this point does nothing. Continue typing a name or digits to highlight the closest match. **Enter or the keyboard's Send key immediately calls the highlighted number, even if several contacts match.** For a name with multiple numbers, the first saved number is highlighted. Tap any displayed number to call it directly.
+
+To check a match without dialing, tap **Test only**. A successful check says **Ready. No call placed.** It verifies the saved number, permissions, lock state, foreground app and availability of a call handler. This check is optional.
+
+Omalauncher 2.5 allows its own direct call action only on a tap or long press. For Enter, Nixup runs `logos-calls` as a separate user on `127.0.0.1:18762` with its own HTTPS pairing. Search stays on the phone. Only a call or test sends the selected contact ID and number to this local service. The root worker `logos-dial` accepts requests over a local Unix socket from that service's UID. It checks the launcher's Contacts and Phone grants and reads user 0's contacts database. Android must report the phone unlocked and Omalauncher in front before the worker requests `ACTION_CALL`. It rejects stale requests, service codes and numbers outside 7–15 digits. Calls have an eight-second cooldown and never retry automatically. Android may still ask which SIM to use.
+
+### Nextcloud tasks on Logos
 
 - Tap the list heading to switch lists. Type a title and press **Add** or Return.
 - Tap a title to edit it. Choose **Save**, **Cancel** or **Delete**. Deletion needs a second tap.
@@ -2468,11 +2492,11 @@ The [Apps widget](modules/android/apps/omalauncher/logos-apps.owl) keeps three r
 - The widget checks Nextcloud every 15 seconds while active. Pull down or tap **Refresh** for an immediate check. Changes go straight to CalDAV. Other clients, including jtx Board, keep their own sync schedules.
 - Offline, the widget keeps the last result in memory. It does not queue writes. If the server did not confirm a change, refresh before retrying. If a task changed elsewhere, cancel the edit and reopen it.
 
-Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs the private widget copy with the local HTTPS certificate and a token. **Do not share the installed OWL file.** Share the template from this checkout instead.
+Nixup runs `logos-tasks` as a separate user. It gets the existing account password through `LoadCredential` and serves the widget only on `127.0.0.1:18761`. The installer pairs each private client with its own local HTTPS certificate and token. **Keep the installed Search and Tasks OWL files private.** Share the templates from this checkout.
 
 In a root Nixup shell, use `logos-tasks lists` and `logos-tasks list LIST_ID` to check the connection. Run `logos-tasks --help` for the write commands. A task ID identifies one version of one task. List it again after each change.
 
-Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout and page preferences in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
+Omalauncher keeps widgets omitted from the layout. The installer moves the five stock tiles to `widgets/.removed/logos/` and saves the original layout, page preferences and swipe-up gesture in the app's files. Run `logos-home-restore` from the root Nixup shell to restore them before removing the preset. A subsequent start of the installer reapplies the preset while it remains configured.
 
 </details>
 

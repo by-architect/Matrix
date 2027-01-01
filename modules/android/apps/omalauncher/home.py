@@ -1,6 +1,7 @@
 """Install the managed Home files after Android user 0 has unlocked."""
 
 from contextlib import contextmanager
+import json
 import os
 from pathlib import Path
 import re
@@ -17,8 +18,12 @@ LAYOUT = "layout.toml"
 STYLE = "style.toml"
 STYLE_BACKUP = ".style.before-matrix"
 APPS = "logos-apps.owl"
+SEARCH = "logos-search.owl"
+SEARCH_BACKUP = ".style.before-drawer"
+FACE_BACKUP = ".style.before-search"
+RECENTS_BACKUP = ".style.before-recents"
 TASKS = "logos.owl"
-PAGE_KEYS = ("home-page", "empty-page-left", "empty-page-right")
+PAGE_KEYS = ("home-page", "empty-page-left", "empty-page-right", "recent-apps")
 DIRECTORY = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
 
 
@@ -89,9 +94,9 @@ def move(source, target, names):
         os.rename(name, name, src_dir_fd=source, dst_dir_fd=target)
 
 
-def page_style(current, source):
-    """Replace only the three page preferences, leaving other style edits intact."""
-    settings = tomllib.loads(source.decode()).get("home", {})
+def merge_style(current, source, table, keys):
+    """Replace the managed settings, leaving other style edits intact."""
+    settings = tomllib.loads(source.decode()).get(table, {})
     lines = []
     section = ""
     start = None
@@ -99,17 +104,17 @@ def page_style(current, source):
         key = line.split("=", 1)[0].strip()
         if key.startswith("["):
             section = key.split("#", 1)[0].strip()
-            if section == "[home]":
+            if section == f"[{table}]":
                 start = len(lines) + 1
                 if not line.endswith("\n"):
                     line += "\n"
-        if (section == "[home]" and key in PAGE_KEYS) or (
-                not section and key.startswith("home.") and key[5:] in PAGE_KEYS):
+        if (section == f"[{table}]" and key in keys) or (
+                not section and key.startswith(table + ".") and key[len(table)+1:] in keys):
             continue
         lines.append(line)
-    values = [f"{key} = {str(settings[key]).lower()}\n" for key in PAGE_KEYS if key in settings]
+    values = [f"{key} = {json.dumps(settings[key], ensure_ascii=False)}\n" for key in keys if key in settings]
     if start is None and values:
-        lines.append("\n[home]\n")
+        lines.append(f"\n[{table}]\n")
         start = len(lines)
     if start is not None:
         lines[start:start] = values
@@ -118,7 +123,14 @@ def page_style(current, source):
     return result.encode()
 
 
-def install(tasks, apps, layout, page_settings, root=APP):
+def page_style(current, source, gestures=None):
+    result = merge_style(current, source, "home", PAGE_KEYS)
+    if gestures is not None:
+        result = merge_style(result, gestures, "gestures", ("swipe-up",))
+    return result
+
+
+def install(tasks, apps, search, layout, page_settings, root=APP):
     with directory(root) as app, directory("files", app) as files, \
             directory("home", files) as home, directory("widgets", files) as widgets, \
             directory("style", files) as style:
@@ -128,7 +140,10 @@ def install(tasks, apps, layout, page_settings, root=APP):
             raise FileNotFoundError("Waiting for Omalauncher to initialize")
         if max(len(original), len(current)) > 1024 * 1024:
             raise ValueError("Unexpected Home configuration size")
-        updated = page_style(current, page_settings)
+        updated = page_style(current, page_settings, page_settings)
+        first_search = read(style, SEARCH_BACKUP) is None
+        if first_search and read(widgets, SEARCH) is not None:
+            raise FileExistsError("Refusing to overwrite an unmanaged search page")
         # Phones with the old tasks-only preset already have a layout backup.
         first_apps_install = read(style, STYLE_BACKUP) is None
         if first_apps_install and read(widgets, APPS) is not None:
@@ -139,13 +154,24 @@ def install(tasks, apps, layout, page_settings, root=APP):
             publish(home, BACKUP, original)
         if first_apps_install:
             publish(style, STYLE_BACKUP, current)
+        # The full-screen preset already saved the user's original swipe-up.
+        previous = read(style, FACE_BACKUP)
+        if first_search:
+            publish(style, SEARCH_BACKUP, current if previous is None else previous)
+        # Earlier presets left the recent apps strip under the user's control.
+        if read(style, RECENTS_BACKUP) is None:
+            publish(style, RECENTS_BACKUP, current)
+        publish(widgets, SEARCH, search)
         publish(widgets, APPS, apps)
         publish(widgets, TASKS, tasks)
         with archive(widgets) as saved:
             move(widgets, saved, STOCK)
+            if previous is not None:
+                move(widgets, saved, ("logos-blank.owl",))
+                os.unlink(FACE_BACKUP, dir_fd=style)
         publish(style, STYLE, updated)
         # Omalauncher debounces OWL changes for 200 ms. Let it register the
-        # new widget and the change from tile to face before reading the layout.
+        # new faces and the change from tile to face before reading the layout.
         if original != layout:
             time.sleep(1)
         publish(home, LAYOUT, layout)
@@ -160,10 +186,21 @@ def restore(root=APP):
             before = read(style, STYLE_BACKUP)
             if before is not None:
                 current = read(style, STYLE)
+                search = read(style, SEARCH_BACKUP)
+                recents = read(style, RECENTS_BACKUP)
+                if recents is not None and recents != before:
+                    before = merge_style(before, recents, "home", ("recent-apps",))
                 # Restore the exact original unless other style settings changed.
-                if current and page_style(before, current) != current:
-                    before = page_style(current, before)
+                if current and (page_style(before, current, current if search is not None else None) != current
+                                or (search is not None and search != before)):
+                    before = page_style(current, before, search)
                 publish(style, STYLE, before)
+                if recents is not None:
+                    os.unlink(RECENTS_BACKUP, dir_fd=style)
+                if search is not None:
+                    if read(widgets, SEARCH) is not None:
+                        os.unlink(SEARCH, dir_fd=widgets)
+                    os.unlink(SEARCH_BACKUP, dir_fd=style)
                 if read(widgets, APPS) is not None:
                     os.unlink(APPS, dir_fd=widgets)
                 os.unlink(STYLE_BACKUP, dir_fd=style)
@@ -178,7 +215,7 @@ def restore(root=APP):
 
 def render(template, pair):
     if not re.fullmatch(rb"[0-9a-f]{64} [0-9a-f]{64}", pair or b""):
-        raise ValueError("Invalid local task pairing")
+        raise ValueError("Invalid local launcher pairing")
     pin, token = pair.split()
     return template.replace(b"@PIN@", pin).replace(b"@TOKEN@", token)
 
@@ -190,14 +227,17 @@ if __name__ == "__main__":
         sources = Path("/etc/omalauncher")
         template = (sources / "widgets" / TASKS).read_bytes()
         apps = (sources / "widgets" / APPS).read_bytes()
+        search = (sources / "widgets" / SEARCH).read_bytes()
         layout = (sources / "home/layout.toml").read_bytes()
         page_settings = (sources / "style" / STYLE).read_bytes()
         while True:
             try:
                 with directory("/var/lib/logos-tasks") as state:
                     pair = read(state, "pair")
-                if pair:
-                    install(render(template, pair), apps, layout, page_settings)
+                with directory("/var/lib/logos-calls") as state:
+                    calls = read(state, "pair")
+                if pair and calls:
+                    install(render(template, pair), apps, render(search, calls), layout, page_settings)
                     break
             except FileNotFoundError:
                 pass  # Service startup, first unlock or first launch.

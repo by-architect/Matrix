@@ -433,6 +433,8 @@ EVERY_MACHINE_SETTINGS = r'''
   # After mounting a music disk by UUID, choose its artist tree in storage-manager.
   # Example for the home module: services.storage-manager.music.artistsPath = "/mnt/ssd/Musics/Artists";
   # For the one-time copy on mjolnir, see scripts/music-ssd.py and the README.
+  # The optional ext4 preparation step erases the selected NTFS partition after confirmation.
+  # From the development checkout, run bash scripts/prepare-music-ssd.sh --on-mjolnir /mnt/empty-ssd.
   # In matrix/system/security-manager, set "proton-key-vault" to "key-wireguard-proton-demo"
   # to use that vault item for automatic Proton VPN on untrusted Wi-Fi.
   # Store the full Proton .conf in the item's hidden config field. A key pair alone lacks the endpoint.
