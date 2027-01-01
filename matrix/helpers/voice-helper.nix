@@ -10,8 +10,12 @@
 #   3. A phone's side is fixed by its own config (modules/android/services/mpd):
 #      MPD's Snapcast output on port 1704, MPD itself on 6600, both reached at
 #      the phone's tailnet address; MPD's outputs are named Phone and Snapcast.
-{ }:
-
+{ vault ? import ./vault.nix { optional = true; } }:
+let
+  # Older phones have no module records. Respect a phone's explicit
+  # cutover on every peer, including the assistant device socket.
+  hasMpd = host: (vault.hostSettings host).modules."modules/android/services/mpd".enabled or true;
+in
 {
   # Under the user's home.
   dir = ".local/state/matrix/voice";
@@ -20,4 +24,8 @@
 
   phonePort = 1704;
   mpdPort = 6600;
+  inherit hasMpd;
+  # An inherited host expression can resolve to an IP only at build time.
+  allowsMpd = address: !(builtins.any (host: !hasMpd host &&
+    (host == address || (vault."host-${host}".ip or null) == address)) vault.hostNames);
 }

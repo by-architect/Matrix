@@ -8,6 +8,16 @@
 #      An imported app is on. A host sets only what it changes:
 #        services.<app>.port = 8020;
 #
+# Import ../../modules/server/music-gateway after mounting the music SSD.
+# The library owner runs Storage Manager. Pick the Navidrome logins allowed
+# to request missing tracks from a player with OpenSubsonic server search.
+#   services.music-gateway = {
+#     user = "riley";
+#     library = "/mnt/local-storage-ssd/Musics";
+#     requestUsers = [ "listener" ];
+#   };
+# Use Tailscale Serve on HTTPS port 4534 for players. The admin UI stays on loopback.
+#
 # Example for a host with T3 Code project shells:
 #   services.t3code.projectHosts = [ "workstation" ];
 # Include the local host name. The project image loads after activation
@@ -427,6 +437,13 @@ in
 # services.metabase.image = "metabase/metabase:latest";   # Container image
 # services.metabase.port = 8015;                          # Host port Metabase's web UI is published on
 # services.metabase.user = …;                             # The user Metabase's folders belong to, who may also use docker without…
+#
+# ---- modules/server/music-gateway --------------------------------------
+# Navidrome and MusicBrainz search over Tailscale
+# services.music-gateway.httpsPort = 4534;                # Tailscale Serve HTTPS port for OpenSubsonic clients
+# services.music-gateway.library = "/mnt/local-storage-ssd/Musics";  # Music directory immediately below a dedicated mount with Artists and…
+# services.music-gateway.requestUsers = [ ];              # Navidrome logins allowed to search MusicBrainz and request missing tracks
+# services.music-gateway.user = …;                        # Library owner who runs the isolated Storage Manager worker
 #
 # ---- modules/server/n8n ------------------------------------------------
 # A web app for building automations ("workflows")

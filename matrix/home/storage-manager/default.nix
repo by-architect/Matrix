@@ -26,6 +26,9 @@ let
   music = cfg.music;
   mirror = music.mirror;
   lists = music.lists;
+  voice = import ../../helpers/voice-helper.nix { };
+  useMpd = music.mpd.enable && voice.allowsMpd music.mpd.host;
+  mirrorMpd = mirror.mpd.host != "" && voice.allowsMpd mirror.mpd.host;
 
   bit = b: if b then "1" else "0";
 
@@ -246,6 +249,7 @@ let
         items = [
           { action = "search \"<name>\""; desc = "Search Deezer then YouTube, pick from the list, download and file it"; }
           { action = "install <link>..."; desc = "Install Deezer tracks, albums, playlists or artists, or YouTube videos; a playlist is also written to the playlists folder"; }
+          { action = "fetch <deezer|youtube> <id> <dir>"; desc = "Fetch one track to an empty staging folder without changing the library"; }
           { action = "index"; desc = "Re-read the library so the installed marks are current"; }
           { action = "pull"; desc = "Pick music on the machine that holds it and copy it here, same path"; }
           { action = "status"; desc = "Every path this tool uses, and whether it answers"; }
@@ -294,7 +298,7 @@ let
 
     paths = [
       { name = "install to"; path = music.artistsPath; desc = "Artist/Album/Track — a track goes under the first artist named"; }
-      { name = "library"; path = if music.mpd.enable then "mpd://${music.mpd.host}:${toString music.mpd.port}" else lib.concatStringsSep ", " music.libraryPaths; desc = "Read to decide what you already own"; }
+      { name = "library"; path = if useMpd then "mpd://${music.mpd.host}:${toString music.mpd.port}" else lib.concatStringsSep ", " music.libraryPaths; desc = "Read to decide what you already own"; }
       { name = "index"; path = music.indexPath; desc = "That read, cached — rebuilt by `sm music index`"; }
       { name = "health"; path = music.healthPath; desc = "The last `check-songs` report"; }
       { name = "decoded"; path = music.deepCachePath; desc = "What --deep has already checked, so it need not check it twice"; }
@@ -441,7 +445,7 @@ let
       SM_FIND_EXPR="${findExpr}"
       SM_FIND_ARGS=( ${findArgs} )
 
-      SM_MPD_ENABLE="${if music.mpd.enable then "1" else "0"}"
+      SM_MPD_ENABLE="${bit useMpd}"
       SM_MPD_HOST="${music.mpd.host}"
       SM_MPD_PORT="${toString music.mpd.port}"
       SM_MPD_PASSWORD="${music.mpd.password}"
@@ -477,7 +481,7 @@ let
       SM_MIRROR_MAX_DELETE="${toString mirror.maxDelete}"
       SM_MIRROR_VERIFY_EVERY="${toString mirror.compareEvery}"
       SM_MIRROR_VERIFY_MB="${toString mirror.compareMegabytes}"
-      SM_MIRROR_MPD_HOST="${mirror.mpd.host}"
+      SM_MIRROR_MPD_HOST="${lib.optionalString mirrorMpd mirror.mpd.host}"
       SM_MIRROR_MPD_PORT="${toString mirror.mpd.port}"
       SM_MIRROR_MPD_PASSWORD="${mirror.mpd.password}"
       # "-", not ":-": a test sets it to nothing to keep installs from
@@ -502,6 +506,12 @@ in
   imports = [ ../../../modules/home-manager/apps/deemix ];   # programs.deemix.package: deemix, patched to download again
 
   options.services.storage-manager = {
+    package = lib.mkOption {
+      type = lib.types.package;
+      readOnly = true;
+      default = sm;
+      description = "Storage Manager command for local services.";
+    };
     statePath = lib.mkOption {
       type = lib.types.str;
       default = "${config.home.homeDirectory}/.local/state/matrix/storage-manager";

@@ -1236,6 +1236,83 @@ class VaultNames(unittest.TestCase):
             self.assertEqual(commands[0][-1], "./Musics")
             self.assertEqual([cmd[0] for cmd in commands[1:]], ["rsync", "sync", "diff"])
 
+    def test_music_gateway(self):
+        script = runpy.run_path(str(ROOT / "scripts/music-gateway.py"))
+        run = script["migrate"]
+        gateway, mpd, storage = (script[key] for key in ("GATEWAY", "MPD", "STORAGE"))
+        rmpc, mpris = script["CLIENTS"]
+        library = script["LIBRARY"]
+
+        def module(options):
+            return {"enabled": True, "options": options}
+
+        def add(host, modules, system="nixos"):
+            doc = {"version": 2, "host": {"ip": "192.0.2.1" if host == "logos" else "192.0.2.2"},
+                   "hostNix": "{ ... }: { }", "user": {"name": "example"}, "modules": modules,
+                   "machine": {"system": system, "architecture": "aarch64" if system == "android" else "x86_64"}}
+            text = json.dumps(doc).replace('"modules":', '"modules": /* retain comments */')
+            self.add("matrix-host-" + host, fields=self.fields(settings=text))
+
+        music = {"artistsPath": library + "/Artists", "playlistsPath": library + "/playlists",
+                 "mpd": {"host": "192.0.2.1", "enable": True},
+                 "mirror": {"enable": True, "target": "user@logos:/music", "mpd": {"host": "logos"}}}
+        add("mjolnir", {storage: module({"services": {"storage-manager": {"music": music}}})})
+        add("logos", {mpd: module({"services": {"mpd": {"musicDirectory": "/storage/music"}}})}, "android")
+        add("nebuchadnezzar", {
+            rmpc: module({"programs": {"rmpc": {"host": "logos", "address": None}}}),
+            mpris: module({"services": {"mpd-mpris": {"host": None, "address": "192.0.2.1"}}})})
+        add("other", {rmpc: module({"programs": {"rmpc": {"host": "other", "address": "127.0.0.1"}}})})
+
+        def settings(host):
+            return json.loads(self.saved("matrix-host-" + host)["settings"])["modules"]
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(ValueError):
+                run(v, "retire-mpd", True)
+            run(v, "server", False)
+            self.assertFalse(self.writes)
+            run(v, "server", True)
+            self.assertEqual(settings("mjolnir")[gateway]["options"]["services"]["music-gateway"]["requestUsers"],
+                             ["example"])
+            self.assertTrue(settings("logos")[mpd]["enabled"])
+            self.assertTrue(settings("nebuchadnezzar")[rmpc]["enabled"])
+            saved = len(self.writes)
+            run(v, "server", True)
+            run(v, "retire-mpd", False)
+            self.assertEqual(len(self.writes), saved)
+            run(v, "retire-mpd", True)
+            self.assertFalse(settings("logos")[mpd]["enabled"])
+            self.assertTrue(settings("other")[rmpc]["enabled"])
+            self.assertFalse(settings("nebuchadnezzar")[rmpc]["enabled"])
+            self.assertFalse(settings("nebuchadnezzar")[mpris]["enabled"])
+            after = settings("mjolnir")[storage]["options"]["services"]["storage-manager"]["music"]
+            self.assertFalse(after["mpd"]["enable"])
+            self.assertEqual(after["mirror"]["mpd"]["host"], "")
+            self.assertTrue(after["mirror"]["enable"])
+            self.assertEqual(after["artistsPath"], music["artistsPath"])
+            saved = len(self.writes)
+            run(v, "retire-mpd", True)
+            self.assertEqual(len(self.writes), saved)
+            _, _, _, opened, _, _ = v.primary("config")
+            self.assertTrue(all("retain comments" in it["settings"] for _, it in opened))
+
+        self.assertEqual(evaluate('''
+          let lib = import <nixpkgs/lib>;
+              voice = import ./matrix/helpers/voice-helper.nix { };
+              load = hostName: system: (import ./matrix/helpers/configured-host.nix {
+                inherit lib hostName system;
+              }) { };
+              server = load "mjolnir" "nixos";
+              desktop = (load "nebuchadnezzar" "nixos").home-manager.users.example;
+              phone = load "logos" "android";
+          in assert server.services.music-gateway.library == "/mnt/local-storage-ssd/Musics";
+             assert !server.home-manager.users.example.services.storage-manager.music.mpd.enable;
+             assert desktop.imports == [ ] && phone.imports == [ ];
+             assert !voice.hasMpd "logos" && voice.hasMpd "other";
+             assert !voice.allowsMpd "logos" && !voice.allowsMpd "192.0.2.1";
+             assert voice.allowsMpd "other" && voice.allowsMpd "192.0.2.2"; "ok"
+        ''', self.cache), "ok")
+
     def test_music_ssd(self):
         script = runpy.run_path(str(ROOT / "scripts/music-ssd.py"))
         old, new = str(script["SOURCE"]), script["LIBRARY"]

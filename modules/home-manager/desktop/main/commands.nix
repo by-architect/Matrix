@@ -70,7 +70,8 @@ in
   "Mod+U" = run "playerctl play-pause";
   "Mod+idotless" = run "playerctl next";
   "Mod+Y" = run "playerctl previous";
-  "Mod+Shift+U" = run "ghostty -e rmpc";
+  "Mod+Shift+U" = run (if config ? programs.rmpc.host then "ghostty -e rmpc"
+    else "dms ipc call mediaPanel toggle");
   "Mod+Shift+Y" = run "playerctl position 5-";
   "Mod+Shift+idotless" = run "playerctl position 5+";
   "XF86AudioPlay" = run "playerctl play-pause";
