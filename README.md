@@ -2276,6 +2276,10 @@ Lists show names from the local copy without revealing values. Run `matrix vault
 | `matrix vault item list` | See Matrix items and their field names, including host and service notes. |
 | `matrix vault item add service-demo key` | Create a note with a hidden field. Use `item edit service-demo key` to change it. |
 | `matrix vault item remove service-demo` | Move the item to the trash after confirmation. |
+| `matrix vault clipboard --json` | List cached login and card IDs, names, kinds and available fields without their values. |
+| `matrix vault clipboard --copy ID password` | Copy one field by ID. Logins support `user` and `password`. Cards support `number`, `code` and `date` (MM/YY). |
+
+Both clipboard commands work offline and skip archived items. Copying sends the value directly to `wl-copy --sensitive`. Clipboard managers can ignore that hint. Replace the clipboard after pasting if needed.
 
 Removing an item asks for confirmation unless you pass `--yes`.
 

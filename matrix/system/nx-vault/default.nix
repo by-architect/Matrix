@@ -112,6 +112,8 @@ let
           { action = "setup [server]"; desc = "Sign this machine in to a vault"; }
           { action = "status"; desc = "Check access and the local copy"; }
           { action = "list"; desc = "List all item names, fields and expiry dates without values"; }
+          { action = "clipboard --json"; desc = "List cached login and card IDs, names and available fields"; }
+          { action = "clipboard --copy ID FIELD"; desc = "Copy user, password, number, code or date to the Wayland clipboard"; }
           { action = "item list [name]"; desc = "List Matrix items by their current names"; }
           { action = "item add|edit <name> <field>"; desc = "Create a Matrix note or update one custom field"; }
           { action = "item remove <name>"; desc = "Move a Matrix item to the trash after confirmation"; }
@@ -130,7 +132,7 @@ let
         ];
       }
     ];
-    runtimeInputs = [ pkgs.gawk pkgs.gnused pkgs.gnugrep ];
+    runtimeInputs = [ pkgs.gawk pkgs.gnused pkgs.gnugrep pkgs.wl-clipboard ];
     preamble = ''
       NX_VAULT=${nxVault}/bin/nx-vault
       KEY_MAKERS_JSON=${keyMakersJson}

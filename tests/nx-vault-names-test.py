@@ -2388,6 +2388,47 @@ class VaultNames(unittest.TestCase):
             self.cli("create-key", "example", fail=True)
             self.assertEqual(len(self.writes), 1)
 
+    def test_clipboard_cached_logins_and_cards(self):
+        first = self.add_login("Example", "demo-a", "hidden sample")
+        second = self.add_login("Example", "demo-b", "different")
+        key = v.SymKey(b"b" * 64)
+        card = self.add("Travel", type=3, card={k: v.encrypt(x, key) for k, x in
+                        dict(number="0000", code="012", expMonth="3", expYear="2031").items()})
+        self.add("Note", fields=self.fields(password="hidden sample"))
+        self.add("Archived", type=1, archivedDate="2026-02-01", login={"username": v.encrypt("demo", key)})
+        self.cli("pull")
+        self.http.reset_mock()
+        fields = ["user", "password"]
+        self.assertEqual(json.loads(self.cli("clipboard", "--json")), {"items": [
+            dict(id=first, name="Example", kind="login", fields=fields),
+            dict(id=second, name="Example", kind="login", fields=fields),
+            dict(id=card, name="Travel", kind="card", fields=["number", "code", "date"]),
+        ]})
+        with patch.object(v.subprocess, "run") as run:
+            for ident, field, value in [(first, "user", b"demo-a"), (first, "password", b"hidden sample"),
+                                        (card, "number", b"0000"), (card, "code", b"012"), (card, "date", b"03/31")]:
+                self.assertEqual(self.cli("clipboard", "--copy", ident, field), "")
+                run.assert_called_once_with(["wl-copy", "--sensitive", "--type", "text/plain;charset=utf-8"],
+                                            input=value, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                            check=True, timeout=4)
+                run.reset_mock()
+            for ident, field in [(first, "notes"), (card, "password"), ("missing", "user")]:
+                self.cli("clipboard", "--copy", ident, field, fail=True)
+            run.assert_not_called()
+            run.side_effect = OSError("hidden sample")
+            self.cli("clipboard", "--copy", first, "password", fail=True)
+        self.http.assert_not_called()
+
+    def test_clipboard_incomplete_cache(self):
+        self.cli("clipboard", "--json", fail=True)
+        self.cache.write_text("{")
+        self.cli("clipboard", "--json", fail=True)
+        card = dict(kind="card", name="Travel", _id="sample", expMonth="13", expYear="2031", code="000")
+        self.cache.write_text(json.dumps({"items": {}, "blocks": {"Travel": [card]}}))
+        self.assertEqual(json.loads(self.cli("clipboard", "--json"))["items"][0]["fields"], ["code"])
+        self.cli("clipboard", "--copy", "sample", "date", fail=True)
+        self.http.assert_not_called()
+
     def test_wrapper_lists_makers_and_waits_for_hidden_input(self):
         makers = self.cache.with_name("makers.json")
         makers.write_text('{"demo":{"program":"/fake/example","description":"Demo maker"}}')
