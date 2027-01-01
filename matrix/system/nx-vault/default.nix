@@ -194,6 +194,8 @@ let
     else null;
 in
 {
+  imports = [ ./music.nix ];
+
   options.programs.nx-vault = {
     configCli = lib.mkOption {
       type = lib.types.package;

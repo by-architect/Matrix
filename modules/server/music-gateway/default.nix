@@ -34,6 +34,21 @@ let
   };
 in
 {
+  # An autofs expiry stops every service bound to the mount, even during a
+  # scan in a private mount namespace. Keep on-demand mounting and nofail,
+  # but remove the idle timer from this disk after all options are merged.
+  imports = [ {
+    options.fileSystems = lib.mkOption {
+      type = lib.types.attrsOf (lib.types.submodule ({ name, ... }: {
+        options.options = lib.mkOption {
+          apply = opts: if name == mount then
+            lib.filter (opt: !lib.hasPrefix "x-systemd.idle-timeout=" opt) opts
+          else opts;
+        };
+      }));
+    };
+  } ];
+
   options.services.music-gateway = {
     user = lib.mkOption {
       type = lib.types.nonEmptyStr;

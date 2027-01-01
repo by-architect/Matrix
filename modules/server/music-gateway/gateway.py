@@ -5,6 +5,7 @@ import http.client
 import json
 import logging
 import os
+from pathlib import Path
 import re
 import socket
 import threading
@@ -181,8 +182,9 @@ def install(item):
 
 
 class Gateway:
-    def __init__(self, nav, catalog, users, wait=45):
+    def __init__(self, nav, catalog, users, wait=45, admin=None):
         self.nav, self.catalog, self.users, self.wait = nav, catalog, users, wait
+        self.admin = admin
         self.search_pool = ThreadPoolExecutor(max_workers=1)
         self.fetch_pool = ThreadPoolExecutor(max_workers=1)
         self.latest_search = None
@@ -201,13 +203,19 @@ class Gateway:
             time.sleep(300)
 
     def user(self, req):
-        # getUser checks a real account, including apiKey-only clients.
-        fields = {"username": req.values["u"]} if req.values.get("u") else {}
+        # Navidrome requires username on getUser. For an API key getUsers
+        # returns the single account authenticated by the key.
         try:
-            user = self.nav.call(req, "getUser", **fields)["user"]
-            if user["username"] in self.users:
+            if req.values.get("u"):
+                user = self.nav.call(req, "getUser", username=req.values["u"])["user"]
+            elif req.values.get("apiKey"):
+                user, = self.nav.call(req, "getUsers")["users"]["user"]
+            else:
+                return None
+            if user["username"] in self.users or (
+                    self.admin and user["username"] == self.admin and user.get("adminRole") is True):
                 return user
-        except (Unavailable, KeyError, ValueError):
+        except (Unavailable, KeyError, TypeError, ValueError):
             pass
         return None
 
@@ -393,7 +401,9 @@ if __name__ == "__main__":
     from waitress import serve
 
     catalog = Catalog("/var/lib/music-gateway/catalog.sqlite", os.environ["MUSIC_LIBRARY"])
-    app = Gateway(Navidrome(4533), catalog, json.loads(os.environ["MUSIC_USERS"]))
+    credentials = os.environ.get("CREDENTIALS_DIRECTORY")
+    admin = json.loads((Path(credentials) / "admin-user").read_text())["username"] if credentials else None
+    app = Gateway(Navidrome(4533), catalog, json.loads(os.environ["MUSIC_USERS"]), admin=admin)
     threading.Thread(target=app.index, daemon=True).start()
     serve(app, host="127.0.0.1", port=4534, threads=12, max_request_body_size=1024**2,
           expose_tracebacks=False)

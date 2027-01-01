@@ -398,16 +398,25 @@ NX_VAULT_TOOL="$PWD/scripts/music-gateway.py" nx-vault server --apply
 matrix build mjolnir
 ```
 
-On mjolnir, confirm the mount, the services and the HTTPS URL.
+On mjolnir, confirm the mount, the administrator setup and the HTTPS URL. The gateway keeps the music disk mounted even when other drives have an idle timeout. After more than two minutes, check that all three services are still active.
 
 ```sh
 findmnt -T /mnt/local-storage-ssd/Musics/Artists
-systemctl status navidrome music-gateway music-gateway-tailscale
+systemctl is-active navidrome music-gateway music-gateway-tailscale
+systemctl show music-gateway-admin -p Result
 tailscale serve status
 sm music lists login
 ```
 
-Create the administrator locally at `http://127.0.0.1:4533`. From another computer, run `ssh -N -L 14533:127.0.0.1:4533 mjolnir` and open `http://127.0.0.1:14533`. Create a separate listener with library access. The setup script puts the mjolnir account name in `requestUsers` by default. Give the listener this name, or edit `matrix config mjolnir music-gateway` and rebuild. Only listed Navidrome logins get external results and on-demand acquisition. An empty list keeps library-only playback for everyone.
+**Sign in with the shared administrator**
+
+On the Matrix vault server, use the username and password from `login-server-admin` in your player. Matrix runs Navidrome's own user commands before opening the gateway. It creates that administrator if missing, updates a matching administrator's password when needed and checks playback access. Other accounts and playlists stay in place. A matching regular user stops setup so you can resolve the name conflict. No separate listener or SSH session is required.
+
+The default `requestUsers` list contains the library owner. On the vault server this also allows the verified shared administrator to search MusicBrainz and request downloads. A custom list allows only its named users. An empty list keeps playback library-only. Edit `matrix config mjolnir music-gateway` and rebuild to change it.
+
+To apply a changed vault password, run `matrix vault pull` on mjolnir and then `sudo systemctl restart music-gateway music-gateway-tailscale`. Check `journalctl -b -u matrix-music-login -u music-gateway-admin` for setup errors. The service can start after reboot with the previously verified account before the vault is pulled again. Back up `/var/lib/matrix-navidrome-key/environment` securely alongside the Navidrome database. Changing its encryption key can invalidate sessions or prevent users from signing in.
+
+The SSH tunnel is optional for web administration. Run `ssh -N -L 14533:127.0.0.1:4533 mjolnir` on another computer and open `http://127.0.0.1:14533` there. Closing the tunnel leaves playback running. A standalone installation without Matrix vault integration uses Navidrome's web setup.
 
 **Try it before retiring MPD**
 
