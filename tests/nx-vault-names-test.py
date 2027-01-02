@@ -619,6 +619,31 @@ class VaultNames(unittest.TestCase):
         self.assertEqual(code, int(fail), self.message)
         self.assertNotIn("hidden sample", self.message)
 
+    def test_launcher_location_defaults_in_new_and_saved_modules(self):
+        doc = {"version": 2, "hostNix": "{ ... }: { }", "host": {}, "user": {"name": "example"},
+               "machine": {"system": "android", "architecture": "aarch64"}, "modules": {}}
+        item = self.add("host-logos", fields=self.fields(user="example", settings=json.dumps(doc)))
+        city = dict(name="Istanbul", latitude=41.01, longitude=28.98, timeZone="Europe/Istanbul")
+
+        def preview():
+            with patch.object(v, "edit_config", return_value=None) as edit:
+                self.config("logos", "omalauncher/logos")
+            return v.ConfigText(edit.call_args.args[0])
+
+        self.assertEqual(preview().data["options"]["programs"]["omalauncher"]["homeLocation"], city)
+        self.config("logos", "omalauncher/logos", stdin=json.dumps({
+            "enabled": True, "options": {"programs": {"omalauncher": {"homeLocation": {"latitude": None}}}}}))
+        saved = preview()
+        self.assertEqual(saved.data["options"]["programs"]["omalauncher"]["homeLocation"], dict(city, latitude=None))
+        self.assertIn("/* Default 41.01 */", saved.text)
+        with patch.object(v, "edit_config", side_effect=lambda text: text.replace('"Istanbul"', '"İstanbul"')):
+            self.config("logos", "omalauncher/logos")
+        settings = v.open_item(self.ciphers[item], self.key, {})["settings"]
+        self.assertNotIn("/* Default", settings)
+        spec = v.ConfigText(settings).data["modules"]["modules/android/apps/omalauncher/logos.nix"]
+        self.assertEqual(spec["options"]["programs"]["omalauncher"]["homeLocation"],
+                         dict(city, name="İstanbul", latitude=None))
+
     def test_launcher_and_helper_on_already_migrated_hosts(self):
         for name, system in (("nebuchadnezzar", "nixos"), ("logos", "android")):
             modules = {} if system == "nixos" else {
