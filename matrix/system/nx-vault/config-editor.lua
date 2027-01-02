@@ -4,10 +4,23 @@ local api = vim.api
 local index = api.nvim_get_current_buf()
 local buffers = {}
 vim.cmd("syntax on")
+vim.o.laststatus = 2
+local function show_index()
+  api.nvim_set_current_buf(index)
+end
 api.nvim_create_autocmd("BufRead", {
   pattern = { "*.jsonc", "*.nix" },
   callback = function(event)
     vim.bo[event.buf].filetype = vim.fn.fnamemodify(event.file, ":e")
+    for _, key in ipairs({ "<BS>", "-" }) do
+      vim.keymap.set("n", key, show_index, { buffer = event.buf, desc = "Show all Matrix configs" })
+    end
+  end,
+})
+api.nvim_create_autocmd("BufWinEnter", {
+  pattern = { "Matrix", "*.jsonc", "*.nix" },
+  callback = function(event)
+    vim.wo.statusline = event.buf == index and "" or "%<%f %m%=  Backspace or - for all configs  %l:%c "
   end,
 })
 for row, line in ipairs(api.nvim_buf_get_lines(index, 0, -1, false)) do
@@ -37,7 +50,4 @@ vim.keymap.set("n", "<CR>", function()
     api.nvim_set_current_buf(buffer)
   end
 end, { buffer = index })
-vim.keymap.set("n", "-", function()
-  api.nvim_set_current_buf(index)
-end)
 vim.fn.search("^\\[main\\]")

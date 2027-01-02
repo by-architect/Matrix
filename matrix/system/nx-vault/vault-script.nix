@@ -935,12 +935,14 @@ def copy_of(opened, server, left):
 
     A block is several items used together: the items with one name (six logins called mega.nz, in the order of
     their user), and the numbered ones (mega1, mega2, …, in their order). One item alone is no block."""
-    by_name = {}
-    for _, item in opened:
+    by_name, host_jsonc = {}, {}
+    for item_id, item in opened:
         if item["name"]:
-            # Keep the original JSONC in Vaultwarden. The build copy is
-            # strict JSON for builtins.fromJSON and the shell helpers.
+            # Keep the editor source separate from the strict JSON used by
+            # Nix and shell helpers, even when an offline build updates it.
             if item["name"].startswith(("host-", "matrix-host-")) and "settings" in item:
+                if item_id:
+                    host_jsonc[item_id] = item["settings"]
                 item = host_copy(item)
             by_name.setdefault(item["name"], []).append(item)
     items, blocks = {}, {}
@@ -967,6 +969,7 @@ def copy_of(opened, server, left):
         "fetched": now_utc().replace(microsecond=0).isoformat().replace("+00:00", "Z"),
         "server": server,
         "items": items,
+        "hostJSONC": host_jsonc,
         "blocks": {base: [i for _, i in sorted(members, key=lambda m: m[0])]
                    for base, members in sorted(blocks.items()) if len(members) > 1},
         "expiries": expiries,
@@ -1422,7 +1425,7 @@ def ssh_fingerprint(public):
     return "SHA256:" + b64(hashlib.sha256(unb64(public.split()[1])).digest()).rstrip("=")
 
 
-def primary(what):
+def primary(what, *, refresh_copy=False):
     """The vault that is written into: the first of the list (Vaultwarden), never the bitwarden.com copy, which is
     overwritten from it. (server, entry, device, opened, token, user key)."""
     access = read_json(ACCESS_FILE, {})
@@ -1445,6 +1448,8 @@ def primary(what):
     except Unreachable as error:
         raise Failure(f"{what} writes into {label(server)}, which does not answer ({error}); bitwarden.com only "
                       f"keeps a copy of it.") from None
+    if refresh_copy:
+        write_private(COPY_FILE, copy_of(opened, server, left))
     return server, entry, device, opened, token, user_key
 
 

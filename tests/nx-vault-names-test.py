@@ -735,6 +735,56 @@ class VaultNames(unittest.TestCase):
            "ok" """
         self.assertEqual(evaluate(expr, self.cache), "ok")
 
+    def test_config_browses_pulled_jsonc_offline_and_rejects_stale_saves(self):
+        source = '''{
+          // Keep the original source
+          "host": {}, "user": {"name": "example"}, "machine": {}, "modules": {},
+        }'''
+        item = self.add("matrix-host-samsung", fields=self.fields(settings=source))
+        self.add_login("login-samsung", "example", "hidden sample")
+        with patch.dict(os.environ, MATRIX_CONFIG_BUILD_HOST="samsung", MATRIX_CONFIG_REPO=str(ROOT)):
+            self.cli("pull")
+        self.assertNotIn("// Keep", self.saved("matrix-host-samsung")["settings"])
+        self.http.reset_mock()
+        with patch.object(v, "edit_config", return_value=None) as edit:
+            self.config("samsung")
+            preview = edit.call_args.args[0]
+            self.assertIn("// Keep the original source", preview)
+            self.assertIn('"host-samsung"', preview)
+            self.assertNotIn("hidden sample", preview)
+            self.config("samsung", "daily-reboot")
+            with patch.object(v, "pick_config", return_value=None):
+                self.config("samsung", "--pick")
+        self.http.assert_not_called()
+        self.ciphers[item]["revisionDate"] = "changed"
+        self.config("samsung", "main/host", stdin="{ ... }: {}", fail=True)
+        self.assertIn("matrix vault pull", self.message)
+        self.assertFalse(self.writes)
+
+    def test_config_refreshes_missing_old_or_backup_copies_once(self):
+        source = '// Original\n{"host": {}, "user": {"name": "example"}, "machine": {}, "modules": {}}'
+        self.add("host-samsung", fields=self.fields(settings=source))
+        with patch.object(v, "edit_config", return_value=None) as edit:
+            for mode in ("missing", "old", "backup", "incomplete"):
+                with self.subTest(mode=mode):
+                    if mode != "missing":
+                        data = json.loads(self.cache.read_text())
+                        if mode == "old":
+                            del data["hostJSONC"]
+                        elif mode == "backup":
+                            data["server"] = "https://backup.example.invalid"
+                        else:
+                            data["left"]["unreadable"] = 1
+                        v.write_private(v.COPY_FILE, data)
+                    self.http.reset_mock()
+                    self.config("samsung")
+                    self.assertIn("// Original", edit.call_args.args[0])
+                    self.assertEqual(self.http.call_count, 2)  # login and sync
+                    self.http.reset_mock()
+                    self.config("samsung")
+                    self.http.assert_not_called()
+        self.assertFalse(self.writes)
+
     def test_config_pick_selects_only_compatible_paths_and_can_cancel(self):
         self.add("host-nebuchadnezzar", fields=self.fields(user="example", password="hidden sample"))
         run = subprocess.run
@@ -847,12 +897,15 @@ class VaultNames(unittest.TestCase):
         }"""
         item = self.add("matrix-host-nebuchadnezzar", fields=self.fields(settings=source))
         self.add("key-example", fields=self.fields(key="hidden sample"))
+        self.cli("pull")
+        self.http.reset_mock()
         run = subprocess.run
         sessions = []
 
         def nvim(argv, **kwargs):
             if argv[0] != "nvim":
                 return run(argv, **kwargs)
+            self.http.assert_not_called()
             root = Path(kwargs["cwd"])
             sessions.append(root)
             self.assertEqual(root.stat().st_mode & 0o777, 0o700)
@@ -873,6 +926,7 @@ class VaultNames(unittest.TestCase):
             # unsaved edits kept while navigating back to the index.
             (root / "test.lua").write_text(r'''
               local api = vim.api
+              local index = api.nvim_get_current_buf()
               local function press(keys)
                 api.nvim_feedkeys(vim.keycode(keys), "mx", false)
               end
@@ -881,14 +935,21 @@ class VaultNames(unittest.TestCase):
                 assert(vim.fn.search(path .. "$") > 0, path .. vim.api.nvim_buf_get_name(0))
                 press("<CR>")
                 assert(vim.bo.filetype == ft, vim.bo.filetype)
+                assert(vim.wo.statusline:find("Backspace"))
                 assert(not vim.bo.swapfile and not vim.bo.undofile and not vim.bo.modeline)
               end
               open("main/matrix.jsonc", "jsonc")
+              local matrix = api.nvim_get_current_buf()
               vim.cmd([[%s/"example"/"alex"/]])
+              press("<BS>")
+              assert(api.nvim_get_current_buf() == index)
+              assert(not vim.wo.statusline:find("Backspace"))
+              press("<CR>")
+              assert(api.nvim_get_current_buf() == matrix and vim.bo.modified)
               press("-")
               open("main/host.nix", "nix")
               api.nvim_buf_set_lines(0, 0, -1, false, {'{ ... }: { programs.zsh.enable = true; }'})
-              press("-")
+              press("<BS>")
               open("apps/glab.jsonc", "jsonc")
               vim.cmd([[%s/"enabled": true/"enabled": false/]])
               press("-")
@@ -2553,9 +2614,11 @@ class VaultNames(unittest.TestCase):
         self.config("samsung", "daily-reboot", stdin='{"enabled":true,"options":{}}', fail=True)
         self.assertIn("changed since", self.message)
         self.assertFalse(self.writes)
+        # A conflicting name created after the pull must block a valid save.
         self.add("matrix-host-samsung")
-        self.config("samsung", fail=True)
+        self.config("samsung", "main/host", stdin="{ ... }: {}", fail=True)
         self.assertIn("Multiple", self.message)
+        self.assertFalse(self.writes)
 
     def test_jsonc_build_updates_only_changed_options_once_and_preserves_comments(self):
         source = r'''{
@@ -2672,6 +2735,10 @@ class VaultNames(unittest.TestCase):
                 options = cached["modules"][path]["options"]
                 self.assertNotIn("old", options)
                 self.assertEqual(options["services"]["daily-reboot"]["time"], "03:00")
+                with patch.object(v, "edit_config", return_value=None) as edit:
+                    self.config("samsung")
+                    self.assertIn("// stored only on primary", edit.call_args.args[0])
+                    self.assertIn('"old": 5', edit.call_args.args[0])
                 self.cli("pull")
                 self.assertNotIn("locally", self.message)
                 self.assertFalse(self.writes)

@@ -2362,6 +2362,8 @@ systemctl --user start matrix-storage-manager-music-lists.timer matrix-storage-m
 
 Run `matrix config <host>` to open the host’s JSONC in Vim. Use `--pick` to search both main sections and every compatible module with fzf. Press Enter to edit or Esc to cancel. Saving writes one hidden `settings` field on the host note. The next build applies the changes.
 
+Builds pull the vault on the machine running the build. All `matrix config` modes reuse that machine’s local copy of the primary vault, so you can browse offline. If the copy is missing, incomplete, from a backup or lacks the original JSONC, Matrix fetches the primary first. Run `matrix vault pull` to see changes made elsewhere. Saving checks the host revision and key references on the primary, then verifies the write and refreshes the local copy.
+
 ```sh
 matrix config workstation
 matrix config workstation --pick
@@ -2374,7 +2376,7 @@ matrix config workstation earlyoom
 
 Use `--nvim` to edit several files in one Neovim session. The index lists `main/matrix.jsonc`, `main/host.nix` and every compatible module. The labels show which modules were enabled, disabled or new when you opened the editor.
 
-- Search with `/` and press Enter on a row to edit it. Press `-` in Normal mode to return to the index. Each buffer keeps its edits.
+- Search with `/` and press Enter on a row to edit it. In Normal mode, press **Backspace** or `-` to return to the full list at the same row. Reopening a file keeps unsaved edits.
 - Write a new module with `:w` to add it with its defaults. Browsing a file leaves it out of the vault.
 - Use `:wqa` to write all changed buffers and exit. Matrix validates the written files together and saves the host note once. If validation fails, you can reopen the files to correct them.
 - Use `:cq` to cancel the entire session, including earlier `:w` writes. A normal exit applies written files. Neovim runs without user plugins, swap, backups or persistent undo. Matrix removes the private temporary files on exit.

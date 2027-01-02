@@ -325,7 +325,7 @@ def edit_configs(host, sections, modules, validate):
     try:
         with tempfile.TemporaryDirectory(prefix="matrix-config-", dir=os.getenv("XDG_RUNTIME_DIR") or "/dev/shm") as work:
             root = Path(work)
-            index = [f"Matrix {host}", "Enter opens a file    - returns here    / searches",
+            index = [f"Matrix {host}", "Enter opens a file    Backspace or - returns here    / searches",
                      ":w saves a buffer    :wqa applies saved edits    :cq cancels all",
                      "Write a new module with :w to add it with its defaults.", ""]
             files = {}
@@ -417,16 +417,58 @@ def apply_host_nix(doc, edited):
     return doc.add_field("hostNix", json.dumps(edited, ensure_ascii=False)) if edited.strip() else doc
 
 
-def configure_host(host, module, pick=False, nvim=False):
-    repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
-    if not re.fullmatch(r"[\w][\w.-]*", host) or host in ("add", "create", "remove"):
-        raise Failure("Expected an existing host name.")
-    server, entry, device, opened, token, user_key = primary("config")
+def cached_config(host):
+    """Only the host and legacy login are needed to open the editor."""
+    copy = read_json(COPY_FILE, None)
+    servers = listed_servers()
+    if (not servers or is_bitwarden(servers[0]) or not isinstance(copy, dict)
+            or copy.get("server") != servers[0] or copy.get("version") != 3):
+        return None
+    items, sources, left = copy.get("items"), copy.get("hostJSONC"), copy.get("left")
+    if (not isinstance(items, dict) or not isinstance(sources, dict)
+            or not isinstance(left, dict) or left.get("unreadable") != 0):
+        return None
+    hosts = ("host-" + host, "matrix-host-" + host)
+    if not any(name in items for name in hosts):
+        return None
+    opened = []
+    for name in (*hosts, "login-" + host, "matrix-login-" + host):
+        if name not in items:
+            continue
+        item = items[name]
+        if (not isinstance(item, dict) or item.get("_duplicates") or item.get("name") != name
+                or not isinstance(item.get("_id"), str)):
+            return None
+        item_id = item["_id"]
+        if name in hosts and "settings" in item:
+            # The build settings omit comments and may have been reconciled offline.
+            source = sources.get(item_id)
+            if not isinstance(source, str):
+                return None
+            item = dict(item, settings=source)
+        opened.append((item_id, item))
+    return opened
+
+
+def config_note(host, opened):
     _, found = named_items(opened, "host-" + host)
     if not found:
         raise Failure("This host has no host- note in the primary vault.")
     item_id, item = found[0]
     check_note(item_id, item)
+    return item_id, item
+
+
+def configure_host(host, module, pick=False, nvim=False):
+    repo = Path(os.getenv("MATRIX_CONFIG_REPO") or Path.home() / "Matrix")
+    if not re.fullmatch(r"[\w][\w.-]*", host) or host in ("add", "create", "remove"):
+        raise Failure("Expected an existing host name.")
+    session = None
+    opened = cached_config(host)
+    if opened is None:
+        session = primary("config", refresh_copy=True)
+        opened = session[3]
+    item_id, item = config_note(host, opened)
     login = host_login(host, item, opened)
     doc = host_document(item, login)
     was_enabled = doc.data.get("enabled", True)
@@ -493,21 +535,30 @@ def configure_host(host, module, pick=False, nvim=False):
         if updated is doc:
             return None
         check_host(updated.data)
-        check_references(updated.data, opened, login)
         if "main/matrix" in edits:
             selected = updated.data["modules"]
         config_options(repo, host, check=selected, machine=updated.data["machine"])
-        return updated
+        # Resolve references and conflicts on the primary only when saving.
+        # edit_item also checks the revision immediately before the PUT.
+        live = session or primary("config")
+        latest = live[3]
+        current_id, current = config_note(host, latest)
+        if (current_id != item_id or current["updated"] != item["updated"]
+                or current["name"] != item["name"] or current.get("settings") != item.get("settings")):
+            raise Failure("Host changed since the preview. Run matrix vault pull and reopen the configuration.")
+        check_references(updated.data, latest, host_login(host, current, latest))
+        return updated, live
 
     if nvim:
-        updated = edit_configs(host, sections, modules, validate)
+        result = edit_configs(host, sections, modules, validate)
     else:
         path, original = next(iter(sections.items()))
         edited = edit_config(original, "nix") if path == "main/host" else edit_config(original)
-        updated = None if edited is None else validate({path: edited})
-    if updated is None:
+        result = None if edited is None else validate({path: edited})
+    if result is None:
         say("The settings are unchanged.")
         return 0
+    updated, (server, entry, device, _, token, user_key) = result
     save_config(server, entry, device, token, user_key, item_id, item, updated)
     if not updated.data.get("enabled", True):
         say(f"{host} is disabled. Rebuild its peers to remove it from their targets.")
@@ -592,11 +643,11 @@ def sync_host_config(host, server, entry, device, opened, left, token, user_key)
 
 
 def config_main():
-    parser = argparse.ArgumentParser(prog="matrix config", description="Edit an existing host or one module in Vim.")
+    parser = argparse.ArgumentParser(prog="matrix config", description="Open the local vault copy and save edits to Vaultwarden.")
     parser.add_argument("host")
     parser.add_argument("module", nargs="?", help="main/host (Nix), main/matrix (JSONC), or a module name or path")
     parser.add_argument("--pick", action="store_true", help="Choose a configuration with fzf")
-    parser.add_argument("--nvim", action="store_true", help="Edit multiple configurations in Neovim")
+    parser.add_argument("--nvim", action="store_true", help="Edit in Neovim. Backspace or - in Normal mode returns to all configs")
     args = parser.parse_args()
     try:
         if sum((args.module is not None, args.pick, args.nvim)) > 1:

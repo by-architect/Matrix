@@ -421,8 +421,10 @@ EVERY_MACHINE_SETTINGS = r'''
 
   # Create a private key with matrix vault key add demo --generate hex:64.
   # Use vault."key-demo".key in the service. Refresh it with matrix vault create-key demo.
+  # matrix config <name> uses the local vault copy. Run matrix vault pull to see changes made elsewhere.
   # Run matrix config <name> --pick to choose a section with fzf.
-  # Run matrix config <name> --nvim to edit several files. Enter opens one and - returns to the index.
+  # Run matrix config <name> --nvim to edit several files. Enter opens one.
+  # Press Backspace or - in Normal mode to see all configs again with unsaved edits intact.
   # Use :wqa to save all edits together or :cq to cancel the session.
   # Run matrix config <name> main/matrix to edit host, user and matrix.machine settings.
   # Set top-level "enabled": false to exclude this host from Matrix. Rebuild active peers.

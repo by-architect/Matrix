@@ -46,7 +46,7 @@ let
   matrixConfig = printer.mkApp {
     name = "matrix-config";
     displayName = "matrix config";
-    description = "Edit an existing host in Vaultwarden. Changes take effect on the next build.";
+    description = "Open the local vault copy and save edits to Vaultwarden for the next build.";
     usage = "matrix config <host> [main/host | main/matrix | module | --pick | --nvim]";
     help = [
       {
@@ -54,7 +54,7 @@ let
         items = [
           { action = "<host>"; desc = "Open the combined host, user, machine and module JSONC in Vim"; }
           { action = "<host> --pick"; desc = "Choose main/host, main/matrix or any compatible module with fzf"; }
-          { action = "<host> --nvim"; desc = "Edit several sections together in Neovim. Enter opens a file and - returns to the index"; }
+          { action = "<host> --nvim"; desc = "Enter opens a file. Press Backspace or - in Normal mode to see all configs again"; }
           { action = "<host> main/host"; desc = "Edit the trusted root Nix module. Migrated hosts require this module"; }
           { action = "<host> main/matrix"; desc = "Edit host, user and machine JSONC, including sync, Syncthing and logs"; }
           { action = "<host> <module>"; desc = "Edit one module by name or path, such as modules/home-manager/apps/glab"; }
@@ -63,6 +63,7 @@ let
       {
         section = "Editing";
         items = [
+          { action = "matrix vault pull"; desc = "Refresh the local copy before opening changes made on another machine"; }
           { action = "host enabled"; desc = "Set top-level enabled to false to exclude a host from Matrix. Rebuild active peers."; }
           { action = "module enabled"; desc = "Set false to stop importing the module and keep its options"; }
           { action = "options"; desc = "Preview missing defaults and removed options. Some modules only expose enabled."; }
