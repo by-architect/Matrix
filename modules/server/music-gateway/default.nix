@@ -100,7 +100,37 @@ in
     # The native module normally creates MusicFolder at boot, even when
     # its parent is an unplugged nofail disk. Only use an existing tree.
     systemd.tmpfiles.settings.navidromeDirs.${cfg.library} = lib.mkForce { };
-    systemd.services.navidrome = guarded;
+    # Keep MPD's root-relative M3U files on disk. Navidrome resolves paths
+    # from the playlist directory and tracks imports by absolute filename.
+    systemd.services.music-gateway-playlists = guarded // {
+      description = "Prepare folder-relative playlists for Navidrome";
+      serviceConfig = isolated // {
+        Type = "oneshot";
+        User = config.services.navidrome.user;
+        Group = config.services.navidrome.group;
+        StateDirectory = "music-gateway-playlists";
+        StateDirectoryMode = "0700";
+        ProtectHome = true;
+        PrivateNetwork = true;
+        ExecStart = "${python}/bin/python3 -IB ${source}/playlists.py ${cfg.library}/playlists";
+      };
+    };
+    systemd.paths.music-gateway-playlists = {
+      wantedBy = [ "navidrome.service" ];
+      after = [ unit ];
+      bindsTo = [ unit ];
+      pathConfig.PathChanged = "${cfg.library}/playlists";
+    };
+    systemd.services.navidrome = lib.mkMerge [
+      guarded
+      {
+        after = [ "music-gateway-playlists.service" ];
+        requires = [ "music-gateway-playlists.service" ];
+        serviceConfig.BindReadOnlyPaths = [
+          "/var/lib/music-gateway-playlists:${cfg.library}/playlists"
+        ];
+      }
+    ];
 
     users.groups.music-gateway = { };
     users.users.music-gateway = { isSystemUser = true; group = "music-gateway"; };

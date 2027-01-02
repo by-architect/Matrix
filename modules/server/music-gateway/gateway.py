@@ -1,6 +1,7 @@
 """OpenSubsonic front end. Only Navidrome authenticates people and serves audio."""
 
-from concurrent.futures import ThreadPoolExecutor, TimeoutError
+from concurrent.futures import CancelledError, ThreadPoolExecutor, TimeoutError
+from functools import lru_cache
 import http.client
 import json
 import logging
@@ -10,10 +11,12 @@ import re
 import socket
 import threading
 import time
-from urllib.parse import parse_qsl, urlencode
+from urllib.error import HTTPError
+from urllib.parse import parse_qsl, urlencode, urlsplit
+from urllib.request import build_opener, HTTPRedirectHandler, Request as WebRequest
 import xml.etree.ElementTree as ET
 
-from catalog import Catalog, MBID, PREFIX, matches, virtual
+from catalog import Catalog, MBID, PREFIX, USER_AGENT, matches, virtual
 
 LOG = logging.getLogger("music-gateway")
 NS = "http://subsonic.org/restapi"
@@ -33,6 +36,37 @@ RESPONSE = "subsonic-response"
 
 class Unavailable(Exception):
     pass
+
+
+class ArchiveRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        url = urlsplit(newurl)
+        host = url.hostname or ""
+        if url.scheme != "https" or not (host == "archive.org" or host.endswith(".archive.org")
+                                         or host == "coverartarchive.org"):
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+@lru_cache(maxsize=128)
+def thumbnail(kind, key):
+    if not MBID.fullmatch(key):
+        return None
+    url = f"https://coverartarchive.org/{kind}/{key}/front-250"
+    try:
+        with build_opener(ArchiveRedirect()).open(
+                WebRequest(url, headers={"User-Agent": USER_AGENT}), timeout=4) as response:
+            data = response.read(512 * 1024 + 1)
+            if len(data) <= 512 * 1024:
+                if data.startswith(b"\xff\xd8\xff"):
+                    return data, "image/jpeg"
+                if data.startswith(b"\x89PNG\r\n\x1a\n"):
+                    return data, "image/png"
+    except HTTPError as error:
+        error.close()
+        if error.code != 404:
+            raise
+    return None
 
 
 class Request:
@@ -98,6 +132,7 @@ class Navidrome:
                 raise Unavailable()
             return data
         finally:
+            response.close()
             conn.close()
 
     def proxy(self, req, start, params=None):
@@ -110,6 +145,7 @@ class Navidrome:
                 while block := response.read(65536):
                     yield block
             finally:
+                response.close()
                 conn.close()
         return chunks()
 
@@ -161,6 +197,8 @@ def merge(raw, as_json, catalog, remote, offset, count):
         if not any(matches(item, song) for song in local):
             additions.append(virtual(item))
     first = max(0, offset - len(songs))
+    LOG.info("search3: local=%d MusicBrainz=%d added=%d", len(songs[offset:offset + count]),
+             len(remote), len(additions[first:]))
     if as_json:
         container["song"] = (songs + additions)[offset:offset + count]
         return json.dumps(doc).encode()
@@ -187,6 +225,7 @@ class Gateway:
         self.admin = admin
         self.search_pool = ThreadPoolExecutor(max_workers=1)
         self.fetch_pool = ThreadPoolExecutor(max_workers=1)
+        self.cover_slots = threading.BoundedSemaphore(4)
         self.latest_search = None
         self.lock = threading.Lock()
         self.pending = {}
@@ -223,12 +262,14 @@ class Gateway:
         # Keep the last keystroke when a player sends a burst of searches.
         with self.lock:
             if self.latest_search:
-                previous, future = self.latest_search
+                previous, future, cancelled = self.latest_search
                 if previous == query and not future.done():
                     return future
+                cancelled.set()
                 future.cancel()
-            future = self.search_pool.submit(self.catalog.search, query)
-            self.latest_search = query, future
+            cancelled = threading.Event()
+            future = self.search_pool.submit(self.catalog.search, query, cancelled)
+            self.latest_search = query, future, cancelled
             return future
 
     def selected_library(self, req):
@@ -245,8 +286,16 @@ class Gateway:
         query = req.values.get("query", "").strip()
         count = int(req.values.get("songCount", "20"))
         offset = int(req.values.get("songOffset", "0"))
-        if (not 2 <= len(query) <= 160 or query in ('""', "**") or not 0 < count <= 100
-                or not 0 <= offset <= 400 or not self.user(req) or not self.selected_library(req)):
+        if not 2 <= len(query) <= 160 or query in ('""', "**"):
+            return self.nav.proxy(req, start)
+        if not 0 < count <= 100 or not 0 <= offset <= 400:
+            LOG.info("search3: local only (song page outside limits)")
+            return self.nav.proxy(req, start)
+        if not self.user(req):
+            LOG.info("search3: local only (account not authorized for requests)")
+            return self.nav.proxy(req, start)
+        if not self.selected_library(req):
+            LOG.info("search3: local only (library selection)")
             return self.nav.proxy(req, start)
         future = self.search_async(query)
         # Count local rows before the requested page so virtual songs never
@@ -260,15 +309,22 @@ class Gateway:
             if response.status != 200:
                 return send(start, raw, mime, f"{response.status} {response.reason}")
         finally:
+            response.close()
             conn.close()
         try:
-            remote = future.result(timeout=2.5)
+            remote = future.result(timeout=7)
+        except CancelledError:
+            remote = []
+        except HTTPError as error:
+            LOG.warning("search3: local only (MusicBrainz HTTP %d)", error.code)
+            remote = []
         except Exception as error:
-            LOG.info("Local search only (%s)", type(error).__name__)
+            LOG.warning("search3: local only (MusicBrainz %s)", type(error).__name__)
             remote = []
         try:
             body = merge(raw, req.json, self.catalog, remote, offset, count)
         except (ValueError, KeyError, TypeError, ET.ParseError):
+            LOG.warning("search3: local only (unexpected response format)")
             return self.nav.proxy(req, start)
         return send(start, body, mime)
 
@@ -364,7 +420,7 @@ class Gateway:
         if action in SONG_PARAMS:
             return self.nav.proxy(req, start, self.translated(req, action))
         song_id = req.values.get("id", "")
-        if action not in ("getSong", "stream", "download") or not song_id.startswith(PREFIX):
+        if action not in ("getSong", "getCoverArt", "stream", "download") or not song_id.startswith(PREFIX):
             return self.nav.proxy(req, start)
         if sum(k == "id" for k, _ in req.params) != 1:
             raise ValueError("Duplicate song")
@@ -377,6 +433,20 @@ class Gateway:
             return answer(req, start, error="Unknown recording")
         if action == "getSong":
             return answer(req, start, song=virtual(item))
+        if action == "getCoverArt":
+            if not self.cover_slots.acquire(timeout=1):
+                raise Unavailable()
+            try:
+                cover = (thumbnail("release-group", item.get("group") or "")
+                         or thumbnail("release", item["release"]))
+            finally:
+                self.cover_slots.release()
+            if not cover:
+                return send(start, b"", "text/plain", "404 Not Found")
+            data, mime = cover
+            start("200 OK", [("Content-Type", mime), ("Content-Length", str(len(data))),
+                             ("Cache-Control", "private, max-age=86400")])
+            return [b"" if req.method == "HEAD" else data]
         if not user.get(action + "Role"):
             return answer(req, start, error="Playback unavailable")
         if req.method == "HEAD":
@@ -400,6 +470,8 @@ class Gateway:
 if __name__ == "__main__":
     from waitress import serve
 
+    logging.basicConfig()
+    LOG.setLevel(logging.INFO)
     catalog = Catalog("/var/lib/music-gateway/catalog.sqlite", os.environ["MUSIC_LIBRARY"])
     credentials = os.environ.get("CREDENTIALS_DIRECTORY")
     admin = json.loads((Path(credentials) / "admin-user").read_text())["username"] if credentials else None

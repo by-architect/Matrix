@@ -14,6 +14,7 @@ import time
 import types
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit, parse_qs
 import xml.etree.ElementTree as ET
 
@@ -22,6 +23,7 @@ sys.path.insert(0, str(ROOT / "modules/server/music-gateway"))
 import acquire
 import catalog
 import gateway
+import playlists
 
 ID = "12345678-1234-1234-1234-123456789abc"
 ALBUM = "aaaaaaaa-1234-1234-1234-123456789abc"
@@ -226,6 +228,105 @@ class ClientTests(unittest.TestCase):
         self.api("updatePlaylist", method="POST", songIdToAdd=["a", "b"])
         self.assertEqual(self.server.calls[-1][1]["songIdToAdd"], ["a", "b"])
 
+    def test_rufin_live_search_retries_busy_provider_without_logging_private_data(self):
+        self.app.admin = "shared"
+        self.provider.side_effect = [
+            HTTPError("https://example.invalid/private", 503, "busy", {"Retry-After": "1"}, None),
+            {"recordings": [SONG]},
+        ]
+        fields = dict(c="Rufin", u="shared", query="private query", musicFolderId=1,
+                      songCount=100, artistCount=100, albumCount=100,
+                      songOffset=0, artistOffset=0, albumOffset=0)
+        with self.assertLogs(gateway.LOG, "INFO") as logs:
+            result = self.api("search3.view", **fields)
+            self.assertEqual(self.api("search3.view", **fields), result)
+        self.assertEqual(result["searchResult3"]["song"][0]["id"], VIRTUAL)
+        self.assertEqual(self.provider.call_count, 2)
+        self.worker.assert_not_called()
+        messages = " ".join(logs.output)
+        self.assertIn("HTTP 503", messages)
+        self.assertIn("added=1", messages)
+        for private in ("private", "shared", "fake-auth"):
+            self.assertNotIn(private, messages)
+
+    def test_exact_recording_with_isrc_before_remixes_and_compilations(self):
+        self.provider.return_value = {"recordings": [
+            dict(SONG, id=OTHER, title="Test & One (Remix)"),
+            dict(SONG, id=ALBUM, isrcs=[]), SONG]}
+        self.provider.side_effect = None
+        tracks = self.api("search3", query="A Test One")["searchResult3"]["song"]
+        self.assertEqual(tracks[0]["id"], VIRTUAL)
+        self.assertEqual(tracks[0]["coverArt"], VIRTUAL)
+        self.assertEqual(len(tracks), 3)
+
+    def test_cover_art_uses_only_known_ids_and_no_player_secrets(self):
+        self.search()
+        gateway.thumbnail.cache_clear()
+        self.addCleanup(gateway.thumbnail.cache_clear)
+        jpeg = b"\xff\xd8\xffexample"
+        with patch.object(gateway, "build_opener") as build:
+            opener = build.return_value
+            self.api("getCoverArt", id=VIRTUAL, u="other")
+            self.api("getCoverArt", id="mb-" + ALBUM)
+            opener.open.assert_not_called()
+            opener.open.return_value = io.BytesIO(jpeg)
+            status, headers, body = self.request("getCoverArt.view", id=VIRTUAL)
+            self.assertEqual((status, headers["Content-Type"], body), ("200 OK", "image/jpeg", jpeg))
+            self.assertEqual(self.request("getCoverArt", id=VIRTUAL, method="HEAD")[2], b"")
+            opener.open.assert_called_once()
+            request = opener.open.call_args.args[0]
+            self.assertEqual(request.full_url, f"https://coverartarchive.org/release/{ALBUM}/front-250")
+            self.assertEqual(request.header_items(), [("User-agent", catalog.USER_AGENT)])
+            opener.open.return_value = io.BytesIO(b"<html>error</html>")
+            self.assertIsNone(gateway.thumbnail("release", OTHER))
+        redirects = gateway.ArchiveRedirect()
+        self.assertIsNone(redirects.redirect_request(None, None, 302, "", {}, "https://example.invalid/"))
+
+    def test_musicbrainz_cooldown_keeps_local_and_cached_results_available(self):
+        self.search()
+        self.server.songs = [LOCAL]
+        self.catalog.next_call = 0
+        self.provider.side_effect = HTTPError("https://example.invalid", 429, "slow down",
+                                              {"Retry-After": "30"}, None)
+        with self.assertLogs(gateway.LOG, "WARNING") as logs:
+            for term in ("different", "another"):
+                self.assertEqual(self.api("search3", query=term)["searchResult3"]["song"], [LOCAL])
+        self.assertIn("HTTP 429", logs.output[0])
+        self.assertEqual(self.search()[1]["id"], "mb-" + OTHER)
+        self.assertEqual(self.provider.call_count, 2)
+
+    def test_busy_detail_lookup_needs_a_cached_recording_code(self):
+        self.search()
+        self.catalog.next_call = 0
+        self.provider.side_effect = HTTPError("https://example.invalid", 503, "busy",
+                                              {"Retry-After": "20"}, None)
+        self.assertEqual(self.catalog.details(ID)["isrcs"], [ISRC])
+        with self.assertRaises(TimeoutError):
+            self.catalog.details(OTHER)
+        self.catalog.next_call = 0
+        self.provider.side_effect = HTTPError("https://example.invalid", 404, "missing", {}, None)
+        with self.assertRaises(HTTPError):
+            self.catalog.details(ID)
+
+    def test_typing_replaces_a_search_before_it_retries(self):
+        started = threading.Event()
+        release = threading.Event()
+        def busy(url):
+            if "previous" in url:
+                started.set()
+                release.wait(2)
+                raise HTTPError(url, 503, "busy", {"Retry-After": "1"}, None)
+            return {"recordings": [SONG]}
+        self.provider.side_effect = busy
+        previous = self.app.search_async("previous")
+        self.assertTrue(started.wait(1))
+        latest = self.app.search_async("latest")
+        release.set()
+        with self.assertRaises(gateway.CancelledError):
+            previous.result(timeout=2)
+        self.assertEqual(latest.result(timeout=3)[0]["id"], ID)
+        self.assertEqual(self.provider.call_count, 2)
+
     def test_publish_once_for_overlapping_streams_then_play_offline(self):
         self.search()
         self.catalog.next_call = 0
@@ -353,6 +454,46 @@ class WorkerTests(unittest.TestCase):
                 acquire.resolve(self.song)
             self.song["version"] = "live"
             self.assertIsNone(acquire.youtube(self.song))
+
+    def test_unlinked_recording_accepts_only_one_matching_deezer_isrc(self):
+        song = dict(self.song, isrcs=[])
+        row = dict(id=42, artist={"name": "A"}, title=song["title"], duration=181, isrc=ISRC)
+        results = [dict(row, title="Test & One (Remix)"), dict(row, duration=190),
+                   dict(row, artist={"name": "Cover"}), row, dict(row, id=43, album={"title": "First"})]
+        with patch.object(acquire, "fetch_json", return_value={"data": results}) as api, \
+                patch.object(acquire, "youtube", return_value=None) as video:
+            self.assertEqual(acquire.resolve(song), ("deezer", "43", ISRC))
+            self.assertIn("q=A+Test+%26+One", api.call_args.args[0])
+            video.assert_not_called()
+            results.append(dict(row, id=44, isrc="GBABC1234567"))
+            with self.assertRaises(acquire.Rejected):
+                acquire.resolve(song)
+            self.assertIsNone(acquire.deezer_search(dict(song, version="live")))
+            self.assertIsNone(acquire.deezer_search(dict(song, duration=0)))
+
+    def test_private_playlist_view_preserves_mpd_files_and_refreshes_changes(self):
+        source = self.root / "playlists"
+        target = self.root / "view"
+        source.mkdir()
+        target.mkdir()
+        data = (b"\xef\xbb\xbfArtists/A.flac\r\n#EXTINF:0,A\r\nArtists/A.flac\n"
+                b"../Artists/B.opus\n/other/file.mp3\n")
+        original = source / "test.m3u8"
+        original.write_bytes(data)
+        (source / "link.m3u").symlink_to(original)
+        playlists.refresh(source, target)
+        converted, = target.iterdir()
+        self.assertEqual(original.read_bytes(), data)
+        self.assertEqual(converted.read_bytes(), data.replace(b"Artists/A", b"../Artists/A"))
+        before = converted.stat().st_ino
+        playlists.refresh(source, target)
+        self.assertEqual(converted.stat().st_ino, before)
+        original.write_bytes(b"Artists/B.opus")
+        playlists.refresh(source, target)
+        self.assertEqual(converted.read_bytes(), b"../Artists/B.opus")
+        original.unlink()
+        playlists.refresh(source, target)
+        self.assertFalse(converted.exists())
 
     def test_publish_never_overwrites_or_follows_symlinks(self):
         acquire.publish(self.file, self.root, self.song)

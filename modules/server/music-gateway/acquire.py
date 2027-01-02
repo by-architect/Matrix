@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from urllib.parse import urlsplit, parse_qs
+from urllib.parse import urlsplit, parse_qs, urlencode
 
 from catalog import AUDIO, MBID, codes, fetch_json, identity, normalize
 
@@ -55,6 +55,38 @@ def youtube(track):
     return next(iter(found)) if len(found) == 1 else None
 
 
+def deezer_search(track):
+    """Recover missing recording links without guessing between different masters."""
+    if track["version"] or not track["duration"]:
+        return None
+    query = track["artist"] + " " + track["title"]
+    results = fetch_json("https://api.deezer.com/search?" + urlencode({"q": query, "limit": 25}))
+    if "error" in results:
+        raise Rejected("Deezer search unavailable")
+
+    def exact(row):
+        return (row.get("readable", True)
+                and normalize(row["artist"]["name"]) == normalize(track["artist"])
+                and normalize(row["title"]) == normalize(track["title"])
+                and abs(row["duration"] - track["duration"]) <= 3)
+
+    # Singles and albums can have different track IDs for the same ISRC.
+    by_code = {}
+    for row in results.get("data", []):
+        key = str(row.get("id"))
+        if not re.fullmatch(r"[0-9]{1,16}", key) or not exact(row):
+            continue
+        code = (row.get("isrc") or "").upper()
+        if not codes([code]):
+            return None
+        if code not in by_code or normalize(row.get("album", {}).get("title", "")) == normalize(track["album"]):
+            by_code[code] = key
+    if len(by_code) == 1:
+        code, key = by_code.popitem()
+        return "deezer", key, code
+    return None
+
+
 def resolve(track):
     # Only use a recording's own relationships. An album or artist URL
     # isn't sufficient evidence to select a particular track.
@@ -80,6 +112,9 @@ def resolve(track):
             continue
         if data.get("readable", True):
             return "deezer", str(data["id"]), code
+    match = deezer_search(track) if not track["isrcs"] else None
+    if match:
+        return match
     videos = {key for provider, key in links if provider == "youtube"}
     if len(videos) > 1:
         raise Rejected("Ambiguous video links")
