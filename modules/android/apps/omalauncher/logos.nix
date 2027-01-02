@@ -32,13 +32,29 @@ in
   options.programs.omalauncher.homeLocation = lib.mkOption {
     type = lib.types.submodule {
       options = {
-        name = lib.mkOption { type = lib.types.nonEmptyStr; description = "City label on Home."; };
-        latitude = lib.mkOption { type = lib.types.numbers.between (-90) 90; description = "City latitude in degrees."; };
-        longitude = lib.mkOption { type = lib.types.numbers.between (-180) 180; description = "City longitude in degrees."; };
-        timeZone = lib.mkOption { type = lib.types.nonEmptyStr; description = "IANA time zone for both cards."; };
+        name = lib.mkOption {
+          type = lib.types.nonEmptyStr;
+          default = "Istanbul";
+          description = "City label on Home.";
+        };
+        latitude = lib.mkOption {
+          type = lib.types.numbers.between (-90) 90;
+          default = 41.01;
+          description = "City latitude in degrees.";
+        };
+        longitude = lib.mkOption {
+          type = lib.types.numbers.between (-180) 180;
+          default = 28.98;
+          description = "City longitude in degrees.";
+        };
+        timeZone = lib.mkOption {
+          type = lib.types.nonEmptyStr;
+          default = "Europe/Istanbul";
+          description = "IANA time zone for both cards.";
+        };
       };
     };
-    default = { name = "Istanbul"; latitude = 41.01; longitude = 28.98; timeZone = "Europe/Istanbul"; };
+    default = { };
     description = ''
       City for Home weather and prayer times. Use public city coordinates.
       They go into the system profile and to Open-Meteo and AlAdhan.

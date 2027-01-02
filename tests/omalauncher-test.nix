@@ -16,11 +16,22 @@ let
     inherit lib modules;
     specialArgs.pkgs = repos;
   }).config;
+  # Earlier builds saved null for each field. Matrix drops those values
+  # but still passes the empty homeLocation group to Nixup.
+  registry = import ../matrix/helpers/config-modules.nix { inherit lib; hostName = "logos"; system = "android"; };
+  path = "modules/android/apps/omalauncher/logos.nix";
+  saved = registry.configure (_: ref: ref) path {
+    enabled = true;
+    options.programs.omalauncher.homeLocation = {
+      name = null; latitude = null; longitude = null; timeZone = null;
+    };
+  } { };
+  istanbul = { name = "Istanbul"; latitude = 41.01; longitude = 28.98; timeZone = "Europe/Istanbul"; };
   # Evaluate the actual service profile as well as the unpaired launcher.
   paired = (import "${toString inputs.nixup}/nix/eval.nix" {
     inherit lib;
     inherit (inputs) nixpkgs;
-    modules = [ preset {
+    modules = [ preset saved {
       nixpkgs.overlays = [ (_: _: repos) ];
       android.backup = {
         repository = "/storage/emulated/0/Backup";
@@ -82,9 +93,12 @@ assert lib.all (file: file.text == cfg.programs.omalauncher.files.${lib.removePr
 assert !(cfg.systemd.services ? logos-tasks);
 assert paired.system.build.profile.android.units.logos-control.stateDirectories == [ "logos-control" ];
 assert paired.system.build.profile.android.units.logos-control.directoryModes.State == "0700";
-assert (builtins.fromJSON (builtins.unsafeDiscardStringContext paired.environment.etc."logos-tasks/today.json".text)).location == {
-  name = "Istanbul"; latitude = 41.01; longitude = 28.98; timeZone = "Europe/Istanbul";
-};
+assert paired.system.build.profile.android.derivations != [ ];
+assert (builtins.fromJSON (builtins.unsafeDiscardStringContext paired.environment.etc."logos-tasks/today.json".text)).location == istanbul;
+assert cfg.programs.omalauncher.homeLocation == istanbul;
+assert (registry.defaults path).programs.omalauncher.homeLocation == istanbul;
+assert (evaluate [ preset { programs.omalauncher.homeLocation.name = "İstanbul"; } ]).programs.omalauncher.homeLocation
+  == istanbul // { name = "İstanbul"; };
 assert lib.hasInfix "18763/today" paired.programs.omalauncher.files."widgets/logos-apps.owl";
 assert launcherFiles paired == files;
 assert phone.apps.${id}.defaultFor == [ "home" ];
